@@ -149,8 +149,18 @@ public final class DebugController {
     }
 
     public var canContinueDebugging: Bool {
-        !isLaunchingSession && !isLaunchHookPending && !isStoppingLaunch
-            && !isHistoricalMode && activeSession?.stage == .paused && toolbarDisplayState == .paused
+        !isLaunchingSession && !isLaunchHookPending && !isStoppingLaunch && canResumeFromStop
+    }
+
+    /// Continue and Step also work from a past stop: they return to live first (#851).
+    /// The toolbar, menu and shortcuts all read this.
+    public var canStepExecution: Bool {
+        canResumeFromStop
+    }
+
+    private var canResumeFromStop: Bool {
+        activeSession?.stage == .paused
+            && (toolbarDisplayState == .paused || toolbarDisplayState == .historical)
     }
 
     private var isToolbarTransitioning: Bool {
@@ -159,7 +169,7 @@ public final class DebugController {
 
     public var canStepBackward: Bool {
         guard hasLiveSession, !isToolbarTransitioning else { return false }
-        guard let navigation = historicalNavigationState, navigation.totalSnapshots > 0 else { return false }
+        guard let navigation = historicalNavigationState, navigation.totalSnapshots >= 2 else { return false }
         if let activeIndex = navigation.activeSnapshotIndex { return activeIndex > 0 }
         return true
     }
@@ -4126,6 +4136,9 @@ public final class DebugController {
         refreshNavigation: Bool
     ) {
         activeHistoricalSnapshot = snapshot
+        // Watches and pins hold live values, which are not this stop's (#851).
+        frameRevision &+= 1
+        dimLiveValues()
         if refreshNavigation, activeSessionID == snapshot.sessionID {
             let sessionID = snapshot.sessionID
             perform(.inspection(sessionID), { $0.historicalNavigationState(sessionID: sessionID) }) {

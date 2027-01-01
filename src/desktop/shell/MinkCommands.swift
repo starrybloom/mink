@@ -364,7 +364,7 @@ public struct MinkCommands: Commands {
             let canStartOrContinue = !hasActiveSession || debug?.canContinueDebugging == true
             let canStop = debug?.canStopDebugging == true
             let canRestart = debug?.canRestartDebugging == true
-            let canStep = isPaused && !isTransitioning
+            let canStep = debug?.canStepExecution == true
             let canRunToCursor = activeDocPath != nil
                 && (isPaused || !hasActiveSession)
                 && !isTransitioning
@@ -376,7 +376,7 @@ public struct MinkCommands: Commands {
             let workbenchActive = shellState?.surface == .workbench
                 && shellState?.activeTransition == nil
 
-            Button(isPaused ? "Continue" : "Start Debugging") {
+            Button(activeSession?.stage == .paused ? "Continue" : "Start Debugging") {
                 shellState?.startDebuggingOrContinue()
             }
             .keyboardShortcut(KeyEquivalent("\u{F708}"), modifiers: [])

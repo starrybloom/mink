@@ -4750,6 +4750,36 @@ struct DebugControllerAdvancedTests {
         #expect(controller.selectedTimelineEvent == nil)
     }
 
+    @Test("A past stop dims watches and pins, and Continue returns to live first (#851)")
+    func historicalModeResume() async {
+        let backend = MockDebugBackend()
+        backend.setWatches([makeWatch()])
+        backend.setPinnedDataTips([makePinned()])
+        backend.setCallStack([makeFrame()])
+        backend.setHistoricalNavigationState(HistoricalNavigationState(activeSnapshotIndex: nil, totalSnapshots: 1, evictedCount: 0, liveReverseExecutionSupported: false, liveReverseExplanation: ""), for: 1)
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        defer { controller.detachBackend() }
+        backend.emit(.sessionUpdated(makeSnapshot()))
+        await settleMainActor()
+        backend.setHistoricalSnapshots([makeHistoricalSnapshot(snapshotID: 7, sessionID: 1, stopGeneration: 1)], for: 1)
+        #expect(!controller.canStepBackward)
+
+        controller.activateHistoricalSnapshot(snapshotID: 7)
+        await settleMainActor()
+        #expect(controller.isHistoricalMode)
+        #expect(!controller.watches.contains { !$0.isStale })
+        #expect(!controller.pinnedDataTips.contains { $0.isAvailable })
+        #expect(controller.canContinueDebugging)
+        #expect(controller.canStepExecution)
+
+        controller.continueExecution()
+        await settleMainActor()
+        #expect(!controller.isHistoricalMode)
+        #expect(backend.returnToLiveCalls == [1])
+        #expect(backend.continueCalls == [1])
+    }
+
     @Test("List arrows move one row and stop at the ends (#882)")
     func diagnosticListArrows() {
         #expect(diagnosticListSelection(from: nil, in: [1, 2, 3], step: 1) == 1)

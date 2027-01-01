@@ -78,9 +78,7 @@ public struct DebugToolbarClusterView: View {
     private var canRestart: Bool { controller.canRestartDebugging }
 
     private var canStepExecution: Bool {
-        guard !isTransitionInFlight, !controller.isHistoricalMode else { return false }
-        guard let session = activeSession else { return false }
-        return session.stage == .paused && displayState.allowsStepping
+        !isTransitionInFlight && controller.canStepExecution
     }
 
     private var canShowNextStatement: Bool {
@@ -92,12 +90,7 @@ public struct DebugToolbarClusterView: View {
     }
 
     private var canStepBackward: Bool {
-        guard let session = activeSession, !session.stage.isTerminal, !isTransitionInFlight else { return false }
-        guard let nav = controller.historicalNavigationState, nav.totalSnapshots > 0 else { return false }
-        if let activeIndex = nav.activeSnapshotIndex {
-            return activeIndex > 0
-        }
-        return true
+        !isTransitionInFlight && controller.canStepBackward
     }
 
     private var canStepForward: Bool {

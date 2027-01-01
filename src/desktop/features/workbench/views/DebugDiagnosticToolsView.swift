@@ -1326,6 +1326,11 @@ public struct DebugDiagnosticToolsView: View {
 
     private func activateTimelineEvent(_ event: DiagnosticTimelineEvent) {
         controller.selectTimelineEvent(id: event.id)
+        // A stop with saved history opens it, which also shows its source (#851).
+        if let snapshotID = event.snapshotId {
+            controller.activateHistoricalSnapshot(snapshotID: snapshotID)
+            return
+        }
         if let file = event.sourceFile, let line = event.sourceLine {
             controller.onOpenLocation?(file, line, nil)
         }
