@@ -116,6 +116,8 @@ struct SessionState {
 
 pub struct DebugSession {
     session_id: u64,
+    /// Wall-clock Unix ms when this debug session was created; shared timeline origin.
+    origin_ms: u64,
     workspace_path: String,
     project_name: String,
     ownership: DebugSessionOwnership,
@@ -154,6 +156,7 @@ impl DebugSession {
     ) -> Self {
         Self {
             session_id,
+            origin_ms: crate::debug::history::now_ms(),
             workspace_path,
             project_name,
             ownership,
@@ -224,6 +227,11 @@ impl DebugSession {
 
     pub fn session_id(&self) -> u64 {
         self.session_id
+    }
+
+    /// Shared session timeline origin in Unix milliseconds.
+    pub fn origin_ms(&self) -> u64 {
+        self.origin_ms
     }
 
     pub fn workspace_path(&self) -> &str {
