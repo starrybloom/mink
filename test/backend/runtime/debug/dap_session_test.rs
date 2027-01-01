@@ -4477,3 +4477,50 @@ fn persisted_exception_rules_are_applied_to_the_next_launch() {
     ));
     let _ = manager.stop_session(session_id);
 }
+
+#[test]
+fn session_ids_are_unique_across_managers() {
+    let temp = TempDir::new("session-id-unique");
+    let workspace = temp.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let source_file = workspace.join("Program.cs");
+    std::fs::write(&source_file, "class Program {}\n").unwrap();
+    let first = Arc::new(DebugSessionManager::new(
+        workspace.to_string_lossy().into_owned(),
+        temp.path().join("storage-first"),
+    ));
+    let second = Arc::new(DebugSessionManager::new(
+        workspace.to_string_lossy().into_owned(),
+        temp.path().join("storage-second"),
+    ));
+    let (first_client, _first_endpoint, first_behavior) = spawn_mock_bundle();
+    let (second_client, _second_endpoint, second_behavior) = spawn_mock_bundle();
+    let source = source_file.to_string_lossy().into_owned();
+    first_behavior.lock().unwrap().stack_file = source.clone();
+    second_behavior.lock().unwrap().stack_file = source;
+    set_launch_queue(&first, vec![first_client]);
+    set_launch_queue(&second, vec![second_client]);
+
+    let first_result = first.launch_session(sample_launch_request(&workspace));
+    assert!(first_result.started, "first launch failed: {}", first_result.message);
+    let first_id = first_result.session_id.expect("first session id");
+    let second_result = second.launch_session(sample_launch_request(&workspace));
+    assert!(second_result.started, "second launch failed: {}", second_result.message);
+    let second_id = second_result.session_id.expect("second session id");
+    assert_ne!(first_id, second_id, "session IDs collide across managers");
+
+    wait_for_session(
+        &first,
+        first_id,
+        |snapshot| snapshot.stage == DebugSessionStage::Running,
+        Duration::from_secs(3),
+    );
+    wait_for_session(
+        &second,
+        second_id,
+        |snapshot| snapshot.stage == DebugSessionStage::Running,
+        Duration::from_secs(3),
+    );
+    let _ = first.stop_session(first_id);
+    let _ = second.stop_session(second_id);
+}
