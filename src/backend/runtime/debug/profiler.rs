@@ -6,7 +6,7 @@
 //! + `ModuleLoad` metadata, with a minimal OS-level fallback when the runtime
 //! diagnostic socket is momentarily unavailable.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::Read;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -15,14 +15,25 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use crate::debug::cpu_source::{
+    FileStamp, ManagedPdbInfo, ModulePdbIdentity, resolve_portable_source,
+};
 use crate::debug::diagnostics_ipc::{
     EventPipeProviderConfig, NettraceHeader, NettraceStreamParser, connect_and_start_eventpipe,
     sample_os_process, send_stop_tracing,
 };
-use crate::debug::model::{CpuProfileNode, CpuProfileSnapshot};
+use crate::debug::model::{
+    CpuFrameSourceIdentity, CpuFrameSourceLocation, CpuFrameSourceResolution,
+    CpuFrameSourceUnavailableReason, CpuProfileNode, CpuProfileSnapshot,
+};
 
 pub const DEFAULT_MAX_CPU_SAMPLES: usize = 120_000;
 pub const UNRESOLVED_FRAME_LABEL: &str = "[Unresolved / External Frame]";
+/// Bounds for retained symbol identity metadata and resolved-source cache (#833).
+pub const MAX_RETAINED_SYMBOL_SESSIONS: usize = 64;
+pub const MAX_RETAINED_MODULES_PER_SESSION: usize = 4_096;
+pub const MAX_RETAINED_METHODS_PER_SESSION: usize = 65_536;
+pub const MAX_SOURCE_RESOLUTION_CACHE_ENTRIES: usize = 512;
 
 const SAMPLE_PROFILER_PROVIDER: &str = "Microsoft-DotNETCore-SampleProfiler";
 const DOTNET_RUNTIME_PROVIDER: &str = "Microsoft-Windows-DotNETRuntime";
@@ -45,6 +56,14 @@ fn recording_time_offset_ms(
     start.saturating_sub(session_origin_ms)
 }
 
+/// Internal identity retained from `MethodLoadVerbose` for one method.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct MethodSourceIdentity {
+    pub module_id: u64,
+    pub method_token: u32,
+    pub method_signature: String,
+}
+
 /// One raw frame captured for a sample. Frames are ordered leaf-first (the
 /// sampled instruction is `frames[0]`, callers follow outward).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,6 +76,9 @@ pub struct RawProfileFrame {
     /// Instruction pointer when captured from EventPipe; lets late symbol
     /// updates (rundown) resolve earlier samples.
     pub address: Option<u64>,
+    /// EventPipe method identity shared by all samples of this method. No file
+    /// or symbol IO happens on the sampling path.
+    pub source_identity: Option<Arc<MethodSourceIdentity>>,
 }
 
 impl RawProfileFrame {
@@ -71,6 +93,7 @@ impl RawProfileFrame {
             source_line: None,
             is_unresolved: false,
             address: None,
+            source_identity: None,
         }
     }
 
@@ -84,6 +107,7 @@ impl RawProfileFrame {
             source_line: None,
             is_unresolved: true,
             address,
+            source_identity: None,
         }
     }
 }
@@ -113,6 +137,86 @@ struct MethodSymbol {
     namespace: String,
     name: String,
     module_id: u64,
+    source_identity: Option<Arc<MethodSourceIdentity>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ParsedModuleLoad {
+    module_id: u64,
+    il_path: String,
+    managed_pdb: Option<ManagedPdbInfo>,
+}
+
+#[derive(Clone)]
+struct RetainedModule {
+    il_path: String,
+    managed_pdb: Option<ManagedPdbInfo>,
+    generation: u64,
+    superseded: bool,
+}
+
+#[derive(Default)]
+struct SessionSymbols {
+    modules: HashMap<u64, RetainedModule>,
+    module_order: VecDeque<u64>,
+    methods: HashMap<(u64, u32), String>,
+    method_order: VecDeque<(u64, u32)>,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct SourceCacheKey {
+    session_id: u64,
+    module_id: u64,
+    module_load_generation: u64,
+    method_token: u32,
+    method_signature: String,
+}
+
+struct CachedSourceResolution {
+    location: CpuFrameSourceLocation,
+    pdb_path: PathBuf,
+    dll_stamp: FileStamp,
+    pdb_stamp: FileStamp,
+}
+
+struct SourceCache {
+    entries: HashMap<SourceCacheKey, CachedSourceResolution>,
+    order: VecDeque<SourceCacheKey>,
+}
+
+impl SourceCache {
+    fn new() -> Self {
+        Self {
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+        }
+    }
+
+    fn insert(&mut self, key: SourceCacheKey, value: CachedSourceResolution) {
+        if let Some(existing) = self.entries.get_mut(&key) {
+            *existing = value;
+            return;
+        }
+        while self.entries.len() >= MAX_SOURCE_RESOLUTION_CACHE_ENTRIES {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            self.entries.remove(&oldest);
+        }
+        self.entries.insert(key.clone(), value);
+        self.order.push_back(key);
+    }
+
+    fn invalidate_session(&mut self, session_id: u64) {
+        self.entries.retain(|key, _| key.session_id != session_id);
+        self.order.retain(|key| key.session_id != session_id);
+    }
+
+    fn remove(&mut self, key: &SourceCacheKey) {
+        if self.entries.remove(key).is_some() {
+            self.order.retain(|candidate| candidate != key);
+        }
+    }
 }
 
 impl MethodSymbol {
@@ -136,11 +240,14 @@ struct ActiveProfiler {
 struct ProfilerState {
     samples: HashMap<u64, VecDeque<RawCpuSample>>,
     active: HashMap<u64, ActiveProfiler>,
+    evicted: HashSet<u64>,
+    symbols: BTreeMap<u64, SessionSymbols>,
 }
 
 struct ProfilerInner {
     max_samples: usize,
     state: Mutex<ProfilerState>,
+    source_cache: Mutex<SourceCache>,
 }
 
 impl ProfilerInner {
@@ -150,18 +257,155 @@ impl ProfilerInner {
             state: Mutex::new(ProfilerState {
                 samples: HashMap::new(),
                 active: HashMap::new(),
+                evicted: HashSet::new(),
+                symbols: BTreeMap::new(),
             }),
+            source_cache: Mutex::new(SourceCache::new()),
         }
     }
 
     fn push_sample(&self, session_id: u64, sample: RawCpuSample) {
         let mut state = self.state.lock().unwrap();
+        if state.evicted.contains(&session_id) {
+            return;
+        }
         let ring = state.samples.entry(session_id).or_default();
         ring.push_back(sample);
         while ring.len() > self.max_samples {
             ring.pop_front();
         }
     }
+
+    fn record_module_load(&self, session_id: u64, parsed: ParsedModuleLoad) {
+        let changed = {
+            let mut state = self.state.lock().unwrap();
+            // A released session must not come back through a late event (#860).
+            if state.evicted.contains(&session_id) {
+                return;
+            }
+            let symbols = session_symbols_mut(&mut state.symbols, session_id);
+            let mut changed = true;
+            if let Some(existing) = symbols.modules.get(&parsed.module_id).cloned() {
+                if existing.il_path == parsed.il_path
+                    && existing.managed_pdb == parsed.managed_pdb
+                    && !existing.superseded
+                {
+                    changed = false;
+                } else {
+                    let generation = existing.generation.saturating_add(1).max(1);
+                    symbols.modules.insert(
+                        parsed.module_id,
+                        RetainedModule {
+                            il_path: parsed.il_path,
+                            managed_pdb: parsed.managed_pdb,
+                            generation,
+                            superseded: false,
+                        },
+                    );
+                }
+            } else {
+                let superseded_ids: Vec<u64> = symbols
+                    .modules
+                    .iter()
+                    .filter(|(id, module)| {
+                        **id != parsed.module_id
+                            && module.il_path == parsed.il_path
+                            && !module.superseded
+                    })
+                    .map(|(id, _)| *id)
+                    .collect();
+                for old_id in superseded_ids {
+                    if let Some(module) = symbols.modules.get_mut(&old_id) {
+                        module.generation = module.generation.saturating_add(1).max(1);
+                        module.superseded = true;
+                    }
+                }
+                symbols.modules.insert(
+                    parsed.module_id,
+                    RetainedModule {
+                        il_path: parsed.il_path,
+                        managed_pdb: parsed.managed_pdb,
+                        generation: 1,
+                        superseded: false,
+                    },
+                );
+                symbols.module_order.push_back(parsed.module_id);
+                while symbols.modules.len() > MAX_RETAINED_MODULES_PER_SESSION {
+                    let Some(oldest) = symbols.module_order.pop_front() else {
+                        break;
+                    };
+                    if oldest == parsed.module_id {
+                        continue;
+                    }
+                    symbols.modules.remove(&oldest);
+                }
+            }
+            changed
+        };
+        if changed {
+            self.source_cache
+                .lock()
+                .unwrap()
+                .invalidate_session(session_id);
+        }
+    }
+
+    fn record_method_identity(&self, session_id: u64, identity: &MethodSourceIdentity) {
+        if identity.module_id == 0
+            || identity.method_token == 0
+            || identity.method_signature.is_empty()
+        {
+            return;
+        }
+        let mut state = self.state.lock().unwrap();
+        if state.evicted.contains(&session_id) {
+            return;
+        }
+        let symbols = session_symbols_mut(&mut state.symbols, session_id);
+        let key = (identity.module_id, identity.method_token);
+        let was_new = symbols
+            .methods
+            .insert(key, identity.method_signature.clone())
+            .is_none();
+        if was_new {
+            symbols.method_order.push_back(key);
+        }
+        while symbols.methods.len() > MAX_RETAINED_METHODS_PER_SESSION {
+            let Some(oldest) = symbols.method_order.pop_front() else {
+                break;
+            };
+            symbols.methods.remove(&oldest);
+        }
+    }
+
+    fn clear_source_state(&self, session_id: u64) {
+        {
+            let mut state = self.state.lock().unwrap();
+            state.symbols.remove(&session_id);
+        }
+        self.source_cache
+            .lock()
+            .unwrap()
+            .invalidate_session(session_id);
+    }
+}
+
+fn session_symbols_mut(
+    sessions: &mut BTreeMap<u64, SessionSymbols>,
+    session_id: u64,
+) -> &mut SessionSymbols {
+    if !sessions.contains_key(&session_id) {
+        while sessions.len() >= MAX_RETAINED_SYMBOL_SESSIONS {
+            let Some(oldest) = sessions.keys().next().copied() else {
+                break;
+            };
+            sessions.remove(&oldest);
+        }
+        sessions.insert(session_id, SessionSymbols::default());
+    }
+    sessions
+        .get_mut(&session_id)
+        .expect("symbol session was just inserted")
 }
 
 /// CPU profiler with opt-in per-session recording and call-tree aggregation.
@@ -209,11 +453,20 @@ impl CpuProfiler {
         }
         {
             let mut state = self.inner.state.lock().unwrap();
+            if state.evicted.contains(&session_id) {
+                return Err("The debug session is no longer available.".to_string());
+            }
             if state.active.contains_key(&session_id) {
                 return Ok(());
             }
             state.samples.insert(session_id, VecDeque::new());
+            state.symbols.remove(&session_id);
         }
+        self.inner
+            .source_cache
+            .lock()
+            .unwrap()
+            .invalidate_session(session_id);
         let stop = Arc::new(AtomicBool::new(false));
         let stop_tracing_sent = Arc::new(AtomicBool::new(false));
         let eventpipe_session_id = Arc::new(Mutex::new(None));
@@ -300,10 +553,226 @@ impl CpuProfiler {
             .push_sample(session_id, RawCpuSample::new(relative_ms, duration_ms, frames));
     }
 
+    /// Releases the session and refuses late samples from it.
+    pub fn evict_session(&self, session_id: u64) {
+        self.inner.state.lock().unwrap().evicted.insert(session_id);
+        self.clear_session(session_id);
+    }
+
     pub fn clear_session(&self, session_id: u64) {
         self.stop_recording(session_id);
-        let mut state = self.inner.state.lock().unwrap();
-        state.samples.remove(&session_id);
+        {
+            let mut state = self.inner.state.lock().unwrap();
+            state.samples.remove(&session_id);
+            state.symbols.remove(&session_id);
+        }
+        self.inner
+            .source_cache
+            .lock()
+            .unwrap()
+            .invalidate_session(session_id);
+    }
+
+    /// Drops retained symbol identities and cached resolutions for a finished
+    /// session while keeping already-recorded profile samples queryable.
+    pub(crate) fn clear_source_state(&self, session_id: u64) {
+        self.inner.clear_source_state(session_id);
+    }
+
+    /// Resolves one CPU frame to a verified source definition using EventPipe
+    /// identity, the exact module PE, and a matching Portable PDB. This method
+    /// performs synchronous file I/O and must be called off the UI/Main thread.
+    pub fn resolve_cpu_frame_source(
+        &self,
+        session_id: u64,
+        identity: Option<CpuFrameSourceIdentity>,
+        is_external_code: bool,
+        is_unresolved: bool,
+    ) -> CpuFrameSourceResolution {
+        if is_unresolved {
+            return unavailable_resolution(
+                session_id,
+                CpuFrameSourceUnavailableReason::UnresolvedFrame,
+                "This frame is unresolved and has no source location.",
+            );
+        }
+        if is_external_code {
+            return unavailable_resolution(
+                session_id,
+                CpuFrameSourceUnavailableReason::ExternalCode,
+                "This frame is external code and has no project source location.",
+            );
+        }
+        let Some(identity) = identity else {
+            return unavailable_resolution(
+                session_id,
+                CpuFrameSourceUnavailableReason::MissingIdentity,
+                "This frame has no retained CPU symbol identity; it may be external, unresolved, or from a previous capture.",
+            );
+        };
+        if identity.module_id == 0
+            || identity.method_token & 0xff00_0000 != 0x0600_0000
+            || identity.method_token & 0x00ff_ffff == 0
+            || identity.method_signature.is_empty()
+        {
+            return unavailable_resolution(
+                session_id,
+                CpuFrameSourceUnavailableReason::MissingIdentity,
+                "This frame does not have a valid module, method token, and signature identity.",
+            );
+        }
+        let (module_path, module_generation, managed_pdb) = {
+            let state = self.inner.state.lock().unwrap();
+            let Some(symbols) = state.symbols.get(&session_id) else {
+                return unavailable_resolution(
+                    session_id,
+                    CpuFrameSourceUnavailableReason::ModuleUnavailable,
+                    "No CPU symbol metadata is retained for this session.",
+                );
+            };
+            let Some(module) = symbols.modules.get(&identity.module_id) else {
+                return unavailable_resolution(
+                    session_id,
+                    CpuFrameSourceUnavailableReason::ModuleUnavailable,
+                    "The module that produced this CPU frame is no longer known for this session.",
+                );
+            };
+            if module.superseded {
+                return unavailable_resolution(
+                    session_id,
+                    CpuFrameSourceUnavailableReason::ModuleReloaded,
+                    "The module was reloaded after this CPU profile frame was captured. Capture a new CPU profile to navigate.",
+                );
+            }
+            if (identity.module_load_generation != 0
+                && identity.module_load_generation != module.generation)
+                || (identity.module_load_generation == 0 && module.generation > 1)
+            {
+                return unavailable_resolution(
+                    session_id,
+                    CpuFrameSourceUnavailableReason::ModuleReloaded,
+                    "The module was reloaded after this CPU profile frame was captured. Capture a new CPU profile to navigate.",
+                );
+            }
+            if is_external_module(&module.il_path) {
+                return unavailable_resolution(
+                    session_id,
+                    CpuFrameSourceUnavailableReason::ExternalCode,
+                    "This frame is external code and has no project source location.",
+                );
+            }
+            let Some(signature) = symbols
+                .methods
+                .get(&(identity.module_id, identity.method_token))
+            else {
+                return unavailable_resolution(
+                    session_id,
+                    CpuFrameSourceUnavailableReason::MethodUnavailable,
+                    "The method signature retained from EventPipe is no longer available for this CPU frame.",
+                );
+            };
+            if signature != &identity.method_signature {
+                return unavailable_resolution(
+                    session_id,
+                    CpuFrameSourceUnavailableReason::MethodUnavailable,
+                    "The CPU frame method signature does not match the retained EventPipe identity.",
+                );
+            }
+            let Some(managed_pdb) = module.managed_pdb.clone() else {
+                return unavailable_resolution(
+                    session_id,
+                    CpuFrameSourceUnavailableReason::ModuleUnavailable,
+                    "ModuleLoad did not record a managed PDB identity for this module.",
+                );
+            };
+            (module.il_path.clone(), module.generation, managed_pdb)
+        };
+        let cache_key = SourceCacheKey {
+            session_id,
+            module_id: identity.module_id,
+            module_load_generation: module_generation,
+            method_token: identity.method_token,
+            method_signature: identity.method_signature.clone(),
+        };
+        {
+            let mut cache = self.inner.source_cache.lock().unwrap();
+            if let Some(entry) = cache.entries.get(&cache_key) {
+                let files_current = FileStamp::read(Path::new(&module_path)) == Some(entry.dll_stamp)
+                    && FileStamp::read(&entry.pdb_path) == Some(entry.pdb_stamp);
+                if files_current {
+                    let location = entry.location.clone();
+                    drop(cache);
+                    if !self.identity_still_current(&session_id, &identity, module_generation) {
+                        return unavailable_resolution(
+                            session_id,
+                            CpuFrameSourceUnavailableReason::ModuleReloaded,
+                            "The module was reloaded after this CPU profile frame was captured. Capture a new CPU profile to navigate.",
+                        );
+                    }
+                    return resolved_resolution(session_id, location);
+                }
+                cache.remove(&cache_key);
+            }
+        }
+        let module_identity = ModulePdbIdentity {
+            il_path: module_path,
+            managed_pdb_signature: managed_pdb.signature,
+            managed_pdb_age: managed_pdb.age,
+            managed_pdb_build_path: managed_pdb.build_path,
+        };
+        let resolved = match resolve_portable_source(&module_identity, identity.method_token) {
+            Ok(resolved) => resolved,
+            Err(failure) => {
+                if !self.identity_still_current(&session_id, &identity, module_generation) {
+                    return unavailable_resolution(
+                        session_id,
+                        CpuFrameSourceUnavailableReason::ModuleReloaded,
+                        "The module was reloaded after this CPU profile frame was captured. Capture a new CPU profile to navigate.",
+                    );
+                }
+                return unavailable_resolution(session_id, failure.reason, failure.message);
+            }
+        };
+        if !self.identity_still_current(&session_id, &identity, module_generation) {
+            return unavailable_resolution(
+                session_id,
+                CpuFrameSourceUnavailableReason::ModuleReloaded,
+                "The module was reloaded after this CPU profile frame was captured. Capture a new CPU profile to navigate.",
+            );
+        }
+        let location = resolved.location.clone();
+        self.inner.source_cache.lock().unwrap().insert(
+            cache_key,
+            CachedSourceResolution {
+                location: location.clone(),
+                pdb_path: resolved.pdb_path,
+                dll_stamp: resolved.dll_stamp,
+                pdb_stamp: resolved.pdb_stamp,
+            },
+        );
+        resolved_resolution(session_id, location)
+    }
+
+    fn identity_still_current(
+        &self,
+        session_id: &u64,
+        identity: &CpuFrameSourceIdentity,
+        expected_module_generation: u64,
+    ) -> bool {
+        let state = self.inner.state.lock().unwrap();
+        let Some(symbols) = state.symbols.get(session_id) else {
+            return false;
+        };
+        let Some(module) = symbols.modules.get(&identity.module_id) else {
+            return false;
+        };
+        if module.superseded || module.generation != expected_module_generation {
+            return false;
+        }
+        symbols
+            .methods
+            .get(&(identity.module_id, identity.method_token))
+            .is_some_and(|signature| signature == &identity.method_signature)
     }
 
     /// Aggregates samples strictly inside `[range_start_ms, range_end_ms]`,
@@ -318,7 +787,7 @@ impl CpuProfiler {
         show_external_code: bool,
         source_resolver: &dyn Fn(&str, &str) -> Option<(Option<String>, Option<u32>)>,
     ) -> CpuProfileSnapshot {
-        let (samples, is_recording) = {
+        let (samples, is_recording, module_generations) = {
             let state = self.inner.state.lock().unwrap();
             let samples: Vec<RawCpuSample> = if range_start_ms <= range_end_ms {
                 state
@@ -337,7 +806,22 @@ impl CpuProfiler {
             } else {
                 Vec::new()
             };
-            (samples, state.active.contains_key(&session_id))
+            let module_generations = state
+                .symbols
+                .get(&session_id)
+                .map(|symbols| {
+                    symbols
+                        .modules
+                        .iter()
+                        .map(|(module_id, module)| (*module_id, module.generation))
+                        .collect::<HashMap<u64, u64>>()
+                })
+                .unwrap_or_default();
+            (
+                samples,
+                state.active.contains_key(&session_id),
+                module_generations,
+            )
         };
 
         let total_samples = samples.len() as u64;
@@ -405,11 +889,18 @@ impl CpuProfiler {
                         }
                     }
                 }
+                let module_load_generation = frame
+                    .source_identity
+                    .as_ref()
+                    .and_then(|source| module_generations.get(&source.module_id).copied())
+                    .unwrap_or(0);
                 let key = NodeKey {
                     function_name: frame.function_name.clone(),
                     module_name: frame.module_name.clone(),
                     is_external_code: external,
                     is_unresolved: frame.is_unresolved,
+                    source_identity: frame.source_identity.clone(),
+                    module_load_generation,
                 };
                 let node_index = match parent {
                     None => {
@@ -419,6 +910,7 @@ impl CpuProfiler {
                             let index = nodes.len();
                             nodes.push(NodeAccum {
                                 key: key.clone(),
+                                source_identity: key.public_source_identity(),
                                 source_file: source_file.clone(),
                                 source_line,
                                 total_ms: 0.0,
@@ -438,6 +930,7 @@ impl CpuProfiler {
                             let index = nodes.len();
                             nodes.push(NodeAccum {
                                 key: key.clone(),
+                                source_identity: key.public_source_identity(),
                                 source_file: source_file.clone(),
                                 source_line,
                                 total_ms: 0.0,
@@ -485,6 +978,7 @@ impl CpuProfiler {
         for node in &nodes {
             let entry = hot_map.entry(node.key.clone()).or_insert_with(|| NodeAccum {
                 key: node.key.clone(),
+                source_identity: node.source_identity.clone(),
                 source_file: node.source_file.clone(),
                 source_line: node.source_line,
                 total_ms: 0.0,
@@ -504,7 +998,17 @@ impl CpuProfiler {
         let mut hot_paths: Vec<CpuProfileNode> = hot_map
             .values()
             .map(|node| CpuProfileNode {
-                id: format!("hot:{}:{}", node.key.module_name, node.key.function_name),
+                id: match &node.source_identity {
+                    Some(identity) => format!(
+                        "hot:{}:{}:{}:{}:{}",
+                        node.key.module_name,
+                        node.key.function_name,
+                        identity.module_id,
+                        identity.method_token,
+                        identity.module_load_generation
+                    ),
+                    None => format!("hot:{}:{}", node.key.module_name, node.key.function_name),
+                },
                 function_name: node.key.function_name.clone(),
                 module_name: node.key.module_name.clone(),
                 total_cpu_ms: node.total_ms,
@@ -515,6 +1019,7 @@ impl CpuProfiler {
                 is_unresolved: node.key.is_unresolved,
                 source_file: node.source_file.clone(),
                 source_line: node.source_line,
+                source_identity: node.source_identity.clone(),
                 children: Vec::new(),
             })
             .collect();
@@ -591,6 +1096,7 @@ fn convert_node(
         is_unresolved: node.key.is_unresolved,
         source_file: node.source_file.clone(),
         source_line: node.source_line,
+        source_identity: node.source_identity.clone(),
         children,
     }
 }
@@ -601,16 +1107,57 @@ struct NodeKey {
     module_name: String,
     is_external_code: bool,
     is_unresolved: bool,
+    source_identity: Option<Arc<MethodSourceIdentity>>,
+    module_load_generation: u64,
+}
+
+impl NodeKey {
+    fn public_source_identity(&self) -> Option<CpuFrameSourceIdentity> {
+        self.source_identity.as_ref().map(|source| CpuFrameSourceIdentity {
+            module_id: source.module_id,
+            method_token: source.method_token,
+            method_signature: source.method_signature.clone(),
+            module_load_generation: self.module_load_generation,
+        })
+    }
 }
 
 struct NodeAccum {
     key: NodeKey,
+    source_identity: Option<CpuFrameSourceIdentity>,
     source_file: Option<String>,
     source_line: Option<u32>,
     total_ms: f64,
     self_ms: f64,
     children: Vec<usize>,
     child_lookup: HashMap<NodeKey, usize>,
+}
+
+fn resolved_resolution(
+    session_id: u64,
+    location: CpuFrameSourceLocation,
+) -> CpuFrameSourceResolution {
+    CpuFrameSourceResolution {
+        session_id,
+        resolved: true,
+        message: format!("Resolved {}:{}", location.file_path, location.line),
+        location: Some(location),
+        unavailable_reason: None,
+    }
+}
+
+fn unavailable_resolution(
+    session_id: u64,
+    reason: CpuFrameSourceUnavailableReason,
+    message: impl Into<String>,
+) -> CpuFrameSourceResolution {
+    CpuFrameSourceResolution {
+        session_id,
+        resolved: false,
+        location: None,
+        unavailable_reason: Some(reason),
+        message: message.into(),
+    }
 }
 
 /// Framework/system module detection used for `is_external_code` and Just My
@@ -798,15 +1345,13 @@ fn profiler_loop(
     {
         let _ = send_stop_tracing(path, ep_session);
     }
-    // Resolve frames that were sampled before their method symbols arrived
-    // (notably pre-existing methods delivered by the stop-time rundown).
+    // Resolve frames that were sampled before their method/module symbols
+    // arrived (notably pre-existing methods delivered by the stop-time rundown).
     let mut state = inner.state.lock().unwrap();
     if let Some(samples) = state.samples.get_mut(&session_id) {
         for sample in samples.iter_mut() {
             for frame in sample.frames.iter_mut() {
-                if frame.is_unresolved
-                    && let Some(ip) = frame.address
-                {
+                if let Some(ip) = frame.address {
                     let resolved = resolve_ip(ip, &methods, &modules);
                     if !resolved.is_unresolved {
                         *frame = resolved;
@@ -872,18 +1417,32 @@ fn process_profiler_events(
             );
             continue;
         }
-        if metadata.provider.ends_with("DotNETRuntime")
-            || metadata.provider.ends_with("DotNETRuntimeRundown")
-        {
+        let provider_runtime =
+            metadata.provider == DOTNET_RUNTIME_PROVIDER
+                || metadata.provider.ends_with("DotNETRuntime");
+        let provider_rundown = metadata.provider.ends_with("DotNETRuntimeRundown");
+        if provider_runtime || provider_rundown {
             match metadata.event_id {
                 139 | 143 | 144 => {
                     if let Some(symbol) = parse_method_verbose_payload(&event.payload) {
+                        if let Some(identity) = symbol.source_identity.as_ref() {
+                            inner.record_method_identity(session_id, identity);
+                        }
                         methods.insert(symbol.start, symbol);
                     }
                 }
-                149 | 152 => {
-                    if let Some((module_id, path)) = parse_module_load_payload(&event.payload) {
-                        modules.insert(module_id, path);
+                149 | 150 | 152 | 153 | 154 => {
+                    let is_module_event = if provider_rundown {
+                        matches!(metadata.event_id, 153 | 154)
+                    } else {
+                        matches!(metadata.event_id, 149 | 150 | 152)
+                    };
+                    if is_module_event
+                        && let Some(parsed) =
+                            parse_module_load_payload(&event.payload, metadata.version)
+                    {
+                        modules.insert(parsed.module_id, parsed.il_path.clone());
+                        inner.record_module_load(session_id, parsed);
                     }
                 }
                 _ => {}
@@ -893,7 +1452,7 @@ fn process_profiler_events(
 }
 
 fn read_utf16z_at(bytes: &[u8], start: usize) -> Option<(String, usize)> {
-    if start >= bytes.len() || start % 2 != 0 && start + 1 >= bytes.len() {
+    if start >= bytes.len() || !start.is_multiple_of(2) {
         return None;
     }
     let mut end = start;
@@ -914,58 +1473,88 @@ fn parse_method_verbose_payload(payload: &[u8]) -> Option<MethodSymbol> {
     if payload.len() < 38 {
         return None;
     }
-    let method_id = u64::from_le_bytes(payload[0..8].try_into().ok()?);
-    let _ = method_id;
+    let _method_id = u64::from_le_bytes(payload[0..8].try_into().ok()?);
     let module_id = u64::from_le_bytes(payload[8..16].try_into().ok()?);
     let start = u64::from_le_bytes(payload[16..24].try_into().ok()?);
     let size = u32::from_le_bytes(payload[24..28].try_into().ok()?);
+    let method_token = u32::from_le_bytes(payload[28..32].try_into().ok()?);
     if start == 0 || size == 0 || size > 64 * 1024 * 1024 {
         return None;
     }
     let (namespace, after_namespace) = read_utf16z_at(payload, 36)?;
-    let (name, _after_name) = read_utf16z_at(payload, after_namespace)?;
+    let (name, after_name) = read_utf16z_at(payload, after_namespace)?;
     if name.is_empty() {
         return None;
     }
+    let (signature, _) = read_utf16z_at(payload, after_name).unwrap_or_default();
+    let source_identity = if module_id != 0 && method_token != 0 && !signature.is_empty() {
+        Some(Arc::new(MethodSourceIdentity {
+            module_id,
+            method_token,
+            method_signature: signature,
+        }))
+    } else {
+        None
+    };
     Some(MethodSymbol {
         start,
         end: start.saturating_add(size as u64),
         namespace,
         name,
         module_id,
+        source_identity,
     })
 }
 
-fn parse_module_load_payload(payload: &[u8]) -> Option<(u64, String)> {
+fn parse_module_load_payload(payload: &[u8], version: i32) -> Option<ParsedModuleLoad> {
     if payload.len() < 24 {
         return None;
     }
     let module_id = u64::from_le_bytes(payload[0..8].try_into().ok()?);
-    // Runtime EventPipe ModuleLoad payloads place the IL path at offset 32
-    // (an extra 8-byte field precedes the flags in current runtimes); older
-    // layouts use offset 24. Probe both and pick a plausible path.
-    let mut best: Option<String> = None;
-    for offset in [32usize, 24usize] {
-        if payload.len() <= offset {
-            continue;
+    // ModuleLoad/ModuleDCStart/ModuleDCEnd V1+ place ModuleILPath at offset
+    // 24 (ModuleID, AssemblyID, ModuleFlags, Reserved1 precede the strings).
+    let (il_path, after_il) = read_utf16z_at(payload, 24)?;
+    if !is_plausible_module_path(&il_path) {
+        return None;
+    }
+    let (_native_path, after_native) = read_utf16z_at(payload, after_il)?;
+    let after_clr = if version >= 1 {
+        after_native.checked_add(2)?
+    } else {
+        after_native
+    };
+    if after_clr > payload.len() {
+        return None;
+    }
+    let mut managed_pdb = None;
+    if version >= 2 {
+        let guid_end = after_clr.checked_add(16)?;
+        let age_end = guid_end.checked_add(4)?;
+        if age_end > payload.len() {
+            return None;
         }
-        if let Some((candidate, _)) = read_utf16z_at(payload, offset) {
-            if is_plausible_module_path(&candidate) {
-                if best.as_ref().is_none_or(|current| candidate.len() > current.len()) {
-                    best = Some(candidate);
-                }
-            }
+        let mut signature = [0u8; 16];
+        signature.copy_from_slice(&payload[after_clr..guid_end]);
+        let age = u32::from_le_bytes(payload[guid_end..age_end].try_into().ok()?);
+        let (build_path, _) = read_utf16z_at(payload, age_end)?;
+        if signature != [0u8; 16] {
+            managed_pdb = Some(ManagedPdbInfo {
+                signature,
+                age,
+                build_path: (!build_path.trim().is_empty()).then_some(build_path),
+            });
         }
     }
-    best.map(|path| (module_id, path))
+    Some(ParsedModuleLoad {
+        module_id,
+        il_path,
+        managed_pdb,
+    })
 }
 
 fn is_plausible_module_path(value: &str) -> bool {
     let value = value.trim();
-    if value.len() < 3
-        || value.chars().any(|character| character.is_control())
-        || !value.is_ascii()
-    {
+    if value.len() < 3 || value.chars().any(|character| character.is_control()) {
         return false;
     }
     value.contains('/')
@@ -1000,6 +1589,7 @@ fn resolve_ip(
                 source_line: None,
                 is_unresolved: false,
                 address: Some(ip),
+                source_identity: symbol.source_identity.clone(),
             };
         }
     }
@@ -1182,4 +1772,323 @@ mod tests {
         );
         assert_eq!(telemetry.latest_sample(1).unwrap().relative_ms, 65_000);
     }
+
+    fn write_utf16z(payload: &mut Vec<u8>, value: &str) {
+        for unit in value.encode_utf16() {
+            payload.extend_from_slice(&unit.to_le_bytes());
+        }
+        payload.extend_from_slice(&0u16.to_le_bytes());
+    }
+
+    #[test]
+    fn method_payload_retains_exact_token_signature_and_module_id() {
+        let mut payload = Vec::new();
+        payload.extend_from_slice(&1u64.to_le_bytes());
+        payload.extend_from_slice(&42u64.to_le_bytes());
+        payload.extend_from_slice(&0x1000u64.to_le_bytes());
+        payload.extend_from_slice(&64u32.to_le_bytes());
+        payload.extend_from_slice(&0x0600_0003u32.to_le_bytes());
+        payload.extend_from_slice(&0u32.to_le_bytes());
+        write_utf16z(&mut payload, "Twin.Worker");
+        write_utf16z(&mut payload, "Pick");
+        write_utf16z(&mut payload, "instance int32  (int32)");
+        let symbol = parse_method_verbose_payload(&payload).expect("method symbol");
+        assert_eq!(symbol.function_name(), "Twin.Worker.Pick");
+        assert_eq!(symbol.module_id, 42);
+        let identity = symbol.source_identity.expect("source identity");
+        assert_eq!(identity.module_id, 42);
+        assert_eq!(identity.method_token, 0x0600_0003);
+        assert_eq!(identity.method_signature, "instance int32  (int32)");
+    }
+
+    #[test]
+    fn module_payload_reads_il_path_and_managed_pdb_identity() {
+        let mut payload = Vec::new();
+        payload.extend_from_slice(&7u64.to_le_bytes());
+        payload.extend_from_slice(&99u64.to_le_bytes());
+        payload.extend_from_slice(&0x28u32.to_le_bytes());
+        payload.extend_from_slice(&0u32.to_le_bytes());
+        write_utf16z(&mut payload, "/tmp/Twin.dll");
+        write_utf16z(&mut payload, "");
+        payload.extend_from_slice(&0u16.to_le_bytes());
+        let mut signature = [0u8; 16];
+        for (index, byte) in signature.iter_mut().enumerate() {
+            *byte = index as u8 + 1;
+        }
+        payload.extend_from_slice(&signature);
+        payload.extend_from_slice(&1u32.to_le_bytes());
+        write_utf16z(&mut payload, "/tmp/Twin.pdb");
+        let parsed = parse_module_load_payload(&payload, 2).expect("v2 module load");
+        assert_eq!(parsed.module_id, 7);
+        assert_eq!(parsed.il_path, "/tmp/Twin.dll");
+        let pdb = parsed.managed_pdb.expect("managed pdb identity");
+        assert_eq!(pdb.signature, signature);
+        assert_eq!(pdb.age, 1);
+        assert_eq!(pdb.build_path.as_deref(), Some("/tmp/Twin.pdb"));
+
+        let mut v1 = Vec::new();
+        v1.extend_from_slice(&8u64.to_le_bytes());
+        v1.extend_from_slice(&100u64.to_le_bytes());
+        v1.extend_from_slice(&0x08u32.to_le_bytes());
+        v1.extend_from_slice(&0u32.to_le_bytes());
+        write_utf16z(&mut v1, "/tmp/Older.dll");
+        write_utf16z(&mut v1, "");
+        v1.extend_from_slice(&0u16.to_le_bytes());
+        let parsed_v1 = parse_module_load_payload(&v1, 1).expect("v1 module load");
+        assert_eq!(parsed_v1.il_path, "/tmp/Older.dll");
+        assert!(parsed_v1.managed_pdb.is_none());
+    }
+
+    #[test]
+    fn cpu_snapshot_separates_overloads_and_same_named_modules_by_identity() {
+        let profiler = CpuProfiler::with_capacity(16);
+        let frame = |module_id: u64, token: u32, signature: &str| RawProfileFrame {
+            function_name: "Twin.Worker.Pick".to_string(),
+            module_name: "Twin.dll".to_string(),
+            source_file: None,
+            source_line: None,
+            is_unresolved: false,
+            address: None,
+            source_identity: Some(Arc::new(MethodSourceIdentity {
+                module_id,
+                method_token: token,
+                method_signature: signature.to_string(),
+            })),
+        };
+        profiler.record_sample(
+            1,
+            RawCpuSample::new(
+                10,
+                10.0,
+                vec![frame(1, 0x0600_0001, "instance int32  (int32)")],
+            ),
+        );
+        profiler.record_sample(
+            1,
+            RawCpuSample::new(
+                20,
+                10.0,
+                vec![frame(1, 0x0600_0002, "instance int32  (class System.String)")],
+            ),
+        );
+        profiler.record_sample(
+            1,
+            RawCpuSample::new(
+                30,
+                10.0,
+                vec![frame(2, 0x0600_0001, "instance int32  (int32)")],
+            ),
+        );
+        let no_resolver = |_: &str, _: &str| None;
+        let snapshot = profiler.build_snapshot(1, 0, 100, false, true, &no_resolver);
+        assert_eq!(snapshot.call_tree.len(), 3);
+        assert_eq!(snapshot.hot_paths.len(), 3);
+        let mut identities: Vec<(u64, u32)> = snapshot
+            .hot_paths
+            .iter()
+            .map(|node| {
+                let identity = node.source_identity.as_ref().expect("source identity");
+                (identity.module_id, identity.method_token)
+            })
+            .collect();
+        identities.sort_unstable();
+        assert_eq!(
+            identities,
+            vec![(1, 0x0600_0001), (1, 0x0600_0002), (2, 0x0600_0001)]
+        );
+    }
+
+    #[test]
+    fn module_reload_invalidates_source_cache_and_marks_old_generation_stale() {
+        let profiler = CpuProfiler::with_capacity(16);
+        let pdb_info = |value: u8| {
+            let mut signature = [0u8; 16];
+            signature[0] = value;
+            ManagedPdbInfo {
+                signature,
+                age: 1,
+                build_path: None,
+            }
+        };
+        profiler.inner.record_module_load(
+            1,
+            ParsedModuleLoad {
+                module_id: 10,
+                il_path: "/tmp/reload/Twin.dll".to_string(),
+                managed_pdb: Some(pdb_info(1)),
+            },
+        );
+        profiler.inner.record_method_identity(
+            1,
+            &MethodSourceIdentity {
+                module_id: 10,
+                method_token: 0x0600_0001,
+                method_signature: "instance int32  (int32)".to_string(),
+            },
+        );
+        let key = SourceCacheKey {
+            session_id: 1,
+            module_id: 10,
+            module_load_generation: 1,
+            method_token: 0x0600_0001,
+            method_signature: "instance int32  (int32)".to_string(),
+        };
+        profiler.inner.source_cache.lock().unwrap().insert(
+            key.clone(),
+            CachedSourceResolution {
+                location: CpuFrameSourceLocation {
+                    file_path: "/tmp/reload/Twin.cs".to_string(),
+                    line: 4,
+                    column: Some(1),
+                    module_mvid: "00".to_string(),
+                    is_async_state_machine: false,
+                },
+                pdb_path: PathBuf::from("/tmp/reload/Twin.pdb"),
+                dll_stamp: FileStamp {
+                    len: 1,
+                    modified: None,
+                },
+                pdb_stamp: FileStamp {
+                    len: 1,
+                    modified: None,
+                },
+            },
+        );
+        assert_eq!(profiler.inner.source_cache.lock().unwrap().entries.len(), 1);
+        let old_identity = CpuFrameSourceIdentity {
+            module_id: 10,
+            method_token: 0x0600_0001,
+            method_signature: "instance int32  (int32)".to_string(),
+            module_load_generation: 1,
+        };
+        // A duplicate event for the same load is not a reload or invalidation.
+        profiler.inner.record_module_load(
+            1,
+            ParsedModuleLoad {
+                module_id: 10,
+                il_path: "/tmp/reload/Twin.dll".to_string(),
+                managed_pdb: Some(pdb_info(1)),
+            },
+        );
+        assert_eq!(profiler.inner.source_cache.lock().unwrap().entries.len(), 1);
+
+        // Reloading the same module id with a new PDB identity invalidates the cache.
+        profiler.inner.record_module_load(
+            1,
+            ParsedModuleLoad {
+                module_id: 10,
+                il_path: "/tmp/reload/Twin.dll".to_string(),
+                managed_pdb: Some(pdb_info(2)),
+            },
+        );
+        assert!(profiler.inner.source_cache.lock().unwrap().entries.is_empty());
+        let stale = profiler.resolve_cpu_frame_source(1, Some(old_identity), false, false);
+        assert_eq!(
+            stale.unavailable_reason,
+            Some(CpuFrameSourceUnavailableReason::ModuleReloaded)
+        );
+
+        // Loading a new module id at the same IL path supersedes the old module.
+        let old_generation_two = CpuFrameSourceIdentity {
+            module_id: 10,
+            method_token: 0x0600_0001,
+            method_signature: "instance int32  (int32)".to_string(),
+            module_load_generation: 2,
+        };
+        profiler.inner.record_module_load(
+            1,
+            ParsedModuleLoad {
+                module_id: 11,
+                il_path: "/tmp/reload/Twin.dll".to_string(),
+                managed_pdb: Some(pdb_info(3)),
+            },
+        );
+        let superseded = profiler.resolve_cpu_frame_source(1, Some(old_generation_two), false, false);
+        assert_eq!(
+            superseded.unavailable_reason,
+            Some(CpuFrameSourceUnavailableReason::ModuleReloaded)
+        );
+
+        let mismatched = profiler.resolve_cpu_frame_source(
+            1,
+            Some(CpuFrameSourceIdentity {
+                module_id: 11,
+                method_token: 0x0600_0001,
+                method_signature: "wrong".to_string(),
+                module_load_generation: 1,
+            }),
+            false,
+            false,
+        );
+        assert_eq!(
+            mismatched.unavailable_reason,
+            Some(CpuFrameSourceUnavailableReason::MethodUnavailable)
+        );
+    }
+
+    #[test]
+    fn source_resolution_cache_is_bounded_and_external_code_is_explicit() {
+        let profiler = CpuProfiler::with_capacity(16);
+        for index in 0..(MAX_SOURCE_RESOLUTION_CACHE_ENTRIES + 12) {
+            let key = SourceCacheKey {
+                session_id: 1,
+                module_id: index as u64,
+                module_load_generation: 1,
+                method_token: 0x0600_0001,
+                method_signature: "sig".to_string(),
+            };
+            profiler.inner.source_cache.lock().unwrap().insert(
+                key,
+                CachedSourceResolution {
+                    location: CpuFrameSourceLocation {
+                        file_path: "/tmp/source.cs".to_string(),
+                        line: 1,
+                        column: None,
+                        module_mvid: "00".to_string(),
+                        is_async_state_machine: false,
+                    },
+                    pdb_path: PathBuf::from("/tmp/source.pdb"),
+                    dll_stamp: FileStamp {
+                        len: 1,
+                        modified: None,
+                    },
+                    pdb_stamp: FileStamp {
+                        len: 1,
+                        modified: None,
+                    },
+                },
+            );
+        }
+        let cache = profiler.inner.source_cache.lock().unwrap();
+        assert_eq!(cache.entries.len(), MAX_SOURCE_RESOLUTION_CACHE_ENTRIES);
+        assert!(!cache.order.iter().any(|key| {
+            key.module_id == 0
+        }));
+        drop(cache);
+
+        profiler.inner.record_module_load(
+            2,
+            ParsedModuleLoad {
+                module_id: 99,
+                il_path: "/usr/local/share/dotnet/shared/System.Private.CoreLib.dll".to_string(),
+                managed_pdb: None,
+            },
+        );
+        let external = profiler.resolve_cpu_frame_source(
+            2,
+            Some(CpuFrameSourceIdentity {
+                module_id: 99,
+                method_token: 0x0600_0001,
+                method_signature: "void  ()".to_string(),
+                module_load_generation: 1,
+            }),
+            false,
+            false,
+        );
+        assert_eq!(
+            external.unavailable_reason,
+            Some(CpuFrameSourceUnavailableReason::ExternalCode)
+        );
+    }
+
 }

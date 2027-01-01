@@ -106,6 +106,10 @@ public struct DebugPinnedDataTipCardView: View {
                 .disabled(!record.isAvailable)
             Button("Copy Expression") { copyText(record.expression) }
             Button("Add Watch") { controller.addWatch(record.expression) }
+            DebugObjectIDMenuItems(
+                limitation: controller.objectIDLimitation,
+                variablesReference: record.variablesReference
+            )
             Divider()
             Button(isEditingNote ? "Close Note Editor" : (hasNote ? "Edit Note" : "Add Note")) {
                 toggleNoteEditor()

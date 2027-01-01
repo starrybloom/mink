@@ -624,6 +624,10 @@ private struct DebugCompactVariableRowItemView: View {
                 }
                 Divider()
             }
+            DebugObjectIDMenuItems(
+                limitation: controller.objectIDLimitation,
+                variablesReference: node.variablesReference
+            )
             Button("Copy Value") { copyValue() }
             if let evalName = node.evaluateName ?? (node.name.isEmpty ? nil : node.name) {
                 Button("Copy Expression") { DebugCompactVariableTreeHelpers.copyToPasteboard(evalName) }
@@ -1112,6 +1116,10 @@ public struct DebugDataTipPopoverView: View {
 
     @ViewBuilder
     private var moreMenuItems: some View {
+        DebugObjectIDMenuItems(
+            limitation: controller.objectIDLimitation,
+            variablesReference: result.variablesReference
+        )
         if let rootVisualizerKind {
             Button(rootVisualizerKind.actionLabel) {
                 controller.openVisualizer(

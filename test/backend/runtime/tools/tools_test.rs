@@ -629,12 +629,15 @@ fn close_stops_all_owned_processes_ignores_late_output_and_rejects_work() {
     }));
     let build_child = read_pid(&log.join("build.child")).unwrap();
     let check_child = read_pid(&log.join("check.child")).unwrap();
-    assert!(
-        build_listener
-            .for_id(build_id)
-            .iter()
-            .any(|(k, _)| k == "progress")
-    );
+    // The script writes its PID file before it prints, and progress arrives on
+    // a reader thread, so the PID files do not mean the event was delivered.
+    for (id, listener) in [(build_id, &build_listener), (check_id, &check_listener)] {
+        listener.wait_until(Duration::from_secs(3), |events| {
+            events
+                .iter()
+                .any(|(event_id, kind, _)| *event_id == id && kind == "progress")
+        });
+    }
 
     tools.close();
     let build_len = build_listener.count();

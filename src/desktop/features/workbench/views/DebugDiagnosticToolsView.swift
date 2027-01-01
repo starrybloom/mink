@@ -133,6 +133,26 @@ public enum DiagnosticFormatting {
         return String(format: "%.2f GB", locale: Locale(identifier: "en_US_POSIX"), gb)
     }
 
+    /// An inclusive size cut short by the traversal limit is a lower bound (#873).
+    public static func formatInclusiveSize(_ bytes: UInt64, isPartial: Bool) -> String {
+        isPartial ? "≥ \(formatBytes(bytes))" : formatBytes(bytes)
+    }
+
+    public static func inclusiveSizeTooltip(_ bytes: UInt64) -> String {
+        "At least \(formatBytes(bytes)). Mink reached its traversal limit before counting everything."
+    }
+
+    public static func partialInclusiveSizeAccessibilityLabel(_ bytes: UInt64) -> String {
+        let parts = formatBytes(bytes).split(separator: " ")
+        let units = ["B": "bytes", "KB": "kilobytes", "MB": "megabytes", "GB": "gigabytes"]
+        let unit = parts.last.flatMap { units[String($0)] } ?? "bytes"
+        return "Inclusive size, at least \(parts.first ?? "0") \(unit), partial"
+    }
+
+    public static func removedSnapshotNotice(_ snapshotID: UInt64) -> String {
+        "Removed Snapshot #\(snapshotID) to keep 10 snapshots. Snapshots in the comparison are never removed."
+    }
+
     public static func formatSignedBytesDiff(_ bytes: Int64) -> String {
         if bytes == 0 { return "0 B" }
         let prefix = bytes > 0 ? "+" : "-"
@@ -156,13 +176,20 @@ public enum DiagnosticFormatting {
         String(format: "%02llu:%02llu.%03llu", ms / 60_000, (ms / 1_000) % 60, ms % 1_000)
     }
 
-    public static func evictionBannerText(
-        evictedCount: UInt64,
-        retainedFromMs: UInt64?
+    public static func retentionNotice(
+        outputRemoved: UInt64,
+        outputFromMs: UInt64,
+        otherRemoved: UInt64,
+        otherFromMs: UInt64
     ) -> String? {
-        guard evictedCount > 0 else { return nil }
-        let fromMs = retainedFromMs ?? 0
-        return "Showing events from \(fromMs) ms (\(evictedCount) older events evicted)"
+        let output = "output from \(formatTimelineTime(outputFromMs)) (\(outputRemoved) older removed)"
+        let other = "other events from \(formatTimelineTime(otherFromMs)) (\(otherRemoved) older removed)"
+        switch (outputRemoved > 0, otherRemoved > 0) {
+        case (true, true): return "Showing \(output) · \(other)"
+        case (true, false): return "Showing \(output)"
+        case (false, true): return "Showing \(other)"
+        case (false, false): return nil
+        }
     }
 
     public static func timeRangeForBrush(
@@ -225,6 +252,65 @@ public enum DiagnosticFormatting {
 /// and Events / CPU Usage / Memory Usage tabs (`Z8Rvpp` / `Jui8b`, `V2FW4x` / `MzZww`,
 /// `i7uxoJ` / `fj8Kb`, #248, #250, #251, #252).
 @MainActor
+/// Selects a CPU frame row and opens it on double-click or Return (#833).
+private struct CpuFrameActivation: ViewModifier {
+    let rowID: String
+    let isSelected: Bool
+    let notice: String?
+    let focus: FocusState<String?>.Binding
+    let select: () -> Void
+    let open: () -> Void
+
+    func body(content: Content) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            content
+                .background(isSelected ? MinkPalette.activeToolTabFill.color : Color.clear)
+                .focusable()
+                .focused(focus, equals: rowID)
+                .onKeyPress(.return) {
+                    open()
+                    return .handled
+                }
+                .onTapGesture(count: 2, perform: open)
+                .simultaneousGesture(TapGesture().onEnded {
+                    focus.wrappedValue = rowID
+                    select()
+                })
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+                .accessibilityAction(named: "Open Source", open)
+            if let notice {
+                Text(notice)
+                    .font(MinkTypography.font(for: .meta))
+                    .foregroundStyle(MinkPalette.warn.color)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 28)
+                    .padding(.vertical, 3)
+                    .accessibilityIdentifier("debug.diagnostics.cpu.notice")
+                    .onAppear { AccessibilityNotification.Announcement(notice).post() }
+            }
+        }
+    }
+}
+
+/// A housekeeping notice under a tab's filter bar. Wraps rather than truncates.
+struct DebugNoticeStrip: View {
+    let text: String
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 6) {
+            MinkIcon(.info, size: 12, tint: MinkPalette.sub.color)
+            Text(text)
+                .font(MinkTypography.font(for: .meta))
+                .foregroundStyle(MinkPalette.sub.color)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(MinkPalette.bar.color)
+    }
+}
+
 public struct DebugDiagnosticToolsView: View {
     @Bindable private var controller: DebugController
 
@@ -233,6 +319,8 @@ public struct DebugDiagnosticToolsView: View {
     @State private var expandedCpuNodeIDs: Set<String> = []
     @State private var expandedMemoryRootTypeNames: Set<String> = []
     @State private var hoveredRowID: String?
+    @State private var selectedCpuRowID: String?
+    @FocusState private var focusedCpuRowID: String?
 
     public init(controller: DebugController) {
         self.controller = controller
@@ -275,6 +363,7 @@ public struct DebugDiagnosticToolsView: View {
         .background(MinkPalette.canvas.color)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("debug.diagnostics.view")
+        .showsClearedSession(controller)
     }
 
     // MARK: - Header Toolbar
@@ -601,7 +690,8 @@ public struct DebugDiagnosticToolsView: View {
 
         return Canvas { context, size in
             let midY = size.height / 2
-            for event in events {
+            // A failed capture is logged in Events but marks no snapshot.
+            for event in events where event.category != .memorySnapshot || event.memorySnapshotId != nil {
                 let x = xPosition(for: event.relativeMs, domain: domain, width: size.width)
                 switch event.category {
                 case .breakpoint:
@@ -787,22 +877,10 @@ public struct DebugDiagnosticToolsView: View {
             .padding(.vertical, 5)
             .background(MinkPalette.rail.color)
 
-            if let evictionText = DiagnosticFormatting.evictionBannerText(
-                evictedCount: controller.timelineEvictedCount,
-                retainedFromMs: controller.timelineRetainedFromMs
-            ) {
+            if let notice = controller.timelineRetentionNotice {
                 MinkHairlineDivider()
-                HStack(spacing: 6) {
-                    MinkIcon(.info, size: 12, tint: MinkPalette.warn.color)
-                    Text(evictionText)
-                        .font(MinkTypography.font(for: .meta))
-                        .foregroundStyle(MinkPalette.ink.color)
-                    Spacer(minLength: 4)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(MinkPalette.homeMissingCardFill.color)
-                .accessibilityIdentifier("debug.diagnostics.events.evictionBanner")
+                DebugNoticeStrip(text: notice)
+                    .accessibilityIdentifier("debug.diagnostics.events.evictionBanner")
             }
 
             MinkHairlineDivider()
@@ -859,12 +937,20 @@ public struct DebugDiagnosticToolsView: View {
                     .font(MinkTypography.font(for: .label))
                     .foregroundStyle(isSelected ? MinkPalette.onSelected.color : MinkPalette.ink.color)
                     .lineLimit(1)
-                if !event.detail.isEmpty {
-                    Text(event.detail)
-                        .font(MinkTypography.font(size: 11, weight: .regular, family: .monospaced))
-                        .foregroundStyle(isSelected ? MinkPalette.onSelectedSecondary.color : MinkPalette.sub.color)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+                let isMissingSnapshot = controller.isMissingHistoricalSnapshot(event)
+                if !event.detail.isEmpty || isMissingSnapshot {
+                    HStack(spacing: 0) {
+                        Text(event.detail)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        // Keeps its width so the detail truncates first.
+                        if isMissingSnapshot {
+                            Text(event.detail.isEmpty ? "No snapshot available" : " · No snapshot available")
+                                .fixedSize()
+                        }
+                    }
+                    .font(MinkTypography.font(size: 11, weight: .regular, family: .monospaced))
+                    .foregroundStyle(isSelected ? MinkPalette.onSelectedSecondary.color : MinkPalette.sub.color)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1014,9 +1100,7 @@ public struct DebugDiagnosticToolsView: View {
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 3)
                                     .contentShape(Rectangle())
-                                    .onTapGesture(count: 2) {
-                                        openCpuNodeSource(node)
-                                    }
+                                    .modifier(cpuFrameActivation(node, rowID: "hot-\(node.id)"))
                                 }
                             }
                             .padding(.top, 8)
@@ -1153,18 +1237,82 @@ public struct DebugDiagnosticToolsView: View {
         .onHover { hovering in
             hoveredRowID = hovering ? "cpu-\(row.id)" : (hoveredRowID == "cpu-\(row.id)" ? nil : hoveredRowID)
         }
-        .onTapGesture(count: 2) {
-            openCpuNodeSource(row.node)
-        }
+        .modifier(cpuFrameActivation(row.node, rowID: "tree-\(row.id)"))
         .accessibilityIdentifier("debug.diagnostics.cpu.row.\(row.id)")
     }
 
-    private func openCpuNodeSource(_ node: CpuProfileNode) {
-        guard let file = node.sourceFile, let line = node.sourceLine else { return }
-        controller.onOpenLocation?(file, line, nil)
+    private func cpuFrameActivation(_ node: CpuProfileNode, rowID: String) -> CpuFrameActivation {
+        CpuFrameActivation(
+            rowID: rowID,
+            isSelected: selectedCpuRowID == rowID,
+            notice: controller.cpuFrameNotice?.rowID == rowID ? controller.cpuFrameNotice?.message : nil,
+            focus: $focusedCpuRowID,
+            select: { selectedCpuRowID = rowID },
+            open: {
+                selectedCpuRowID = rowID
+                controller.openCPUFrame(node, rowID: rowID)
+            }
+        )
     }
 
     // MARK: - Memory Usage Tab (#252)
+
+    /// The failed request sits beside the history, or above it when there is no room.
+    @ViewBuilder
+    private var memorySnapshotRow: some View {
+        if let failure = controller.memorySnapshotFailure {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .top, spacing: 8) {
+                    ForEach(controller.memorySnapshots) { snapshot in
+                        memorySnapshotCard(snapshot).fixedSize(horizontal: true, vertical: false)
+                    }
+                    memoryFailureCard(failure)
+                        .frame(minWidth: 260, idealWidth: 300, maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                VStack(alignment: .leading, spacing: 0) {
+                    memoryFailureCard(failure)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 10)
+                        .padding(.top, 8)
+                    memorySnapshotCards
+                }
+            }
+        } else {
+            memorySnapshotCards
+        }
+    }
+
+    private var memorySnapshotCards: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(controller.memorySnapshots) { memorySnapshotCard($0) }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+        }
+        .accessibilityIdentifier("debug.diagnostics.memory.snapshots")
+    }
+
+    private func memoryFailureCard(_ failure: MemorySnapshotFailure) -> some View {
+        let tint = failure.requiresRunningApp ? MinkPalette.warn.color : MinkPalette.fail.color
+        return VStack(alignment: .leading, spacing: 3) {
+            Text(failure.title)
+                .font(MinkTypography.font(for: .label))
+                .foregroundStyle(tint)
+            Text(failure.detail)
+                .font(MinkTypography.font(for: .meta))
+                .foregroundStyle(MinkPalette.sub.color)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 6).fill(tint.opacity(0.08)))
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(tint, lineWidth: 1))
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("debug.diagnostics.memory.captureFailure")
+    }
 
     private var memoryUsageTabView: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -1225,6 +1373,14 @@ public struct DebugDiagnosticToolsView: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
             .background(MinkPalette.rail.color)
+            .onChange(of: controller.memorySnapshotFailure) { _, failure in
+                guard let failure else { return }
+                AccessibilityNotification.Announcement("\(failure.title). \(failure.detail)").post()
+            }
+            .onChange(of: controller.removedMemorySnapshotID) { _, removed in
+                guard let removed else { return }
+                AccessibilityNotification.Announcement(DiagnosticFormatting.removedSnapshotNotice(removed)).post()
+            }
 
             if let errorBanner = DiagnosticFormatting.snapshotErrorBanner(
                 snapshot: selectedMemorySnapshot,
@@ -1245,19 +1401,16 @@ public struct DebugDiagnosticToolsView: View {
                 .accessibilityIdentifier("debug.diagnostics.memory.errorBanner")
             }
 
-            if !controller.memorySnapshots.isEmpty {
+            if let removed = controller.removedMemorySnapshotID {
                 MinkHairlineDivider()
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(controller.memorySnapshots) { snapshot in
-                            memorySnapshotCard(snapshot)
-                        }
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
-                }
-                .background(MinkPalette.console.color)
-                .accessibilityIdentifier("debug.diagnostics.memory.snapshots")
+                DebugNoticeStrip(text: DiagnosticFormatting.removedSnapshotNotice(removed))
+                    .accessibilityIdentifier("debug.diagnostics.memory.removedNotice")
+            }
+
+            if !controller.memorySnapshots.isEmpty || controller.memorySnapshotFailure != nil {
+                MinkHairlineDivider()
+                memorySnapshotRow
+                    .background(MinkPalette.console.color)
             }
 
             MinkHairlineDivider()
@@ -1273,6 +1426,15 @@ public struct DebugDiagnosticToolsView: View {
                     }
                 }
                 .accessibilityIdentifier("debug.diagnostics.memory.table")
+                // Keyboard users cannot reach the tooltip.
+                if comparison.rows.contains(where: \.inclusiveIsPartial) {
+                    Text("≥ Lower bound: the traversal limit was reached.")
+                        .font(MinkTypography.font(for: .meta))
+                        .foregroundStyle(MinkPalette.sub.color)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .accessibilityIdentifier("debug.diagnostics.memory.partialCaption")
+                }
             } else {
                 VStack(spacing: 6) {
                     MinkIcon(.layers, size: 20, tint: MinkPalette.muted.color)
@@ -1409,6 +1571,28 @@ public struct DebugDiagnosticToolsView: View {
         .background(MinkPalette.bar.color)
     }
 
+    @ViewBuilder
+    private func inclusiveSizeCell(_ row: MemoryHeapTypeRow) -> some View {
+        let cell = Text(DiagnosticFormatting.formatInclusiveSize(
+            row.inclusiveSizeBytes, isPartial: row.inclusiveIsPartial
+        ))
+        .font(MinkTypography.font(size: 11.5, weight: .regular, family: .monospaced))
+        .foregroundStyle(MinkPalette.sub.color)
+        .lineLimit(1)
+        .padding(.horizontal, 6)
+        .frame(width: 82, alignment: .trailing)
+
+        if row.inclusiveIsPartial {
+            cell
+                .help(DiagnosticFormatting.inclusiveSizeTooltip(row.inclusiveSizeBytes))
+                .accessibilityLabel(
+                    DiagnosticFormatting.partialInclusiveSizeAccessibilityLabel(row.inclusiveSizeBytes)
+                )
+        } else {
+            cell
+        }
+    }
+
     private func memoryHeapRowBlock(_ row: MemoryHeapTypeRow) -> some View {
         let hasRoots = !row.pathsToRoot.isEmpty
         let isExpanded = hasRoots && expandedMemoryRootTypeNames.contains(row.typeName)
@@ -1471,11 +1655,7 @@ public struct DebugDiagnosticToolsView: View {
                     .padding(.horizontal, 6)
                     .frame(width: 82, alignment: .trailing)
 
-                Text(DiagnosticFormatting.formatBytes(row.inclusiveSizeBytes))
-                    .font(MinkTypography.font(size: 11.5, weight: .regular, family: .monospaced))
-                    .foregroundStyle(MinkPalette.sub.color)
-                    .padding(.horizontal, 6)
-                    .frame(width: 82, alignment: .trailing)
+                inclusiveSizeCell(row)
 
                 Text(DiagnosticFormatting.formatSignedCountDiff(row.countDiff))
                     .font(MinkTypography.font(size: 11.5, weight: .medium, family: .monospaced))

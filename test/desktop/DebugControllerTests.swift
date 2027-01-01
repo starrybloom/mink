@@ -2,6 +2,50 @@ import Foundation
 @testable import MinkFeatures
 import Testing
 
+/// Splits a displayed breakpoint into what the backend saves and what a session bound.
+func makeBreakpointEvent(
+    workspacePath: String,
+    sessionId: UInt64?,
+    breakpoints: [SessionBreakpoint],
+    warningMessage: String?
+) -> BreakpointUpdateEvent {
+    BreakpointUpdateEvent(
+        workspacePath: workspacePath,
+        sessionId: sessionId,
+        breakpoints: breakpoints.map(\.definition),
+        bindings: breakpoints.compactMap(\.binding),
+        warningMessage: warningMessage
+    )
+}
+
+extension SessionBreakpoint {
+    var definition: BreakpointRecord {
+        BreakpointRecord(
+            id: id, kind: kind, canonicalPath: canonicalPath, requestedLine: requestedLine,
+            functionName: functionName, enabled: enabled, condition: condition,
+            hitCountOperator: hitCountOperator, hitCountValue: hitCountValue, validationError: nil
+        )
+    }
+
+    var binding: BreakpointBinding? {
+        sessionId.map {
+            BreakpointBinding(
+                breakpointId: id, sessionId: $0, state: verificationState,
+                boundLine: boundLine, message: verificationMessage, sourcePath: nil
+            )
+        }
+    }
+}
+
+private extension BreakpointUpdateEvent {
+    var sessionBreakpoints: [SessionBreakpoint] {
+        breakpoints.map { definition in
+            let binding = bindings.first { $0.breakpointId == definition.id }
+            return SessionBreakpoint(definition: definition, binding: binding, sessionID: binding?.sessionId)
+        }
+    }
+}
+
 // MARK: - Deterministic DebugBackend mock
 
 /// Runs every call off the main thread with no lane ordering.
@@ -193,6 +237,8 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
         message: "netcoredbg 3.2.0 is available."
     )
     private var resolveAdapterCallsStorage = 0
+    private var resolutionWasOnMainThreadStorage = false
+    var resolutionWasOnMainThread: Bool { locked { resolutionWasOnMainThreadStorage } }
     private var processListStorage: [LocalProcessInfo] = []
     private var listProcessCallsStorage: [ProcessCall] = []
 
@@ -213,6 +259,7 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
     ) -> DebugAdapterResolution {
         locked {
             resolveAdapterCallsStorage += 1
+            resolutionWasOnMainThreadStorage = Thread.isMainThread
             return resolutionStorage
         }
     }
@@ -415,7 +462,7 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
 
     // MARK: Breakpoints
 
-    private var breakpointsStorage: [BreakpointRecord] = []
+    private var breakpointsStorage: [SessionBreakpoint] = []
     private var breakpointUpdateQueue: [BreakpointUpdateEvent] = []
     private var toggleBreakpointCallsStorage: [(String, UInt32)] = []
     private var upsertSourceSpecsStorage: [SourceBreakpointSpec] = []
@@ -435,7 +482,7 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
     var deleteAllBreakpointsCalls: Int { locked { deleteAllBreakpointsCallsStorage } }
     var listBreakpointsCalls: [String?] { locked { listBreakpointsCallsStorage } }
 
-    func setBreakpoints(_ records: [BreakpointRecord]) {
+    func setBreakpoints(_ records: [SessionBreakpoint]) {
         locked { breakpointsStorage = records }
     }
 
@@ -445,11 +492,11 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
 
     private func nextBreakpointEvent(defaultEvent: () -> BreakpointUpdateEvent) -> BreakpointUpdateEvent {
         if let queued = locked({ breakpointUpdateQueue.isEmpty ? nil : breakpointUpdateQueue.removeFirst() }) {
-            locked { breakpointsStorage = queued.breakpoints }
+            locked { breakpointsStorage = queued.sessionBreakpoints }
             return queued
         }
         let event = defaultEvent()
-        locked { breakpointsStorage = event.breakpoints }
+        locked { breakpointsStorage = event.sessionBreakpoints }
         return event
     }
 
@@ -457,12 +504,12 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
         locked {
             listBreakpointsCallsStorage.append(search)
             let trimmed = search?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            guard !trimmed.isEmpty else { return breakpointsStorage }
+            guard !trimmed.isEmpty else { return breakpointsStorage.map(\.definition) }
             return breakpointsStorage.filter {
                 ($0.canonicalPath ?? "").localizedCaseInsensitiveContains(trimmed)
                     || ($0.functionName ?? "").localizedCaseInsensitiveContains(trimmed)
                     || ($0.condition ?? "").localizedCaseInsensitiveContains(trimmed)
-            }
+            }.map(\.definition)
         }
     }
 
@@ -471,7 +518,7 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
             toggleBreakpointCallsStorage.append((path, line))
             if !breakpointUpdateQueue.isEmpty {
                 let event = breakpointUpdateQueue.removeFirst()
-                breakpointsStorage = event.breakpoints
+                breakpointsStorage = event.sessionBreakpoints
                 return event
             }
             if let index = breakpointsStorage.firstIndex(where: {
@@ -482,7 +529,7 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
                 breakpointsStorage.remove(at: index)
             } else {
                 breakpointsStorage.append(
-                    BreakpointRecord(
+                    SessionBreakpoint(
                         id: "bp-\(path):\(line)",
                         kind: .source,
                         canonicalPath: path,
@@ -499,7 +546,7 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
                     )
                 )
             }
-            return BreakpointUpdateEvent(
+            return makeBreakpointEvent(
                 workspacePath: "/work",
                 sessionId: nil,
                 breakpoints: breakpointsStorage,
@@ -513,11 +560,11 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
             upsertSourceSpecsStorage.append(spec)
             if !breakpointUpdateQueue.isEmpty {
                 let event = breakpointUpdateQueue.removeFirst()
-                breakpointsStorage = event.breakpoints
+                breakpointsStorage = event.sessionBreakpoints
                 return event
             }
             let id = spec.id ?? "bp-\(spec.canonicalPath):\(spec.requestedLine)"
-            let record = BreakpointRecord(
+            let record = SessionBreakpoint(
                 id: id,
                 kind: .source,
                 canonicalPath: spec.canonicalPath,
@@ -537,7 +584,7 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
             } else {
                 breakpointsStorage.append(record)
             }
-            return BreakpointUpdateEvent(
+            return makeBreakpointEvent(
                 workspacePath: "/work",
                 sessionId: nil,
                 breakpoints: breakpointsStorage,
@@ -551,11 +598,11 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
             upsertFunctionSpecsStorage.append(spec)
             if !breakpointUpdateQueue.isEmpty {
                 let event = breakpointUpdateQueue.removeFirst()
-                breakpointsStorage = event.breakpoints
+                breakpointsStorage = event.sessionBreakpoints
                 return event
             }
             let id = spec.id ?? "fn-\(spec.functionName)"
-            let record = BreakpointRecord(
+            let record = SessionBreakpoint(
                 id: id,
                 kind: .function,
                 canonicalPath: nil,
@@ -571,7 +618,7 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
                 sessionId: nil
             )
             breakpointsStorage.append(record)
-            return BreakpointUpdateEvent(
+            return makeBreakpointEvent(
                 workspacePath: "/work",
                 sessionId: nil,
                 breakpoints: breakpointsStorage,
@@ -587,7 +634,7 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
                 if let index = breakpointsStorage.firstIndex(where: { $0.id == id }) {
                     breakpointsStorage[index].enabled = enabled
                 }
-                return BreakpointUpdateEvent(
+                return makeBreakpointEvent(
                     workspacePath: "/work",
                     sessionId: nil,
                     breakpoints: breakpointsStorage,
@@ -604,7 +651,7 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
                 for index in breakpointsStorage.indices {
                     breakpointsStorage[index].enabled = enabled
                 }
-                return BreakpointUpdateEvent(
+                return makeBreakpointEvent(
                     workspacePath: "/work",
                     sessionId: nil,
                     breakpoints: breakpointsStorage,
@@ -619,7 +666,7 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
             locked {
                 deleteBreakpointCallsStorage.append(id)
                 breakpointsStorage.removeAll { $0.id == id }
-                return BreakpointUpdateEvent(
+                return makeBreakpointEvent(
                     workspacePath: "/work",
                     sessionId: nil,
                     breakpoints: breakpointsStorage,
@@ -634,7 +681,7 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
             locked {
                 deleteAllBreakpointsCallsStorage += 1
                 breakpointsStorage.removeAll()
-                return BreakpointUpdateEvent(
+                return makeBreakpointEvent(
                     workspacePath: "/work",
                     sessionId: nil,
                     breakpoints: breakpointsStorage,
@@ -1269,10 +1316,13 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
         }
     }
 
-    func clearConsole(sessionID: UInt64) {
-        locked {
+    var clearedConsoleSeqStorage: UInt64 = 0
+
+    func clearConsole(sessionID: UInt64) -> UInt64 {
+        return locked {
             clearConsoleCallsStorage.append(sessionID)
             consoleStorage[sessionID] = []
+            return clearedConsoleSeqStorage
         }
     }
 
@@ -1445,6 +1495,61 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
     private var takeMemorySnapshotHandlerStorage: ((UInt64) -> MemorySnapshotSummary)?
     private var compareMemoryHandlerStorage: ((UInt64, UInt64, UInt64?, String?, Bool) -> MemorySnapshotComparison)?
     private var memoryCompareCallsStorage: [MemoryCompareCall] = []
+    private var applicationInputStorage: [UInt64: ApplicationInputStatus] = [:]
+    private var sentInputStorage: [String] = []
+    var sentInput: [String] { locked { sentInputStorage } }
+    func setApplicationInput(_ status: ApplicationInputStatus) {
+        locked { applicationInputStorage[status.sessionId] = status }
+    }
+    func applicationInput(sessionID: UInt64) -> ApplicationInputStatus {
+        locked {
+            applicationInputStorage[sessionID] ?? ApplicationInputStatus(
+                sessionId: sessionID, state: .unsupported, processGeneration: 0,
+                processId: nil, message: "Application input is not available."
+            )
+        }
+    }
+    func sendApplicationInput(
+        sessionID: UInt64, processGeneration: UInt64, line: String
+    ) -> ApplicationInputResult {
+        locked {
+            sentInputStorage.append("\(sessionID):\(processGeneration):\(line)")
+            return ApplicationInputResult(accepted: true, state: .available, message: "Sent.")
+        }
+    }
+    private var webLaunchStorage: [UInt64: DebugWebLaunchSnapshot] = [:]
+    private var webRechecksStorage: [UInt64] = []
+    var webRechecks: [UInt64] { locked { webRechecksStorage } }
+    func setWebLaunch(_ state: DebugWebLaunchSnapshot) {
+        locked { webLaunchStorage[state.sessionId] = state }
+    }
+    func webLaunchState(sessionID: UInt64) -> DebugWebLaunchSnapshot? {
+        locked { webLaunchStorage[sessionID] }
+    }
+    func recheckWebLaunchCertificate(sessionID: UInt64) -> DebugWebLaunchSnapshot? {
+        locked {
+            webRechecksStorage.append(sessionID)
+            return webLaunchStorage[sessionID]
+        }
+    }
+    func objectIDLimitation() -> String { "Object IDs are not supported by this debugger." }
+    private var cpuFrameResolutionStorage: CpuFrameSourceResolution?
+    func setCPUFrameResolution(_ resolution: CpuFrameSourceResolution) {
+        locked { cpuFrameResolutionStorage = resolution }
+    }
+    func resolveCPUFrameSource(
+        sessionID: UInt64,
+        identity: CpuFrameSourceIdentity?,
+        isExternalCode: Bool,
+        isUnresolved: Bool
+    ) -> CpuFrameSourceResolution {
+        locked {
+            cpuFrameResolutionStorage ?? CpuFrameSourceResolution(
+                sessionId: sessionID, resolved: false, location: nil,
+                unavailableReason: .externalCode, message: "This frame is external code."
+            )
+        }
+    }
     private var nextMemorySnapshotID: UInt64 = 1
 
     var timelineQueryCalls: [TimelineQueryCall] { locked { timelineQueryCallsStorage } }
@@ -1686,6 +1791,7 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
                 sessionId: sessionID,
                 applied: true,
                 appliedFileCount: UInt32(updatedFiles.count),
+                outcome: .applied,
                 summary: "Applied \(updatedFiles.count) file(s).",
                 rudeEdits: [],
                 requiresRebuildAndRestart: false,
@@ -1714,6 +1820,7 @@ private func makeSnapshot(
     currentColumn: UInt32? = 9,
     elapsedSinceResumeMs: UInt64? = 420,
     inFlightCommand: String? = nil,
+    activeStep: String? = nil,
     hotReloadSupported: Bool = true,
     functionBreakpointsSupported: Bool = true,
     exceptionFiltersSupported: Bool = true,
@@ -1739,6 +1846,7 @@ private func makeSnapshot(
         currentColumn: currentColumn,
         elapsedSinceResumeMs: elapsedSinceResumeMs,
         inFlightCommand: inFlightCommand,
+        activeStep: activeStep,
         hotReloadSupported: hotReloadSupported,
         functionBreakpointsSupported: functionBreakpointsSupported,
         exceptionFiltersSupported: exceptionFiltersSupported,
@@ -1789,8 +1897,8 @@ private func makeBreakpoint(
     verificationState: DebugBreakpointVerificationState = .verified,
     verificationMessage: String? = nil,
     sessionID: UInt64? = nil
-) -> BreakpointRecord {
-    BreakpointRecord(
+) -> SessionBreakpoint {
+    SessionBreakpoint(
         id: id,
         kind: kind,
         canonicalPath: canonicalPath,
@@ -1981,6 +2089,7 @@ private func makeHotReloadResult(
         sessionId: sessionID,
         applied: applied,
         appliedFileCount: appliedFileCount,
+        outcome: applied ? .applied : .rejected,
         summary: summary,
         rudeEdits: rudeEdits,
         requiresRebuildAndRestart: requiresRebuildAndRestart,
@@ -2064,13 +2173,14 @@ struct DebugAutosBufferTests {
             controller.attachBackend(backend, workspaceRoot: "/work")
             backend.emit(.sessionUpdated(makeSnapshot()))
         }
+        // Inspection calls for one session run in order, so the held one returns first.
+        release.signal()
         for _ in 0..<200 {
             if controller.autos.map(\.name) == ["fresh"] { break }
             try await Task.sleep(for: .milliseconds(5))
         }
         #expect(controller.autos.map(\.name) == ["fresh"])
         #expect(backend.getVariablesCalls.last?.sourceText == "new buffer")
-        release.signal()
         var returnIterator = returned.stream.makeAsyncIterator()
         try #require(await returnIterator.next() != nil)
         try await Task.sleep(for: .milliseconds(30))
@@ -2106,7 +2216,8 @@ struct DebugControllerLifecycleTests {
 
         controller.attachBackend(backend, workspaceRoot: "/work")
         #expect(backend.subscriberCount == 1)
-        #expect(controller.breakpoints == [breakpoint])
+        #expect(controller.breakpoints.map(\.definition) == [breakpoint.definition])
+        #expect(controller.breakpoints.map(\.verificationState) == [.pending])
         #expect(controller.exceptionRules.count == 1)
         #expect(controller.exceptionCapabilities != nil)
         #expect(controller.watches.count == 1)
@@ -2150,7 +2261,7 @@ struct DebugControllerLifecycleTests {
         #expect(controller.activeSessionID == 1)
         #expect(controller.activeSession?.stage == .paused)
 
-        backend.emit(.breakpointsUpdated(BreakpointUpdateEvent(
+        backend.emit(.breakpointsUpdated(makeBreakpointEvent(
             workspacePath: "/work",
             sessionId: nil,
             breakpoints: [makeBreakpoint(id: "bp-live")],
@@ -2209,6 +2320,36 @@ struct DebugControllerLifecycleTests {
         #expect(detached.resolveAdapter() == nil)
         #expect(detached.adapterResolution == nil)
         #expect(detached.toolbarDisplayState == .unavailable)
+    }
+
+    @Test("Retry refreshes a replaced adapter without starting a debug session")
+    func retryAdapterReplacement() async {
+        let backend = MockDebugBackend()
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        for state in ["missing", "incompatible", "failed", "available"] {
+            backend.setResolution(DebugAdapterResolution(
+                available: state == "available",
+                programPath: state == "missing" ? nil : "/opt/netcoredbg",
+                source: state == "missing" ? "none" : "env",
+                state: state
+            ))
+            await controller.retryAdapterCheck()
+            #expect(controller.adapterResolution?.state == state)
+            #expect(backend.resolutionWasOnMainThread == false)
+            #expect(controller.adapterResolution?.source == (state == "missing" ? "none" : "env"))
+            #expect(controller.adapterResolution?.programPath == (state == "missing" ? nil : "/opt/netcoredbg"))
+            #expect(controller.isCheckingAdapter == false)
+            #expect(controller.sessions.isEmpty)
+        }
+        #expect(backend.resolveAdapterCalls == 4)
+    }
+
+    @Test("Recovery guidance targets Apple silicon and names the debugger override")
+    func recoveryGuidance() {
+        #expect(DebugAdapterRecovery.guidance.contains("Apple silicon"))
+        #expect(DebugAdapterRecovery.guidance.contains("NETCOREDBG_PATH"))
+        #expect(DebugAdapterRecovery.guidance.contains("Intel") == false)
     }
 
     @Test("toolbar display state covers all eight Pencil variants")
@@ -2286,6 +2427,59 @@ struct DebugControllerLifecycleTests {
         backend.emit(.sessionUpdated(makeSnapshot(stage: .exited, stopGeneration: 7)))
         await settleMainActor()
         #expect(controller.toolbarDisplayState == .unavailable)
+    }
+
+    @Test("Break All stays available while an accepted step runs (#840)", arguments: ["stepOver", "stepIn", "stepOut", "runToLocation"])
+    func pauseDuringStep(step: String) async {
+        let backend = MockDebugBackend()
+        backend.setSession(makeSnapshot(sessionID: 1, stage: .paused))
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        controller.selectSession(sessionID: 1)
+
+        backend.emit(.sessionUpdated(makeSnapshot(
+            stage: .running, stopGeneration: 2, activeThreadID: nil, activeFrameID: nil, activeStep: step
+        )))
+        await settleMainActor()
+        #expect(controller.toolbarDisplayState == .stepping)
+        #expect(controller.canPause)
+        controller.pauseExecution()
+        controller.pauseExecution()
+        #expect(backend.pauseCalls == [1])
+        #expect(controller.canPause == false)
+    }
+
+    @Test("A source-less pause never sends the folded external row as a frame (#840)")
+    func sourcelessPause() async {
+        let backend = MockDebugBackend()
+        let paused = makeSnapshot(sessionID: 1, activeFrameID: 900, currentFile: nil, currentLine: nil, currentColumn: nil)
+        backend.setSession(paused)
+        backend.setCallStack([
+            makeFrame(frameID: -1, moduleName: "", methodSignature: "[External Code]",
+                      sourceFile: nil, sourceLine: nil, sourceColumn: nil, isExternalCode: true),
+            makeFrame(frameID: 901),
+        ], forThread: 10)
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        var opened = 0
+        controller.onOpenLocation = { _, _, _ in opened += 1 }
+        controller.selectSession(sessionID: 1)
+        await settleMainActor()
+
+        #expect(controller.selectedFrameID == 900)
+        #expect(opened == 0)
+        controller.selectFrame(-1)
+        #expect(controller.selectedFrameID == 900)
+        let rows = DebugCallStackSupport.buildDisplayItems(
+            frames: controller.callStack, activeFrame: controller.activeExecutionFrame,
+            selectedCallerFrame: controller.selectedCallerFrame, showExternalCode: false
+        )
+        guard case .collapsedExternal = rows.first else {
+            Issue.record("The folded row must stay folded")
+            return
+        }
+        controller.selectFrame(901)
+        #expect(controller.selectedFrameID == 901)
     }
 
     @Test("launch passes controller preferences and activates the launched session")
@@ -2850,6 +3044,7 @@ struct DebugControllerLifecycleTests {
         #expect(controller.sessions.first(where: { $0.sessionId == 2 })?.stage == .paused)
 
         // Selecting B reveals its buffered console, exception helper and timeline.
+        backend.setTimelineEvents([makeTimelineEvent(id: 9, sessionID: 2, title: "B timeline")], for: 2)
         controller.selectSession(sessionID: 2)
         #expect(controller.activeSessionID == 2)
         #expect(controller.consoleEntries.map(\.message) == ["B boom"])
@@ -3104,7 +3299,7 @@ struct DebugControllerInspectionTests {
         #expect(controller.breakpoints.isEmpty)
 
         // Warning messages from updates are surfaced and cleared on the next update.
-        backend.queueBreakpointUpdate(BreakpointUpdateEvent(
+        backend.queueBreakpointUpdate(makeBreakpointEvent(
             workspacePath: "/work",
             sessionId: nil,
             breakpoints: [first],
@@ -3112,7 +3307,7 @@ struct DebugControllerInspectionTests {
         ))
         controller.toggleSourceBreakpoint(filePath: "/work/OrderService.cs", line: 25)
         #expect(controller.breakpointWarningMessage == "Condition could not be parsed.")
-        backend.queueBreakpointUpdate(BreakpointUpdateEvent(
+        backend.queueBreakpointUpdate(makeBreakpointEvent(
             workspacePath: "/work",
             sessionId: nil,
             breakpoints: [first],
@@ -3132,11 +3327,17 @@ struct DebugControllerInspectionTests {
             boundLine: 27,
             condition: "order != null",
             hitCountOperator: .greaterOrEqual,
-            hitCountValue: 3
+            hitCountValue: 3,
+            sessionID: 1
         )
         backend.setBreakpoints([record])
+        backend.setSession(makeSnapshot(sessionID: 1, stage: .running))
         let controller = DebugController()
         controller.attachBackend(backend, workspaceRoot: "/work")
+        controller.selectSession(sessionID: 1)
+        controller.applyBreakpointUpdate(makeBreakpointEvent(
+            workspacePath: "/work", sessionId: 1, breakpoints: [record], warningMessage: nil
+        ))
 
         controller.openBreakpointSettingsPeek(filePath: "/work/./OrderService.cs", line: 25)
         #expect(controller.editingBreakpointID == "bp-1")
@@ -3202,7 +3403,7 @@ struct DebugControllerInspectionTests {
 
         // Deleting the breakpoint being edited dismisses the peek.
         controller.openBreakpointSettingsPeek(breakpointID: "bp-1")
-        backend.queueBreakpointUpdate(BreakpointUpdateEvent(workspacePath: "/work", sessionId: nil, breakpoints: [], warningMessage: nil))
+        backend.queueBreakpointUpdate(makeBreakpointEvent(workspacePath: "/work", sessionId: nil, breakpoints: [], warningMessage: nil))
         controller.deleteBreakpoint(id: "bp-1")
         #expect(controller.editingBreakpointID == nil)
     }
@@ -4080,7 +4281,7 @@ struct DebugControllerAdvancedTests {
 
         controller.timelineCategoryFilters = [.output]
         #expect(controller.timelineEvents.map(\.id) == [2])
-        #expect(backend.timelineQueryCalls.last?.categories == [.output])
+        #expect(backend.timelineQueryCalls.last?.categories == [], "categories filter the retained events locally")
         controller.timelineCategoryFilters = []
         let queries = backend.timelineQueryCalls.count
         controller.timelineSearchQuery = "breakpoint"
@@ -4104,6 +4305,7 @@ struct DebugControllerAdvancedTests {
         // Selecting Session B restores its cached background timeline event.
         backend.setSession(makeSnapshot(sessionID: 2, projectName: "Worker", processName: "Worker", stage: .paused, stopGeneration: 2, activeThreadID: 30, activeFrameID: 300))
         backend.setHistoricalNavigationState(HistoricalNavigationState(totalSnapshots: 0), for: 2)
+        backend.setTimelineEvents([makeTimelineEvent(id: 4, sessionID: 2, relativeMs: 100, title: "Background")], for: 2)
         controller.selectSession(sessionID: 2)
         #expect(controller.timelineEvents.map(\.id) == [4])
     }
@@ -4170,8 +4372,7 @@ struct DebugControllerAdvancedTests {
         #expect(controller.timelineEvents.map(\.id) == [1])
         #expect(controller.telemetrySamples.map(\.relativeMs) == [150])
         #expect(backend.timelineQueryCalls.count == timelineCallsBefore + 1)
-        #expect(backend.timelineQueryCalls.last?.rangeStartMs == 100)
-        #expect(backend.timelineQueryCalls.last?.rangeEndMs == 200)
+        #expect(backend.timelineQueryCalls.last?.rangeStartMs == nil, "the range filters retained events locally")
         #expect(backend.telemetryQueryCalls.count == telemetryCallsBefore + 1)
         #expect(backend.cpuProfileCalls.count == cpuCallsBefore + 1)
         #expect(backend.cpuProfileCalls.last?.rangeStartMs == 100)
@@ -4263,6 +4464,208 @@ struct DebugControllerAdvancedTests {
         #expect(controller.memorySnapshots.map(\.snapshotID) == [1, 2, 3])
         #expect(controller.selectedMemorySnapshotID == 3)
         #expect(controller.memoryComparison == nil)
+        #expect(controller.removedMemorySnapshotID == nil)
+
+        // At the cap Rust names the snapshot it dropped; the list and baseline follow.
+        backend.setTakeMemorySnapshotHandler { session in
+            MemorySnapshotSummary(snapshotID: 4, sessionID: session, status: "complete", removedSnapshotID: 1)
+        }
+        controller.takeMemorySnapshot()
+        #expect(controller.memorySnapshots.map(\.snapshotID) == [2, 3, 4])
+        #expect(controller.baselineMemorySnapshotID == nil)
+        #expect(controller.removedMemorySnapshotID == 1)
+        #expect(
+            DiagnosticFormatting.removedSnapshotNotice(1)
+                == "Removed Snapshot #1 to keep 10 snapshots. Snapshots in the comparison are never removed."
+        )
+
+        // The next capture that drops nothing clears the notice.
+        backend.setTakeMemorySnapshotHandler { session in
+            MemorySnapshotSummary(snapshotID: 5, sessionID: session, status: "complete")
+        }
+        controller.takeMemorySnapshot()
+        #expect(controller.removedMemorySnapshotID == nil)
+    }
+
+    @Test("failed memory captures stay out of the history and keep the selection (#834, #835)")
+    func memoryCaptureFailures() async {
+        let backend = MockDebugBackend()
+        let paused = makeSnapshot(stage: .paused, stopGeneration: 1)
+        backend.setSession(paused)
+        let stored = MemorySnapshotSummary(
+            snapshotID: 2, sessionID: 1, status: "failed",
+            errorMessage: "Timed out after 30s waiting for managed heap snapshot events."
+        )
+        backend.setMemorySnapshots([makeMemorySnapshot(snapshotID: 1), stored], for: 1)
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.emit(.sessionUpdated(paused))
+        await settleMainActor()
+
+        controller.refreshMemorySnapshots()
+        #expect(controller.memorySnapshots.map(\.snapshotID) == [1])
+        controller.selectedMemorySnapshotID = 1
+        controller.baselineMemorySnapshotID = 1
+
+        let guidance = "Heap snapshots need a running app. Continue, then choose Take Snapshot."
+        backend.setTakeMemorySnapshotHandler { session in
+            MemorySnapshotSummary(snapshotID: 0, sessionID: session, status: "blocked", errorMessage: guidance)
+        }
+        controller.takeMemorySnapshot()
+        #expect(controller.memorySnapshotFailure?.requiresRunningApp == true)
+        #expect(controller.memorySnapshotFailure?.title == "Heap capture requires a running app")
+        #expect(controller.statusNotice == "Paused · Heap capture unavailable until the app runs")
+
+        // The guidance goes once the app runs again.
+        backend.emit(.sessionUpdated(makeSnapshot(
+            stage: .running, stopGeneration: 1, activeThreadID: nil, activeFrameID: nil
+        )))
+        await settleMainActor()
+        #expect(controller.memorySnapshotFailure == nil)
+
+        backend.setTakeMemorySnapshotHandler { _ in stored }
+        controller.takeMemorySnapshot()
+        #expect(controller.memorySnapshotFailure?.title == "Snapshot timed out · no snapshot created")
+        #expect(controller.memorySnapshots.map(\.snapshotID) == [1])
+        #expect(controller.selectedMemorySnapshotID == 1)
+        #expect(controller.baselineMemorySnapshotID == 1)
+
+        backend.setTakeMemorySnapshotHandler { session in
+            MemorySnapshotSummary(snapshotID: 3, sessionID: session, status: "complete")
+        }
+        controller.takeMemorySnapshot()
+        #expect(controller.memorySnapshotFailure == nil)
+        #expect(controller.memorySnapshots.map(\.snapshotID) == [1, 3])
+    }
+
+    @Test("web launch state follows its session and Check Again rechecks it (#825)")
+    func webLaunchState() async {
+        let backend = MockDebugBackend()
+        let running = makeSnapshot(stage: .running, stopGeneration: 1, activeThreadID: nil, activeFrameID: nil)
+        backend.setSession(running)
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.emit(.sessionUpdated(running))
+        await settleMainActor()
+        #expect(controller.webLaunch == nil)
+
+        let untrusted = DebugWebLaunchSnapshot(
+            sessionId: 1, phase: .untrustedCertificate, url: "https://localhost:7281",
+            message: "Trust it.", recoveryCommand: "dotnet dev-certs https --trust"
+        )
+        backend.emit(.webLaunchUpdated(untrusted))
+        await settleMainActor()
+        #expect(controller.webLaunch == untrusted)
+
+        var opened = untrusted
+        opened.phase = .opened
+        opened.recoveryCommand = nil
+        backend.setWebLaunch(opened)
+        controller.recheckWebLaunchCertificate()
+        #expect(backend.webRechecks == [1])
+        #expect(controller.webLaunch == opened)
+        #expect(!controller.isRecheckingWebCertificate)
+    }
+
+    @Test("application input goes to the viewed process only and is dropped on exit (#542)")
+    func applicationInput() async {
+        let backend = MockDebugBackend()
+        let running = makeSnapshot(stage: .running, stopGeneration: 1, activeThreadID: nil, activeFrameID: nil)
+        backend.setSession(running)
+        backend.setApplicationInput(ApplicationInputStatus(
+            sessionId: 1, state: .available, processGeneration: 3, processId: 1234, message: ""
+        ))
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.emit(.sessionUpdated(running))
+        await settleMainActor()
+
+        #expect(controller.statusNotice?.hasSuffix("Running · Application Input available") == true)
+        controller.applicationInputDraft = "Zoë"
+        controller.sendApplicationInput()
+        controller.sendApplicationInput()
+        #expect(backend.sentInput == ["1:3:Zoë", "1:3:"])
+        #expect(controller.applicationInputDraft.isEmpty)
+
+        controller.applicationInputDraft = "unsent"
+        backend.setApplicationInput(ApplicationInputStatus(
+            sessionId: 1, state: .exited, processGeneration: 3, processId: 1234, message: "The process exited."
+        ))
+        controller.refreshApplicationInput()
+        #expect(controller.applicationInputDraft.isEmpty)
+        #expect(!controller.canSendApplicationInput)
+        controller.sendApplicationInput()
+        #expect(backend.sentInput.count == 2)
+    }
+
+    @Test("opening a CPU frame navigates or explains beside the row (#833)")
+    func cpuFrameNavigation() async {
+        let backend = MockDebugBackend()
+        let running = makeSnapshot(stage: .running, stopGeneration: 1, activeThreadID: nil, activeFrameID: nil)
+        backend.setSession(running)
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.emit(.sessionUpdated(running))
+        await settleMainActor()
+        var opened: [String] = []
+        controller.onOpenLocation = { file, line, column in opened.append("\(file):\(line):\(column ?? 0)") }
+        let node = CpuProfileNode(id: "a", functionName: "App.Run")
+
+        controller.openCPUFrame(node, rowID: "tree-a")
+        #expect(controller.cpuFrameNotice == CpuFrameNotice(rowID: "tree-a", message: "This frame is external code."))
+        #expect(opened.isEmpty)
+
+        backend.setCPUFrameResolution(CpuFrameSourceResolution(
+            sessionId: 1, resolved: true,
+            location: CpuFrameSourceLocation(
+                filePath: "/work/App.cs", line: 7, column: 5, moduleMvid: "m", isAsyncStateMachine: false
+            ),
+            unavailableReason: nil, message: ""
+        ))
+        controller.openCPUFrame(node, rowID: "tree-a")
+        #expect(opened == ["/work/App.cs:7:5"])
+        #expect(controller.cpuFrameNotice == nil)
+    }
+
+    @Test("Hot Reload waits for a running app and turns off after a partial update (#836, #837)")
+    func hotReloadRunningRequiredAndPartial() async {
+        let backend = MockDebugBackend()
+        let paused = makeSnapshot(stage: .paused, stopGeneration: 1)
+        let running = makeSnapshot(stage: .running, stopGeneration: 1, activeThreadID: nil, activeFrameID: nil)
+        backend.setSession(paused)
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.emit(.sessionUpdated(paused))
+        await settleMainActor()
+        controller.hotReloadOnFileSave = true
+        #expect(!controller.canApplyHotReload)
+        #expect(controller.hotReloadBlockedReason?.contains("running app") == true)
+
+        var refused = makeHotReloadResult(sessionID: 1, applied: false)
+        refused.outcome = .runningRequired
+        backend.queueHotReloadResult(refused)
+        controller.handleDocumentSaved(filePath: "/work/OrderService.cs", text: "class C {}")
+        #expect(controller.showsPausedHotReloadNotice)
+        #expect(controller.pendingRudeEditResult == nil)
+
+        backend.emit(.sessionUpdated(running))
+        await settleMainActor()
+        #expect(controller.canApplyHotReload)
+        #expect(controller.lastHotReloadResult == nil)
+
+        var partial = makeHotReloadResult(sessionID: 1, applied: false)
+        partial.outcome = .partiallyApplied
+        backend.queueHotReloadResult(partial)
+        controller.applyCodeChanges(updatedFiles: [])
+        #expect(controller.isHotReloadOff)
+        #expect(controller.statusNotice?.hasPrefix("Hot Reload disabled for PID") == true)
+        #expect(!controller.canApplyHotReload)
+        #expect(controller.pendingRudeEditResult?.outcome == .partiallyApplied)
+
+        controller.continueEditingAfterRudeEdit()
+        let calls = backend.hotReloadCalls.count
+        controller.handleDocumentSaved(filePath: "/work/OrderService.cs", text: "class C { }")
+        #expect(backend.hotReloadCalls.count == calls)
     }
 
     @Test("Hot Reload save handling, rude edit prompts and rebuild-and-restart")
@@ -5009,6 +5412,265 @@ struct DebugControllerRestorationTests {
         backend.emit(.sessionUpdated(running))
         await settleMainActor()
         #expect(controller.activeVisualizerRequest == nil)
+    }
+}
+
+@MainActor
+@Suite("Breakpoint bindings follow the active debug session (#841)")
+struct DebugBreakpointBindingTests {
+    private func record(enabled: Bool = true, validationError: String? = nil) -> BreakpointRecord {
+        BreakpointRecord(
+            id: "bp-1", kind: .source, canonicalPath: "/work/Program.cs", requestedLine: 22,
+            functionName: nil, enabled: enabled, condition: nil, hitCountOperator: nil,
+            hitCountValue: nil, validationError: validationError
+        )
+    }
+
+    private func binding(session: UInt64, state: DebugBreakpointVerificationState, line: UInt32?) -> BreakpointBinding {
+        BreakpointBinding(
+            breakpointId: "bp-1", sessionId: session, state: state,
+            boundLine: line, message: nil, sourcePath: nil
+        )
+    }
+
+    private func event(_ definition: BreakpointRecord, _ bindings: [BreakpointBinding]) -> BreakpointUpdateEvent {
+        BreakpointUpdateEvent(
+            workspacePath: "/work", sessionId: nil, breakpoints: [definition],
+            bindings: bindings, warningMessage: nil
+        )
+    }
+
+    @Test("Switching sessions shows that session's binding, or unbound without one")
+    func switchingSessionsSelectsBinding() {
+        let backend = MockDebugBackend()
+        for id: UInt64 in 1...3 {
+            backend.setSession(makeSnapshot(sessionID: id, stage: .running))
+        }
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        controller.applyBreakpointUpdate(event(record(), [
+            binding(session: 1, state: .verified, line: 22),
+            binding(session: 2, state: .verified, line: 24),
+        ]))
+        #expect(controller.breakpoints.first?.verificationState == .pending)
+
+        controller.selectSession(sessionID: 1)
+        #expect(controller.breakpoints.first?.boundLine == 22)
+        controller.selectSession(sessionID: 2)
+        #expect(controller.breakpoints.first?.boundLine == 24)
+        controller.selectSession(sessionID: 3)
+        #expect(controller.breakpoints.first?.verificationState == .unbound)
+        #expect(controller.breakpoints.first?.boundLine == nil)
+    }
+
+    @Test("Without a binding, disabled and invalid definitions keep their state")
+    func definitionStates() {
+        let disabled = SessionBreakpoint(definition: record(enabled: false), binding: nil, sessionID: 1)
+        #expect(disabled.verificationState == .disabled)
+        let invalid = SessionBreakpoint(definition: record(validationError: "Bad condition"), binding: nil, sessionID: nil)
+        #expect(invalid.verificationState == .rejected)
+        #expect(invalid.verificationMessage == "Bad condition")
+    }
+}
+
+@MainActor
+@Suite("Session eviction and saved history events (#860, #850)")
+struct DebugSessionCacheTests {
+    private func settle() async {
+        for _ in 0..<20 { await Task.yield() }
+    }
+
+    private func entry(_ session: UInt64, seq: UInt64) -> DebugConsoleEntry {
+        DebugConsoleEntry(sessionId: session, seq: seq, timestampMs: seq, category: .stdout, message: "line", variablesReference: 0, hasChildren: false, typeName: nil)
+    }
+
+    @Test("Evicting a session drops its rows and caches and ignores late events")
+    func evictionDropsSessionCache() async {
+        let backend = MockDebugBackend()
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.emit(.sessionUpdated(makeSnapshot(sessionID: 1, stage: .running)))
+        backend.emit(.consoleAppended(entry(1, seq: 1)))
+        await settle()
+        #expect(controller.consoleEntries.count == 1)
+        backend.emit(.sessionUpdated(makeSnapshot(sessionID: 1, stage: .exited)))
+        backend.emit(.sessionEvicted(sessionID: 1))
+        backend.emit(.consoleAppended(entry(1, seq: 2)))
+        await settle()
+
+        #expect(controller.sessions.isEmpty)
+        #expect(controller.activeSessionID == nil)
+        #expect(controller.consoleEntries.isEmpty)
+    }
+
+    @Test("Clearing the viewed session says so and waits for the user")
+    func clearedViewedSessionDoesNotSwitch() async {
+        let backend = MockDebugBackend()
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.emit(.sessionUpdated(makeSnapshot(sessionID: 1, stage: .running)))
+        backend.emit(.sessionUpdated(makeSnapshot(sessionID: 1, stage: .exited)))
+        backend.emit(.sessionUpdated(makeSnapshot(sessionID: 2, stage: .running)))
+        await settle()
+        controller.selectSession(sessionID: 1)
+        backend.emit(.sessionUpdated(makeSnapshot(sessionID: 2, stage: .exited)))
+        backend.emit(.sessionEvicted(sessionID: 1))
+        await settle()
+
+        #expect(controller.activeSessionID == nil)
+        #expect(controller.sessions.map(\.sessionId) == [2])
+        #expect(controller.clearedSession?.cleared.sessionId == 1)
+        #expect(controller.clearedSession?.kept?.sessionId == 2)
+        #expect(controller.clearedSession?.message.hasSuffix("Mink keeps data for one ended session.") == true)
+
+        controller.selectSession(sessionID: 2)
+        #expect(controller.clearedSession == nil)
+        #expect(controller.activeSessionID == 2)
+    }
+
+    @Test("Stops without saved history say so once they can no longer be capturing")
+    func missingSnapshotMarksOnlyFinishedStops() async {
+        let backend = MockDebugBackend()
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.emit(.sessionUpdated(makeSnapshot(sessionID: 1, stage: .paused)))
+        let first = makeTimelineEvent(id: 1, relativeMs: 10, category: .breakpoint, title: "Breakpoint hit")
+        let latest = makeTimelineEvent(id: 2, relativeMs: 20, category: .step, title: "Step completed")
+        let output = makeTimelineEvent(id: 3, relativeMs: 30, category: .output, title: "Output")
+        for event in [first, latest, output] {
+            backend.emit(.timelineEventAppended(event))
+        }
+        await settle()
+
+        #expect(controller.isMissingHistoricalSnapshot(first))
+        #expect(!controller.isMissingHistoricalSnapshot(latest))
+        #expect(!controller.isMissingHistoricalSnapshot(output))
+
+        backend.emit(.sessionUpdated(makeSnapshot(sessionID: 1, stage: .running)))
+        await settle()
+        #expect(controller.isMissingHistoricalSnapshot(latest))
+    }
+
+    @Test("A saved snapshot links its timeline event and updates history navigation")
+    func recordedSnapshotLinksTimelineEvent() async {
+        let backend = MockDebugBackend()
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.emit(.sessionUpdated(makeSnapshot(sessionID: 1, stage: .running)))
+        backend.emit(.timelineEventAppended(
+            makeTimelineEvent(id: 7, relativeMs: 100, category: .breakpoint, title: "Stopped")
+        ))
+        await settle()
+        #expect(controller.timelineEvents.first?.snapshotId == nil)
+
+        // Rust links the stored event before it announces the snapshot.
+        var linked = makeTimelineEvent(id: 7, relativeMs: 100, category: .breakpoint, title: "Stopped")
+        linked.snapshotId = 3
+        backend.setTimelineEvents([linked], for: 1)
+        backend.emit(.historicalSnapshotRecorded(
+            sessionID: 1,
+            snapshotID: 3,
+            timelineEventID: 7,
+            navigation: HistoricalNavigationState(totalSnapshots: 1, evictedCount: 0)
+        ))
+        await settle()
+
+        #expect(controller.timelineEvents.first?.snapshotId == 3)
+        #expect(controller.historicalNavigationState?.totalSnapshots == 1)
+    }
+}
+
+/// One-entry batches, for tests about a single line or event.
+extension DebugBackendEvent {
+    static func consoleAppended(_ entry: DebugConsoleEntry) -> DebugBackendEvent {
+        .consoleBatchAppended(sessionID: entry.sessionId, entries: [entry], evictedCount: 0)
+    }
+
+    static func timelineEventAppended(_ event: DiagnosticTimelineEvent) -> DebugBackendEvent {
+        .timelineBatchAppended(sessionID: event.sessionId, entries: [event], evictedCount: 0)
+    }
+}
+
+@MainActor
+@Suite("Batched debugger output stays bounded (#858)")
+struct DebugOutputBatchTests {
+    private func settle() async {
+        for _ in 0..<20 { await Task.yield() }
+    }
+
+    private func lines(_ range: ClosedRange<UInt64>, session: UInt64 = 1) -> DebugBackendEvent {
+        .consoleBatchAppended(sessionID: session, entries: range.map { seq in
+            DebugConsoleEntry(
+                sessionId: session, seq: seq, timestampMs: seq, category: .stdout, message: "line \(seq)",
+                variablesReference: 0, hasChildren: false, typeName: nil
+            )
+        }, evictedCount: 0)
+    }
+
+    private func running(_ backend: MockDebugBackend) async -> DebugController {
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.emit(.sessionUpdated(makeSnapshot(sessionID: 1, stage: .running)))
+        await settle()
+        return controller
+    }
+
+    @Test("Console lines keep the newest entries up to the backend limit")
+    func consoleIsBounded() async {
+        let backend = MockDebugBackend()
+        let controller = await running(backend)
+        backend.emit(lines(1...4_000))
+        backend.emit(lines(3_999...6_000))
+        await settle()
+
+        #expect(controller.consoleEntries.count == DebugController.consoleLimit)
+        #expect(controller.consoleEntries.first?.seq == 1_001)
+        #expect(controller.consoleEntries.last?.seq == 6_000)
+    }
+
+    @Test("A batch that arrives after Clear cannot restore cleared lines")
+    func clearWinsOverLateBatch() async {
+        let backend = MockDebugBackend()
+        let controller = await running(backend)
+        backend.emit(lines(1...3))
+        await settle()
+        backend.clearedConsoleSeqStorage = 5
+        controller.clearConsole()
+        backend.emit(lines(4...6))
+        await settle()
+
+        #expect(controller.consoleEntries.map(\.seq) == [6])
+    }
+
+    @Test("Output cannot push breakpoints out of the timeline")
+    func outputHasItsOwnBudget() async {
+        let backend = MockDebugBackend()
+        let controller = await running(backend)
+        var events = [makeTimelineEvent(id: 1, category: .breakpoint, title: "Hit")]
+        events += (2...1_500).map { makeTimelineEvent(id: $0, category: .output, title: "line") }
+        backend.emit(.timelineBatchAppended(sessionID: 1, entries: events, evictedCount: 499))
+        await settle()
+
+        #expect(controller.timelineEvents.count == 1 + DebugController.timelineOutputLimit)
+        #expect(controller.timelineEvents.first?.id == 1)
+        #expect(controller.timelineEvictedCount == 499)
+    }
+
+    @Test("Refresh replaces the cache and later batches skip what it covered")
+    func refreshReplacesTimeline() async {
+        let backend = MockDebugBackend()
+        let controller = await running(backend)
+        backend.emit(.timelineEventAppended(makeTimelineEvent(id: 1, title: "Evicted")))
+        await settle()
+        backend.setTimelineEvents([makeTimelineEvent(id: 5, title: "Kept")], for: 1)
+        controller.refreshTimeline()
+        backend.emit(.timelineBatchAppended(sessionID: 1, entries: [
+            makeTimelineEvent(id: 4, title: "Old"),
+            makeTimelineEvent(id: 6, title: "New"),
+        ], evictedCount: 4))
+        await settle()
+
+        #expect(controller.timelineEvents.map(\.id) == [5, 6])
     }
 }
 

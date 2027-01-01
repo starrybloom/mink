@@ -80,9 +80,34 @@ extension DesktopAppKitTestSuite {
         private let toolbarSize = CGSize(width: 980, height: 52)
         private let sheetSize = CGSize(width: 820, height: 560)
         private let sidebarSize = CGSize(width: 300, height: 760)
-        private let diagnosticSize = CGSize(width: 640, height: 340)
+        private let diagnosticSize = CGSize(width: 640, height: 520)
         private let bannerSize = CGSize(width: 1080, height: 56)
         private let settingsSize = CGSize(width: 832, height: 701)
+
+        @Test("Toolbar thread selector follows the controller selection and only shows when paused (#881)")
+        func toolbarThreadSelector() {
+            let (controller, backend) = makeControllerWithBackend()
+            let threads = [
+                DebugThreadInfo(id: 1, name: "Kestrel Worker", topFrameLocation: nil, isActive: true),
+                DebugThreadInfo(id: 2, name: "", topFrameLocation: nil, isActive: false),
+                DebugThreadInfo(id: 3, name: String(repeating: "Long ", count: 12), topFrameLocation: nil, isActive: false),
+            ]
+            backend.setThreads(threads)
+            activateSession(makeChromeSession(id: 1), in: controller, backend: backend)
+            let toolbar = DebugToolbarClusterView(controller: controller)
+
+            #expect(toolbar.showsThreadSelector)
+            #expect(toolbar.threadSelectorTitle == "#1 · Kestrel Worker")
+            controller.selectThread(3)
+            controller.selectThread(2)
+            #expect(toolbar.threadSelectorTitle == "#2")
+            controller.selectThread(3)
+            #expect(toolbar.threadSelectorShortTitle.count == 28)
+            #expect(toolbar.threadSelectorShortTitle.hasSuffix("…"))
+
+            activateSession(makeChromeSession(id: 2, stage: .running), in: controller, backend: backend)
+            #expect(toolbar.showsThreadSelector == false)
+        }
 
         private func audit<V: View>(
             _ view: V,
@@ -499,7 +524,7 @@ extension DesktopAppKitTestSuite {
                 DebugStackFrame(stopGeneration: 1, threadID: 1, frameID: 10, moduleName: "Harbor.Api.dll", methodSignature: "OrderService.Create()", sourceFile: "/ws/OrderService.cs", sourceLine: 42, hasSource: true),
             ])
             backend.setBreakpoints([
-                BreakpointRecord(id: "bp-1", kind: .source, canonicalPath: "/ws/OrderService.cs", requestedLine: 42, boundLine: 42, functionName: nil, enabled: true, condition: nil, hitCountOperator: nil, hitCountValue: nil, verificationState: .verified, verificationMessage: nil, sessionId: 1),
+                SessionBreakpoint(id: "bp-1", kind: .source, canonicalPath: "/ws/OrderService.cs", requestedLine: 42, boundLine: 42, functionName: nil, enabled: true, condition: nil, hitCountOperator: nil, hitCountValue: nil, verificationState: .verified, verificationMessage: nil, sessionId: 1),
             ])
             backend.setWatches([
                 DebugWatchEntry(id: "w-1", expression: "order.Total", value: "129.50", typeName: "decimal", isStale: false),
@@ -553,7 +578,7 @@ extension DesktopAppKitTestSuite {
         // MARK: - 4. DebugUnavailableDiagnosticView (#116)
 
         @Test("Unavailable diagnostic view displays resolution state, recovery steps, Retry Check, and Run Without Debugger")
-        func unavailableDiagnosticView() throws {
+        func unavailableDiagnosticView() async throws {
             let (controller, backend) = makeControllerWithBackend()
             backend.setResolution(
                 DebugAdapterResolution(
@@ -596,12 +621,58 @@ extension DesktopAppKitTestSuite {
                 onRunWithoutDebugger: { ranWithoutDebugger = true }
             )
             let beforeCalls = backend.resolveAdapterCalls
-            view.performRetryCheck()
+            await view.performRetryCheck()
             #expect(backend.resolveAdapterCalls == beforeCalls + 1)
             #expect(retried)
 
+            let beforeRunCalls = backend.resolveAdapterCalls
             view.performRunWithoutDebugger()
             #expect(ranWithoutDebugger)
+            #expect(backend.resolveAdapterCalls == beforeRunCalls)
+        }
+
+        @Test("Recovery states retain provenance, retry and Run in both appearances")
+        func adapterRecoveryStates() throws {
+            let (controller, backend) = makeControllerWithBackend()
+            let storage = makeDebuggerSettingsTestDefaults()
+            defer { storage.defaults.removePersistentDomain(forName: storage.suiteName) }
+            let preferences = DesktopPreferencesStore(defaults: storage.defaults)
+            let directory = VisualSnapshotHarness.artifactsDirectory
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            for state in ["missing", "incompatible", "failed", "available"] {
+                let resolution = DebugAdapterResolution(
+                    available: state == "available",
+                    programPath: state == "missing" ? nil : "/opt/netcoredbg",
+                    source: state == "missing" ? "none" : (state == "failed" ? "path" : "env"),
+                    state: state,
+                    message: state == "available" ? "netcoredbg is available." : "Check the debugger executable."
+                )
+                backend.setResolution(resolution)
+                controller.resolveAdapter()
+                for appearance in [NSAppearance.Name.darkAqua, .aqua] {
+                    let diagnostic = DebugUnavailableDiagnosticView(controller: controller, onRunWithoutDebugger: {})
+                    let settings = DebuggerSettingsView(preferences: preferences, adapterResolution: resolution, onRetryAdapterCheck: {})
+                    let elements = audit(diagnostic, size: diagnosticSize, appearance: appearance)
+                    let text = allText(in: elements)
+                    #expect(text.contains(DebugAdapterRecovery.status(resolution)))
+                    #expect(text.contains(resolution.source))
+                    #expect(text.contains("/opt/netcoredbg") == (state != "missing"))
+                    #expect(elements.contains { $0.identifier == "debug.unavailable.runWithoutDebugger" })
+                    let settingsElements = audit(settings, size: CGSize(width: 832, height: 1100), appearance: appearance)
+                    #expect(allText(in: settingsElements).contains(DebugAdapterRecovery.status(resolution)))
+                    #expect(allText(in: settingsElements).contains(resolution.source))
+                    let mode = appearance == .darkAqua ? "dark" : "light"
+                    let harness = VisualSnapshotHarness()
+                    let images = [
+                        ("unavailable", try harness.renderView(diagnostic, size: diagnosticSize, appearance: appearance)),
+                        ("settings", try harness.renderView(settings, size: CGSize(width: 832, height: 1100), appearance: appearance)),
+                    ]
+                    for (surface, image) in images {
+                        let data = try #require(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
+                        try data.write(to: directory.appendingPathComponent("827-\(surface)-\(state)-\(mode).png"))
+                    }
+                }
+            }
         }
 
         // MARK: - 5. DebugHotReloadRudeEditSheetView (#259)
@@ -620,6 +691,7 @@ extension DesktopAppKitTestSuite {
                 sessionId: 1,
                 applied: false,
                 appliedFileCount: 0,
+                outcome: .rejected,
                 summary: "2 edits require a rebuild and restart.",
                 rudeEdits: [
                     HotReloadRudeEdit(
@@ -844,7 +916,7 @@ extension DesktopAppKitTestSuite {
             )
             let diagStatus = try #require(diagElements.first { $0.identifier == "debug.unavailable.status" })
             #expect((diagStatus.label ?? diagStatus.title ?? "").contains("Incompatible"))
-            #expect(allText(in: diagElements).contains("Apple Silicon"))
+            #expect(allText(in: diagElements).contains("NETCOREDBG_PATH"))
 
             // Hot Reload error reason when rudeEdits array is empty
             activateSession(makeChromeSession(id: 1, stage: .running), in: controller, backend: backend)
@@ -852,6 +924,7 @@ extension DesktopAppKitTestSuite {
                 sessionId: 1,
                 applied: false,
                 appliedFileCount: 0,
+                outcome: .rejected,
                 summary: "Hot Reload delta apply failed.",
                 rudeEdits: [],
                 requiresRebuildAndRestart: true,

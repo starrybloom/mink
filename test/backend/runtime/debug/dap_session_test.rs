@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use mink_runtime::debug::breakpoints::canonicalize_or_normalize;
 use mink_runtime::debug::dap::{
     DapClient, DapError, DapEvent, DapExceptionFilterOption, DapFunctionBreakpoint,
-    DapSourceBreakpoint,
+    DapSourceBreakpoint, MAX_QUEUED_OUTPUT_EVENTS,
 };
 use mink_runtime::debug::model::{
     BreakpointUpdateEvent, DebugAttachRequest, DebugEnvVar, DebugLaunchRequest,
@@ -251,6 +251,107 @@ fn dap_framing_supports_crlf_lf_large_body_and_partial_reads() {
     ));
     assert_eq!(outputs.lock().unwrap()[0].len(), 150_000);
     server.join().expect("server join");
+}
+
+#[test]
+fn dap_output_flood_drops_oldest_lines_and_still_delivers_responses() {
+    let (client_reader, mut server_writer) = io::pipe().expect("pipe");
+    let (mut server_reader, client_writer) = io::pipe().expect("pipe");
+    let client = DapClient::from_streams(client_reader, client_writer);
+    let outputs = Arc::new(Mutex::new(Vec::<String>::new()));
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let first_output = Arc::new(Mutex::new(true));
+    let outputs_cb = Arc::clone(&outputs);
+    let gate_cb = Arc::clone(&gate);
+    let first_cb = Arc::clone(&first_output);
+    client.on_event(move |event| {
+        if let DapEvent::Output(output) = event {
+            let block = {
+                let mut first = first_cb.lock().unwrap();
+                std::mem::take(&mut *first)
+            };
+            if block {
+                let (lock, cv) = &*gate_cb;
+                let mut released = lock.lock().unwrap();
+                while !*released {
+                    released = cv.wait(released).unwrap();
+                }
+            }
+            outputs_cb.lock().unwrap().push(output.output);
+        }
+    });
+    let flood_lines = MAX_QUEUED_OUTPUT_EVENTS + 25;
+    let server = thread::spawn(move || {
+        for index in 0..flood_lines {
+            write_frame(
+                &mut server_writer,
+                &json!({
+                    "seq": index + 1,
+                    "type": "event",
+                    "event": "output",
+                    "body": {"category": "stdout", "output": format!("line {index}\n")}
+                }),
+                "\r\n\r\n",
+            )
+            .unwrap();
+        }
+        let request = read_frame(&mut server_reader).expect("initialize request");
+        assert_eq!(request["command"], "initialize");
+        write_frame(
+            &mut server_writer,
+            &mock_response(&request, json!({"capabilities": {}})),
+            "\r\n\r\n",
+        )
+        .unwrap();
+    });
+    client.set_request_timeout(Duration::from_secs(5));
+    // The response arrives while the dispatcher callback is blocked and the
+    // output backlog is full; the non-blocking queue must not deadlock it.
+    let capabilities = client.initialize("coreclr").expect("response during output flood");
+    assert!(!capabilities.supports_configuration_done);
+    server.join().expect("server join");
+
+    let (lock, cv) = &*gate;
+    *lock.lock().unwrap() = true;
+    cv.notify_all();
+    assert!(wait_until(
+        || {
+            outputs
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|line| line.contains("lines omitted"))
+        },
+        Duration::from_secs(2),
+    ));
+    let outputs = outputs.lock().unwrap();
+    let first_line = outputs
+        .iter()
+        .find(|line| line.starts_with("line "))
+        .expect("at least one real output line");
+    assert_eq!(first_line, "line 0\n");
+    let omitted_index = outputs
+        .iter()
+        .position(|line| line.contains("lines omitted"))
+        .unwrap();
+    let last_line_index = outputs
+        .iter()
+        .rposition(|line| line.starts_with("line "))
+        .unwrap();
+    assert!(
+        omitted_index < last_line_index,
+        "omission marker should precede retained later lines: {outputs:?}"
+    );
+    assert!(
+        outputs.len() <= MAX_QUEUED_OUTPUT_EVENTS + 2,
+        "queued output must stay bounded, got {}",
+        outputs.len()
+    );
+    assert!(
+        outputs
+            .iter()
+            .any(|line| line.trim() == format!("line {}\n", flood_lines - 1).trim())
+    );
 }
 
 #[test]
@@ -821,6 +922,33 @@ fn dap_typed_helpers_send_and_parse_expected_payloads() {
 }
 
 #[test]
+fn dap_evaluate_serializes_zero_frame_and_omits_absent_frame_id() {
+    let (client, endpoint) = MockEndpoint::spawn(|request, responder| {
+        responder.respond(
+            request,
+            json!({"result": "1", "type": "int", "variablesReference": 0}),
+        );
+    });
+    client
+        .evaluate("zero", Some(0), Some("watch"))
+        .expect("evaluate zero");
+    client
+        .evaluate("positive", Some(42), Some("watch"))
+        .expect("evaluate positive");
+    client
+        .evaluate("absent", None, Some("repl"))
+        .expect("evaluate absent");
+    assert!(wait_until(
+        || endpoint.requests_of("evaluate").len() == 3,
+        Duration::from_secs(2)
+    ));
+    let requests = endpoint.requests_of("evaluate");
+    assert_eq!(requests[0]["arguments"]["frameId"], 0);
+    assert_eq!(requests[1]["arguments"]["frameId"], 42);
+    assert!(requests[2]["arguments"].get("frameId").is_none());
+}
+
+#[test]
 fn dap_stream_shutdown_sends_disconnect_flag_and_closes() {
     for terminate_debuggee in [false, true] {
         let (client_reader, mut server_writer) = io::pipe().expect("pipe");
@@ -1245,11 +1373,18 @@ struct MockBehavior {
     caps: Value,
     stack_file: String,
     stack_line: i64,
+    stack_frame_id: i64,
+    empty_stack: bool,
     emit_initialized: bool,
     ignore_launch: bool,
     emit_entry_stop: bool,
     verified_set_breakpoints: bool,
     set_breakpoint_message: Option<String>,
+    loop_remaining: Option<u32>,
+    active_source_lines: Vec<u64>,
+    /// Commands whose response the test sends itself.
+    hold: Vec<&'static str>,
+    held: Vec<Value>,
 }
 
 impl Default for MockBehavior {
@@ -1258,11 +1393,17 @@ impl Default for MockBehavior {
             caps: mock_caps_json(),
             stack_file: "/tmp/Program.cs".to_string(),
             stack_line: 10,
+            stack_frame_id: 100,
+            empty_stack: false,
             emit_initialized: true,
             ignore_launch: false,
             emit_entry_stop: false,
             verified_set_breakpoints: true,
             set_breakpoint_message: None,
+            loop_remaining: None,
+            active_source_lines: Vec::new(),
+            hold: Vec::new(),
+            held: Vec::new(),
         }
     }
 }
@@ -1345,6 +1486,19 @@ impl MockEndpoint {
         }
     }
 
+    /// Answers a request the mock held back.
+    fn release(&self, request: &Value, success: bool) {
+        let mut response = mock_response(request, json!({}));
+        response["success"] = json!(success);
+        if !success {
+            response["message"] = json!("rejected by test");
+        }
+        let mut guard = self.writer.lock().unwrap();
+        if let Some(writer) = guard.as_mut() {
+            let _ = write_frame(writer, &response, "\r\n\r\n");
+        }
+    }
+
     fn requests(&self) -> Vec<Value> {
         self.requests.lock().unwrap().clone()
     }
@@ -1381,6 +1535,13 @@ fn spawn_mock_bundle() -> (DapClient, MockEndpoint, Arc<Mutex<MockBehavior>>) {
     let behavior_handler = behavior.clone();
     let (client, endpoint) = MockEndpoint::spawn(move |request, responder| {
         let command = request["command"].as_str().unwrap_or("");
+        {
+            let mut guard = behavior_handler.lock().unwrap();
+            if guard.hold.contains(&command) {
+                guard.held.push(request.clone());
+                return;
+            }
+        }
         match command {
             "initialize" => {
                 let (caps, emit_initialized) = {
@@ -1414,6 +1575,10 @@ fn spawn_mock_bundle() -> (DapClient, MockEndpoint, Arc<Mutex<MockBehavior>>) {
                     .as_array()
                     .cloned()
                     .unwrap_or_default();
+                behavior_handler.lock().unwrap().active_source_lines = items
+                    .iter()
+                    .filter_map(|item| item["line"].as_u64())
+                    .collect();
                 let bps: Vec<Value> = items
                     .iter()
                     .enumerate()
@@ -1462,28 +1627,51 @@ fn spawn_mock_bundle() -> (DapClient, MockEndpoint, Arc<Mutex<MockBehavior>>) {
                     );
                 }
             }
-            "continue" => responder.respond(request, json!({"allThreadsContinued": true})),
+            "continue" => {
+                responder.respond(request, json!({"allThreadsContinued": true}));
+                let mut guard = behavior_handler.lock().unwrap();
+                if let Some(remaining) = guard.loop_remaining {
+                    if remaining > 0
+                        && guard
+                            .active_source_lines
+                            .contains(&(guard.stack_line as u64))
+                    {
+                        guard.loop_remaining = Some(remaining - 1);
+                        responder.emit(
+                            "stopped",
+                            json!({"reason": "breakpoint", "threadId": 1, "hitBreakpointIds": [1]}),
+                        );
+                    } else {
+                        responder.emit("exited", json!({"exitCode": 0}));
+                    }
+                }
+            }
             "threads" => responder.respond(
                 request,
                 json!({"threads": [{"id": 1, "name": "Main Thread"}]}),
             ),
             "stackTrace" => {
-                let (file, line) = {
+                let (file, line, frame_id, empty_stack) = {
                     let guard = behavior_handler.lock().unwrap();
-                    (guard.stack_file.clone(), guard.stack_line)
+                    (
+                        guard.stack_file.clone(),
+                        guard.stack_line,
+                        guard.stack_frame_id,
+                        guard.empty_stack,
+                    )
                 };
-                responder.respond(
-                    request,
-                    json!({
-                        "stackFrames": [{
-                            "id": 100,
-                            "name": "Program.Main()",
-                            "line": line,
-                            "column": 1,
-                            "source": {"path": file, "name": "Program.cs"}
-                        }]
-                    }),
-                );
+                let stack_frames = if empty_stack {
+                    Vec::new()
+                } else {
+                    vec![json!({
+                        "id": frame_id,
+                        "name": "Program.Main()",
+                        "line": line,
+                        "column": 1,
+                        "source": {"path": file, "name": "Program.cs"}
+                    })]
+                };
+                responder.respond(request, json!({"stackFrames": stack_frames}));
             }
             "scopes" => responder.respond(request, json!({"scopes": []})),
             "variables" => responder.respond(request, json!({"variables": []})),
@@ -1635,6 +1823,10 @@ fn sample_launch_request(workspace: &Path) -> DebugLaunchRequest {
         diagnostic_tools_enabled: false,
         bundled_debugger_dir: None,
         bundled_hot_reload_dir: None,
+        application_input: false,
+        application_url: None,
+        launch_browser: false,
+        launch_url: None,
     }
 }
 
@@ -1754,9 +1946,15 @@ fn session_mock_lifecycle_running_paused_exited_single_terminal() {
         .into_iter()
         .find(|bp| bp.id == record.id)
         .unwrap();
-    assert_eq!(stored.bound_line, Some(10));
+    let binding = manager
+        .breakpoint_bindings()
+        .into_iter()
+        .find(|binding| binding.breakpoint_id == stored.id)
+        .unwrap();
+    assert_eq!(binding.session_id, session_id);
+    assert_eq!(binding.bound_line, Some(10));
     assert_eq!(
-        stored.verification_state,
+        binding.state,
         mink_runtime::debug::model::BreakpointVerificationState::Verified
     );
 
@@ -1846,6 +2044,63 @@ fn session_mock_lifecycle_running_paused_exited_single_terminal() {
     let disconnect = &endpoint.requests_of("disconnect")[0]["arguments"];
     assert_eq!(disconnect["terminateDebuggee"], true);
     endpoint.join();
+}
+
+#[test]
+fn session_stop_preserves_zero_frame_and_omits_negative_or_missing_frames() {
+    let temp = TempDir::new("session-frame-ids");
+    let workspace = temp.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let source_file = workspace.join("Program.cs");
+    std::fs::write(&source_file, "class Program {}\n").unwrap();
+    let manager = Arc::new(DebugSessionManager::new(
+        workspace.to_string_lossy().into_owned(),
+        temp.path().join("storage"),
+    ));
+    let _capture = EventCapture::new(&manager.workspace_path().to_string());
+
+    let cases = [
+        ("zero", 0, false, Some(0)),
+        ("positive", 42, false, Some(42)),
+        ("negative", -1, false, None),
+        ("missing", 100, true, None),
+    ];
+    for (label, frame_id, empty_stack, expected_frame_id) in cases {
+        let (client, endpoint, behavior) = spawn_mock_bundle();
+        {
+            let mut guard = behavior.lock().unwrap();
+            guard.stack_file = source_file.to_string_lossy().into_owned();
+            guard.stack_frame_id = frame_id;
+            guard.empty_stack = empty_stack;
+        }
+        set_launch_queue(&manager, vec![client]);
+        let result = manager.launch_session(sample_launch_request(&workspace));
+        assert!(result.started, "{label}: launch failed: {}", result.message);
+        let session_id = result.session_id.unwrap();
+        wait_for_session(
+            &manager,
+            session_id,
+            |snapshot| snapshot.stage == DebugSessionStage::Running,
+            Duration::from_secs(3),
+        );
+        emit_stopped(&endpoint, &behavior, "breakpoint", 10);
+        let paused = wait_for_session(
+            &manager,
+            session_id,
+            |snapshot| snapshot.stage == DebugSessionStage::Paused,
+            Duration::from_secs(3),
+        );
+        assert_eq!(paused.stop_generation, 1, "{label}");
+        assert_eq!(paused.active_frame_id, expected_frame_id, "{label}");
+        if empty_stack {
+            assert_eq!(paused.current_file, None, "{label}");
+            assert_eq!(paused.current_line, None, "{label}");
+        } else {
+            assert_eq!(paused.current_line, Some(10), "{label}");
+        }
+        assert!(manager.stop_session(session_id).unwrap(), "{label}");
+        endpoint.join();
+    }
 }
 
 #[test]
@@ -1962,15 +2217,9 @@ fn session_stop_at_entry_env_hot_reload_and_pause_gating() {
     );
     assert_eq!(running.in_flight_command, None);
     assert!(manager.pause_session(session_id).unwrap());
-    let pausing = wait_for_session(
-        &manager,
-        session_id,
-        |snapshot| snapshot.in_flight_command.as_deref() == Some("pause"),
-        Duration::from_secs(2),
-    );
+    let pausing = manager.get_session(session_id).unwrap().snapshot();
     assert_eq!(pausing.stage, DebugSessionStage::Running);
-    // Duplicate pause and resume while a transition is in flight are dropped.
-    assert!(!manager.pause_session(session_id).unwrap());
+    assert_eq!(pausing.in_flight_command, None);
     assert!(!manager.continue_session(session_id).unwrap());
     assert!(!manager.step_over(session_id).unwrap());
     assert_eq!(endpoint.count("pause"), 1);
@@ -2328,7 +2577,8 @@ fn session_in_flight_rapid_step_gating() {
     assert!(manager.step_over(session_id).unwrap());
     let stepping = manager.get_session(session_id).unwrap().snapshot();
     assert_eq!(stepping.stage, DebugSessionStage::Running);
-    assert_eq!(stepping.in_flight_command.as_deref(), Some("stepOver"));
+    assert_eq!(stepping.in_flight_command, None);
+    assert_eq!(stepping.active_step.as_deref(), Some("stepOver"));
     assert_eq!(stepping.current_line, None);
     assert_eq!(stepping.stop_generation, generation + 1);
     assert_eq!(endpoint.count("next"), 1);
@@ -2338,7 +2588,6 @@ fn session_in_flight_rapid_step_gating() {
     assert!(!manager.step_into(session_id).unwrap());
     assert!(!manager.step_out(session_id).unwrap());
     assert!(!manager.continue_session(session_id).unwrap());
-    assert!(!manager.pause_session(session_id).unwrap());
     assert_eq!(endpoint.count("next"), 1);
     assert_eq!(endpoint.count("stepIn"), 0);
     assert_eq!(endpoint.count("stepOut"), 0);
@@ -2364,7 +2613,7 @@ fn session_in_flight_rapid_step_gating() {
             .get_session(session_id)
             .unwrap()
             .snapshot()
-            .in_flight_command
+            .active_step
             .as_deref(),
         Some("stepIn")
     );
@@ -2552,7 +2801,8 @@ fn session_transient_run_to_cursor_cleanup_preserves_user_breakpoint_same_line()
     );
     let running = manager.get_session(session_id).unwrap().snapshot();
     assert_eq!(running.stage, DebugSessionStage::Running);
-    assert_eq!(running.in_flight_command.as_deref(), Some("runToLocation"));
+    assert_eq!(running.in_flight_command, None);
+    assert_eq!(running.active_step.as_deref(), Some("runToLocation"));
     assert_eq!(running.stop_generation, paused.stop_generation + 1);
     let transient = manager
         .breakpoint_store()
@@ -2597,7 +2847,7 @@ fn session_transient_run_to_cursor_cleanup_preserves_user_breakpoint_same_line()
             .breakpoint_store()
             .lock()
             .unwrap()
-            .transient_stop()
+            .transient_stop_for_session(session_id)
             .is_none()
     );
     let last_bp = endpoint
@@ -2657,7 +2907,7 @@ fn session_transient_run_to_cursor_cleanup_preserves_user_breakpoint_same_line()
             .breakpoint_store()
             .lock()
             .unwrap()
-            .transient_stop()
+            .transient_stop_for_session(session_id)
             .is_none()
     );
     let after = manager.list_breakpoints();
@@ -2707,7 +2957,7 @@ fn session_transient_run_to_cursor_cleanup_preserves_user_breakpoint_same_line()
             .breakpoint_store()
             .lock()
             .unwrap()
-            .transient_stop()
+            .transient_stop_for_session(session_id)
             .is_none()
     );
     let last_bp = endpoint
@@ -3034,6 +3284,10 @@ Console.WriteLine("done");
         diagnostic_tools_enabled: false,
         bundled_debugger_dir: bundled_dir.map(|dir| dir.to_string_lossy().into_owned()),
         bundled_hot_reload_dir: None,
+        application_input: false,
+        application_url: None,
+        launch_browser: false,
+        launch_url: None,
     };
     let result = manager.launch_session(launch_request.clone());
     assert!(result.started, "launch failed: {}", result.message);
@@ -3061,22 +3315,21 @@ Console.WriteLine("done");
     assert!(
         wait_until(
             || {
-                manager.list_breakpoints().iter().any(|bp| {
-                    bp.requested_line == Some(breakpoint_line)
-                        && bp.bound_line == Some(breakpoint_line)
-                })
+                manager
+                    .breakpoint_bindings()
+                    .iter()
+                    .any(|binding| binding.bound_line == Some(breakpoint_line))
             },
             Duration::from_secs(5)
         ),
         "breakpoint should bind to line {breakpoint_line}: {:?}",
-        manager.list_breakpoints()
+        manager.breakpoint_bindings()
     );
-    let bound = manager.list_breakpoints().into_iter().next().unwrap();
+    let bound = manager.breakpoint_bindings().remove(0);
     assert_eq!(
-        bound.verification_state,
+        bound.state,
         mink_runtime::debug::model::BreakpointVerificationState::Verified
     );
-    assert_eq!(bound.requested_line, Some(breakpoint_line));
     assert_eq!(bound.bound_line, Some(breakpoint_line));
 
     let generation = paused.stop_generation;
@@ -3093,7 +3346,7 @@ Console.WriteLine("done");
     assert_eq!(stepped.in_flight_command, None);
 
     // Remove the loop breakpoint so Continue runs to completion.
-    assert!(manager.delete_breakpoint(&bound.id));
+    assert!(manager.delete_breakpoint(&bound.breakpoint_id));
     assert!(manager.continue_session(session_id).unwrap());
     let exited = wait_for_session(
         &manager,
@@ -3230,4 +3483,781 @@ fn fast_exiting_launch_reports_started_and_natural_exit_reassigns_active_session
         |snapshot| snapshot.stage == DebugSessionStage::Exited,
         Duration::from_secs(5),
     );
+}
+
+#[test]
+fn exhausted_equal_breakpoints_stop_adapter_loop_and_preserve_other_breakpoints() {
+    for (hit_ids, thread_id) in [
+        (json!([1]), Some(1)),
+        (json!([]), Some(1)),
+        (json!([999]), Some(1)),
+        (json!([1]), None),
+    ] {
+        let temp = TempDir::new("equal-tight-loop");
+        let workspace = temp.path().join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let source = workspace.join("Program.cs");
+        std::fs::write(&source, "class Program {}\n").unwrap();
+        let manager = Arc::new(DebugSessionManager::new(
+            workspace.to_string_lossy().into_owned(),
+            temp.path().join("storage"),
+        ));
+        let (client, endpoint, behavior) = spawn_mock_bundle();
+        {
+            let mut state = behavior.lock().unwrap();
+            state.stack_file = source.to_string_lossy().into_owned();
+            state.loop_remaining = Some(99_999);
+        }
+        set_launch_queue(&manager, vec![client]);
+        let mut spec = sample_source_spec(&source, 10);
+        spec.hit_count_operator = Some(HitCountOperator::Equal);
+        spec.hit_count_value = Some(2);
+        let record = manager.upsert_source_breakpoint(spec);
+        let other = manager.upsert_source_breakpoint(sample_source_spec(&source, 20));
+        let id = manager
+            .launch_session(sample_launch_request(&workspace))
+            .session_id
+            .unwrap();
+        wait_for_session(
+            &manager,
+            id,
+            |s| s.stage == DebugSessionStage::Running,
+            Duration::from_secs(3),
+        );
+        endpoint.emit(
+            "stopped",
+            json!({"reason": "breakpoint", "threadId": thread_id, "hitBreakpointIds": hit_ids}),
+        );
+        let paused = wait_for_session(
+            &manager,
+            id,
+            |s| s.stage == DebugSessionStage::Paused,
+            Duration::from_secs(3),
+        );
+        assert_eq!(
+            paused.current_file.as_deref(),
+            Some(source.to_str().unwrap())
+        );
+        assert_eq!(paused.current_line, Some(10));
+        assert_eq!(paused.current_column, Some(1));
+        assert_eq!(paused.active_frame_id, Some(100));
+        assert_eq!(
+            endpoint.count("stackTrace"),
+            if hit_ids == json!([1]) { 1 } else { 2 }
+        );
+        assert_eq!(endpoint.count("threads"), usize::from(thread_id.is_none()));
+        assert_eq!(endpoint.count("continue"), 1);
+        assert_eq!(behavior.lock().unwrap().active_source_lines, vec![20]);
+        assert!(
+            manager
+                .list_breakpoints()
+                .iter()
+                .find(|r| r.id == record.id)
+                .unwrap()
+                .enabled
+        );
+        // Unrelated edits must keep the exhausted breakpoint suppressed.
+        manager.upsert_source_breakpoint(sample_source_spec(&source, 30));
+        let updated_other = manager
+            .breakpoint_bindings()
+            .into_iter()
+            .find(|binding| binding.breakpoint_id == other.id)
+            .unwrap();
+        assert_eq!(updated_other.bound_line, Some(20));
+        assert_eq!(behavior.lock().unwrap().active_source_lines, vec![20, 30]);
+        assert!(manager.continue_session(id).unwrap());
+        wait_for_session(
+            &manager,
+            id,
+            |s| s.stage == DebugSessionStage::Exited,
+            Duration::from_secs(3),
+        );
+        assert_eq!(endpoint.count("continue"), 2);
+        assert_eq!(endpoint.count("setBreakpoints"), 3);
+        assert_eq!(behavior.lock().unwrap().loop_remaining, Some(99_998));
+        endpoint.join();
+    }
+}
+
+#[test]
+fn equal_exhaustion_resets_on_reenable_edit_and_restart_and_leaves_native_support_unchanged() {
+    for native in [false, true] {
+        let temp = TempDir::new("equal-lifecycle");
+        let workspace = temp.path().join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let source = workspace.join("Program.cs");
+        std::fs::write(&source, "class Program {}\n").unwrap();
+        let manager = Arc::new(DebugSessionManager::new(
+            workspace.to_string_lossy().into_owned(),
+            temp.path().join("storage"),
+        ));
+        let (client, endpoint, behavior) = spawn_mock_bundle();
+        let (client_two, endpoint_two, behavior_two) = spawn_mock_bundle();
+        for behavior in [&behavior, &behavior_two] {
+            let mut state = behavior.lock().unwrap();
+            state.stack_file = source.to_string_lossy().into_owned();
+            state.caps["supportsHitConditionalBreakpoints"] = json!(native);
+        }
+        set_launch_queue(&manager, vec![client, client_two]);
+        let mut spec = sample_source_spec(&source, 10);
+        spec.hit_count_operator = Some(HitCountOperator::Equal);
+        spec.hit_count_value = Some(1);
+        let record = manager.upsert_source_breakpoint(spec.clone());
+        spec.id = Some(record.id.clone());
+        let id = manager
+            .launch_session(sample_launch_request(&workspace))
+            .session_id
+            .unwrap();
+        wait_for_session(
+            &manager,
+            id,
+            |s| s.stage == DebugSessionStage::Running,
+            Duration::from_secs(3),
+        );
+        for reset in 0..3 {
+            endpoint.emit(
+                "stopped",
+                json!({"reason": "breakpoint", "threadId": 1, "hitBreakpointIds": [1]}),
+            );
+            wait_for_session(
+                &manager,
+                id,
+                |s| s.stage == DebugSessionStage::Paused,
+                Duration::from_secs(3),
+            );
+            assert_eq!(
+                behavior.lock().unwrap().active_source_lines,
+                if native { vec![10] } else { vec![] }
+            );
+            if reset == 0 {
+                manager.set_breakpoint_enabled(&record.id, false);
+                manager.set_breakpoint_enabled(&record.id, true);
+            } else if reset == 1 {
+                spec.condition = Some("x > 0".to_string());
+                manager.upsert_source_breakpoint(spec.clone());
+            } else {
+                break;
+            }
+            assert_eq!(behavior.lock().unwrap().active_source_lines, vec![10]);
+            assert!(manager.continue_session(id).unwrap());
+        }
+        if !native {
+            // Run-to-cursor on an exhausted user breakpoint remains a real stop.
+            assert!(
+                manager
+                    .run_to_location(id, source.to_str().unwrap(), 10)
+                    .unwrap()
+            );
+            assert_eq!(behavior.lock().unwrap().active_source_lines, vec![10]);
+            emit_stopped(&endpoint, &behavior, "breakpoint", 10);
+            let paused = wait_for_session(
+                &manager,
+                id,
+                |s| s.stage == DebugSessionStage::Paused,
+                Duration::from_secs(3),
+            );
+            assert_eq!(paused.stop_reason, Some(DebugStopReason::RunToCursor));
+            assert!(behavior.lock().unwrap().active_source_lines.is_empty());
+        }
+        let restarted = manager.restart_session(id).unwrap().session_id.unwrap();
+        wait_for_session(
+            &manager,
+            restarted,
+            |s| s.stage == DebugSessionStage::Running,
+            Duration::from_secs(3),
+        );
+        assert_eq!(behavior_two.lock().unwrap().active_source_lines, vec![10]);
+        endpoint_two.emit(
+            "stopped",
+            json!({"reason": "breakpoint", "threadId": 1, "hitBreakpointIds": [1]}),
+        );
+        wait_for_session(
+            &manager,
+            restarted,
+            |s| s.stage == DebugSessionStage::Paused,
+            Duration::from_secs(3),
+        );
+        assert_eq!(
+            behavior_two.lock().unwrap().active_source_lines,
+            if native { vec![10] } else { vec![] }
+        );
+        assert_eq!(
+            endpoint_two.count("setBreakpoints"),
+            if native { 1 } else { 2 }
+        );
+        assert!(manager.stop_session(restarted).unwrap());
+        endpoint.join();
+        endpoint_two.join();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Break All while a step runs (#840)
+// ---------------------------------------------------------------------------
+
+struct PausedSession {
+    _temp: TempDir,
+    source: PathBuf,
+    manager: Arc<DebugSessionManager>,
+    session_id: u64,
+    endpoint: MockEndpoint,
+    behavior: Arc<Mutex<MockBehavior>>,
+}
+
+impl PausedSession {
+    fn new(name: &str, spec_hits: Option<u64>) -> Self {
+        let temp = TempDir::new(name);
+        let workspace = temp.path().join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let source = workspace.join("Program.cs");
+        std::fs::write(&source, "class Program {}\n").unwrap();
+        let manager = Arc::new(DebugSessionManager::new(
+            workspace.to_string_lossy().into_owned(),
+            temp.path().join("storage"),
+        ));
+        let (client, endpoint, behavior) = spawn_mock_bundle();
+        behavior.lock().unwrap().stack_file = source.to_string_lossy().into_owned();
+        set_launch_queue(&manager, vec![client]);
+        if let Some(hits) = spec_hits {
+            let mut spec = sample_source_spec(&source, 10);
+            spec.hit_count_operator = Some(HitCountOperator::Equal);
+            spec.hit_count_value = Some(hits as _);
+            manager.upsert_source_breakpoint(spec);
+        }
+        let result = manager.launch_session(sample_launch_request(&workspace));
+        assert!(result.started, "launch failed: {}", result.message);
+        let session = Self {
+            _temp: temp,
+            source,
+            manager,
+            session_id: result.session_id.unwrap(),
+            endpoint,
+            behavior,
+        };
+        session.wait(|snapshot| snapshot.stage == DebugSessionStage::Running);
+        if spec_hits.is_none() {
+            session.stop("breakpoint", 10);
+        }
+        session
+    }
+
+    fn wait(&self, predicate: impl Fn(&DebugSessionSnapshot) -> bool) -> DebugSessionSnapshot {
+        wait_for_session(
+            &self.manager,
+            self.session_id,
+            predicate,
+            Duration::from_secs(3),
+        )
+    }
+
+    fn snapshot(&self) -> DebugSessionSnapshot {
+        self.manager.get_session(self.session_id).unwrap().snapshot()
+    }
+
+    fn stop(&self, reason: &str, line: i64) -> DebugSessionSnapshot {
+        emit_stopped(&self.endpoint, &self.behavior, reason, line);
+        self.wait(|snapshot| {
+            snapshot.stage == DebugSessionStage::Paused
+                && snapshot.current_line == Some(line as u32)
+        })
+    }
+
+    /// Runs `command` on another thread and returns once the adapter holds it.
+    fn send_held(
+        &self,
+        wire_command: &'static str,
+        command: fn(&DebugSessionManager, u64) -> Result<bool, String>,
+    ) -> (Value, thread::JoinHandle<Result<bool, String>>) {
+        self.behavior.lock().unwrap().hold = vec![wire_command];
+        let manager = self.manager.clone();
+        let session_id = self.session_id;
+        let handle = thread::spawn(move || command(&manager, session_id));
+        assert!(wait_until(
+            || !self.behavior.lock().unwrap().held.is_empty(),
+            Duration::from_secs(3)
+        ));
+        let request = self.behavior.lock().unwrap().held.pop().unwrap();
+        (request, handle)
+    }
+
+    fn finish(self) {
+        assert!(self.manager.stop_session(self.session_id).unwrap());
+        self.endpoint.join();
+    }
+}
+
+#[test]
+fn pause_interrupts_every_step_kind_and_run_to_cursor() {
+    let session = PausedSession::new("pause-during-step", None);
+    let source = session.source.to_string_lossy().into_owned();
+    for (index, step) in ["stepOver", "stepIn", "stepOut", "runToLocation"]
+        .into_iter()
+        .enumerate()
+    {
+        let id = session.session_id;
+        let started = match step {
+            "stepOver" => session.manager.step_over(id),
+            "stepIn" => session.manager.step_into(id),
+            "stepOut" => session.manager.step_out(id),
+            _ => session.manager.run_to_location(id, &source, 90),
+        };
+        assert!(started.unwrap(), "{step}");
+        let running = session.snapshot();
+        assert_eq!(running.stage, DebugSessionStage::Running);
+        assert_eq!(running.in_flight_command, None);
+        assert_eq!(running.active_step.as_deref(), Some(step));
+
+        assert!(session.manager.pause_session(id).unwrap(), "{step}");
+        let paused = session.stop("pause", 20 + index as i64);
+        assert_eq!(paused.stop_reason, Some(DebugStopReason::Pause));
+        assert_eq!(paused.active_step, None);
+    }
+    session.finish();
+}
+
+#[test]
+fn late_step_rejection_does_not_roll_back_a_newer_stop() {
+    let session = PausedSession::new("stop-before-response", None);
+    let (request, handle) = session.send_held("next", DebugSessionManager::step_over);
+    session.stop("step", 11);
+    session.endpoint.release(&request, false);
+    assert!(handle.join().unwrap().is_err());
+
+    let paused = session.snapshot();
+    assert_eq!(paused.stage, DebugSessionStage::Paused);
+    assert_eq!(paused.current_line, Some(11));
+    assert_eq!(paused.active_step, None);
+    assert_eq!(paused.error_message, None);
+    session.finish();
+}
+
+#[test]
+fn rejected_pause_keeps_whatever_the_step_is_doing() {
+    let session = PausedSession::new("pause-rejected", None);
+    assert!(session.manager.step_over(session.session_id).unwrap());
+
+    let (request, handle) = session.send_held("pause", DebugSessionManager::pause_session);
+    // A second pause is dropped while the first is unanswered.
+    assert!(!session.manager.pause_session(session.session_id).unwrap());
+    session.endpoint.release(&request, false);
+    assert!(handle.join().unwrap().is_err());
+    let running = session.snapshot();
+    assert_eq!(running.stage, DebugSessionStage::Running);
+    assert_eq!(running.active_step.as_deref(), Some("stepOver"));
+
+    let (request, handle) = session.send_held("pause", DebugSessionManager::pause_session);
+    session.stop("step", 11);
+    session.endpoint.release(&request, false);
+    assert!(handle.join().unwrap().is_err());
+    let paused = session.snapshot();
+    assert_eq!(paused.stage, DebugSessionStage::Paused);
+    assert_eq!(paused.current_line, Some(11));
+    session.finish();
+}
+
+#[test]
+fn pending_pause_keeps_a_stop_that_would_auto_resume() {
+    let session = PausedSession::new("pause-over-hit-count", Some(2));
+    assert!(session.manager.pause_session(session.session_id).unwrap());
+    let paused = session.stop("breakpoint", 10);
+    assert_eq!(paused.stop_reason, Some(DebugStopReason::Breakpoint));
+    assert_eq!(session.endpoint.count("continue"), 0);
+    session.finish();
+}
+
+// ---------------------------------------------------------------------------
+// Application standard input against the real adapter (#542)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn netcoredbg_real_e2e_two_targets_receive_only_their_own_input() {
+    let (Some(major), Some(netcoredbg)) = (dotnet_major_version(), find_bundled_netcoredbg()) else {
+        eprintln!("skipping input E2E: dotnet or netcoredbg is not available");
+        return;
+    };
+    let temp = TempDir::new("netcoredbg-input");
+    let workspace = temp.path().join("workspace");
+    let app_dir = workspace.join("app");
+    std::fs::create_dir_all(&app_dir).unwrap();
+    let framework = format!("net{major}.0");
+    std::fs::write(
+        app_dir.join("app.csproj"),
+        format!(
+            r#"<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>{framework}</TargetFramework></PropertyGroup>
+</Project>
+"#
+        ),
+    )
+    .unwrap();
+    let source = r#"using System;
+Console.InputEncoding = System.Text.Encoding.UTF8;
+var first = Console.ReadLine();
+var blank = Console.ReadLine();
+System.IO.File.WriteAllText($"{args[0]}.txt", $"got[{first}] blank[{blank}]");
+var last = Console.ReadLine();
+System.IO.File.AppendAllText($"{args[0]}.txt", $" last[{last}]");
+"#;
+    let source_file = app_dir.join("Program.cs");
+    std::fs::write(&source_file, source).unwrap();
+    let build = Command::new("dotnet")
+        .args(["build", "-c", "Debug", "--nologo", "-v:q"])
+        .current_dir(&app_dir)
+        .output()
+        .expect("run dotnet build");
+    assert!(build.status.success());
+    let program = app_dir.join("bin/Debug").join(&framework).join("app.dll");
+
+    let manager = Arc::new(DebugSessionManager::new(
+        workspace.to_string_lossy().into_owned(),
+        temp.path().join("storage"),
+    ));
+    let capture = EventCapture::new(manager.workspace_path());
+    let mut spec = sample_source_spec(&source_file, 6);
+    spec.condition = None;
+    manager.upsert_source_breakpoint(spec);
+
+    let launch = |argument: &str| {
+        let result = manager.launch_session(DebugLaunchRequest {
+            project_path: String::new(),
+            target_path: String::new(),
+            program_path: program.to_string_lossy().into_owned(),
+            working_dir: app_dir.to_string_lossy().into_owned(),
+            args: vec![argument.to_string()],
+            env: Vec::new(),
+            configuration: "Debug".to_string(),
+            framework: Some(framework.clone()),
+            profile_name: None,
+            stop_at_entry: false,
+            just_my_code: true,
+            step_over_properties_and_operators: true,
+            hot_reload_enabled: false,
+            diagnostic_tools_enabled: false,
+            bundled_debugger_dir: netcoredbg
+                .parent()
+                .map(|dir| dir.to_string_lossy().into_owned()),
+            bundled_hot_reload_dir: None,
+            application_input: true,
+            application_url: None,
+            launch_browser: false,
+            launch_url: None,
+        });
+        assert!(result.started, "launch failed: {}", result.message);
+        manager
+            .get_session(result.session_id.expect("session id"))
+            .expect("session")
+    };
+    let one = launch("one two");
+    let two = launch("$HOME");
+    let (one_input, two_input) = (one.application_input(), two.application_input());
+    use mink_runtime::debug::ApplicationInputState;
+    assert_eq!(one_input.state, ApplicationInputState::Available);
+    assert_ne!(one_input.process_generation, two_input.process_generation);
+
+    // A line meant for another run, or more than one line, is never written.
+    assert!(!one.send_input(two_input.process_generation, "stray").accepted);
+    assert!(!one.send_input(one_input.process_generation, "a\nb").accepted);
+    assert!(one.send_input(one_input.process_generation, "héllo 🌍").accepted);
+    assert!(two.send_input(two_input.process_generation, "second").accepted);
+    for (session, input) in [(&one, &one_input), (&two, &two_input)] {
+        assert!(session.send_input(input.process_generation, "").accepted);
+        let paused = wait_for_session(
+            &manager,
+            input.session_id,
+            |snapshot| snapshot.stage == DebugSessionStage::Paused,
+            Duration::from_secs(20),
+        );
+        assert_eq!(
+            paused.current_line,
+            Some(6),
+            "{paused:?} {:?}",
+            capture.snapshots_for(input.session_id)
+        );
+    }
+
+    manager.stop_session(one_input.session_id).expect("stop");
+    let late = one.send_input(one_input.process_generation, "late");
+    assert_eq!(late.state, ApplicationInputState::Exited);
+    assert_eq!(
+        two.application_input().state,
+        ApplicationInputState::Available
+    );
+
+    manager
+        .continue_session(two_input.session_id)
+        .expect("continue");
+    assert!(two.send_input(two_input.process_generation, "done").accepted);
+    wait_for_session(
+        &manager,
+        two_input.session_id,
+        |snapshot| snapshot.stage == DebugSessionStage::Exited,
+        Duration::from_secs(20),
+    );
+    let read = |name: &str| {
+        std::fs::read_to_string(app_dir.join(name)).expect(name)
+    };
+    // The names also prove the shell neither splits nor expands arguments.
+    assert_eq!(read("$HOME.txt"), "got[second] blank[] last[done]");
+    assert_eq!(read("one two.txt"), "got[héllo 🌍] blank[]");
+}
+
+#[test]
+fn an_attached_session_has_no_application_input() {
+    use mink_runtime::debug::ApplicationInputState;
+    let temp = TempDir::new("input-attached");
+    let manager = Arc::new(DebugSessionManager::new(
+        temp.path().to_string_lossy().into_owned(),
+        temp.path().join("storage"),
+    ));
+    let (client, _endpoint, _behavior) = spawn_mock_bundle();
+    set_attach_queue(&manager, vec![client]);
+    // This test process is a live PID that detaching leaves alone.
+    let result = manager.attach_session(DebugAttachRequest {
+        pid: std::process::id(),
+        process_name: Some("Worker".to_string()),
+        just_my_code: true,
+        step_over_properties_and_operators: true,
+        diagnostic_tools_enabled: false,
+        bundled_debugger_dir: None,
+    });
+    let session = manager
+        .get_session(result.session_id.expect("session id"))
+        .expect("session");
+    let status = session.application_input();
+    assert_eq!(status.state, ApplicationInputState::Attached);
+    assert_eq!(status.process_generation, 0);
+    assert!(!session.send_input(0, "hello").accepted);
+    manager
+        .detach_session(status.session_id)
+        .expect("detach");
+}
+
+// ---------------------------------------------------------------------------
+// Format specifiers against the real adapter (#826)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn netcoredbg_real_e2e_format_specifiers() {
+    use mink_runtime::debug::SessionDapInspector;
+    use mink_runtime::debug::inspection::{
+        VariableChangeTracker, VirtualVariableStore, enrich_evaluate_result, evaluate_quick_watch,
+        expand_variable_children_enriched,
+    };
+
+    let (Some(major), Some(netcoredbg)) = (dotnet_major_version(), find_bundled_netcoredbg()) else {
+        eprintln!("skipping format E2E: dotnet or netcoredbg is not available");
+        return;
+    };
+    let temp = TempDir::new("netcoredbg-format");
+    let workspace = temp.path().join("workspace");
+    let app_dir = workspace.join("app");
+    std::fs::create_dir_all(&app_dir).unwrap();
+    let framework = format!("net{major}.0");
+    std::fs::write(
+        app_dir.join("app.csproj"),
+        format!(
+            r#"<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>{framework}</TargetFramework></PropertyGroup>
+</Project>
+"#
+        ),
+    )
+    .unwrap();
+    let source = r#"using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+var number = -42;
+var wide = ulong.MaxValue;
+var text = "a\"b";
+var list = new List<int> { 10, -1 };
+var box = new Box();
+Console.WriteLine($"{number}{wide}{text}{list.Count}{box.Hidden}");
+[DebuggerTypeProxy(typeof(BoxProxy))]
+class Box { public int Hidden = 17; }
+class BoxProxy { public BoxProxy(Box box) { } public int Projected => 99; }
+"#;
+    let source_file = app_dir.join("Program.cs");
+    std::fs::write(&source_file, source).unwrap();
+    let build = Command::new("dotnet")
+        .args(["build", "-c", "Debug", "--nologo", "-v:q"])
+        .current_dir(&app_dir)
+        .output()
+        .expect("run dotnet build");
+    assert!(build.status.success());
+
+    let manager = Arc::new(DebugSessionManager::new(
+        workspace.to_string_lossy().into_owned(),
+        temp.path().join("storage"),
+    ));
+    let mut spec = sample_source_spec(&source_file, 9);
+    spec.condition = None;
+    manager.upsert_source_breakpoint(spec);
+    let result = manager.launch_session(DebugLaunchRequest {
+        project_path: String::new(),
+        target_path: String::new(),
+        program_path: app_dir
+            .join("bin/Debug")
+            .join(&framework)
+            .join("app.dll")
+            .to_string_lossy()
+            .into_owned(),
+        working_dir: app_dir.to_string_lossy().into_owned(),
+        args: Vec::new(),
+        env: Vec::new(),
+        configuration: "Debug".to_string(),
+        framework: Some(framework.clone()),
+        profile_name: None,
+        stop_at_entry: false,
+        just_my_code: true,
+        step_over_properties_and_operators: true,
+        hot_reload_enabled: false,
+        diagnostic_tools_enabled: false,
+        bundled_debugger_dir: netcoredbg
+            .parent()
+            .map(|dir| dir.to_string_lossy().into_owned()),
+        bundled_hot_reload_dir: None,
+        application_input: false,
+        application_url: None,
+        launch_browser: false,
+        launch_url: None,
+    });
+    assert!(result.started, "launch failed: {}", result.message);
+    let session_id = result.session_id.expect("session id");
+    let paused = wait_for_session(
+        &manager,
+        session_id,
+        |snapshot| snapshot.stage == DebugSessionStage::Paused,
+        Duration::from_secs(20),
+    );
+    let inspector = SessionDapInspector::new(manager.get_session(session_id).expect("session"));
+    let (stop, frame) = (paused.stop_generation, paused.active_frame_id.expect("frame"));
+    let store = VirtualVariableStore::new();
+    let watch = |expression: &str| {
+        let mut result = evaluate_quick_watch(session_id, stop, frame, expression, &inspector)
+            .expect("current stop");
+        enrich_evaluate_result(session_id, stop, &mut result, &store, &inspector);
+        result
+    };
+    let expand = |reference: u64| {
+        expand_variable_children_enriched(
+            session_id,
+            stop,
+            reference,
+            &[],
+            &VariableChangeTracker::new(),
+            &store,
+            &inspector,
+        )
+        .expect("expand")
+    };
+    let names = |nodes: &[mink_runtime::debug::model::DebugVariableNode]| -> Vec<String> {
+        nodes.iter().map(|node| node.name.clone()).collect()
+    };
+
+    assert_eq!(watch("number,h").value, "0xffffffd6");
+    assert_eq!(watch("number,d").value, "-42");
+    assert_eq!(watch("number,ac").value, "-42");
+    assert_eq!(watch("wide,h").value, "0xffffffffffffffff");
+    assert_eq!(watch("text,nq").value, watch("text").value.trim_matches('"'));
+    assert!(watch("number,zz").error_message.unwrap().contains("',zz'"));
+    assert!(watch("$1").error_message.unwrap().contains("netcoredbg"));
+    assert_eq!(watch("number").value, "-42", "formatting changes nothing");
+
+    let hex = expand(watch("list,h").variables_reference);
+    assert!(
+        hex.iter().any(|node| node.value == "0xffffffff"),
+        "{hex:?}"
+    );
+    let raw = watch("list,raw");
+    let members = names(&expand(raw.variables_reference));
+    assert!(
+        members.iter().any(|name| name == "_items"),
+        "raw members: {} {members:?}",
+        raw.value
+    );
+    let members = names(&expand(watch("box,raw").variables_reference));
+    assert!(
+        members.iter().any(|name| name == "Hidden"),
+        "raw members: {members:?}"
+    );
+    manager.stop_session(session_id).expect("stop");
+}
+
+#[test]
+fn launch_arguments_apply_profile_application_url_as_aspnetcore_urls_unless_explicit() {
+    let temp = TempDir::new("web-application-url");
+    let workspace = temp.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let source_file = workspace.join("Program.cs");
+    std::fs::write(&source_file, "class Program {}\n").unwrap();
+
+    let manager = Arc::new(DebugSessionManager::new(
+        workspace.to_string_lossy().into_owned(),
+        temp.path().join("storage"),
+    ));
+    let (client, endpoint, behavior) = spawn_mock_bundle();
+    behavior.lock().unwrap().stack_file = source_file.to_string_lossy().into_owned();
+    set_launch_queue(&manager, vec![client]);
+    let mut request = sample_launch_request(&workspace);
+    request.application_url = Some("http://localhost:5080;https://localhost:7080".to_string());
+    request.launch_browser = true;
+    request.launch_url = Some("swagger".to_string());
+    let result = manager.launch_session(request);
+    assert!(result.started, "launch failed: {}", result.message);
+    let session_id = result.session_id.unwrap();
+    wait_for_session(
+        &manager,
+        session_id,
+        |snapshot| snapshot.stage == DebugSessionStage::Running,
+        Duration::from_secs(3),
+    );
+    let requests = endpoint.requests();
+    let launch_args = &find_request(&requests, "launch")["arguments"];
+    assert_eq!(
+        launch_args["env"]["ASPNETCORE_URLS"],
+        "http://localhost:5080;https://localhost:7080"
+    );
+    assert_eq!(launch_args["env"]["FOO"], "bar");
+    let _ = manager.stop_session(session_id);
+    wait_for_session(
+        &manager,
+        session_id,
+        |snapshot| {
+            matches!(
+                snapshot.stage,
+                DebugSessionStage::Exited | DebugSessionStage::Failed
+            )
+        },
+        Duration::from_secs(3),
+    );
+
+    let second_manager = Arc::new(DebugSessionManager::new(
+        workspace.to_string_lossy().into_owned(),
+        temp.path().join("storage-2"),
+    ));
+    let (second_client, second_endpoint, second_behavior) = spawn_mock_bundle();
+    second_behavior.lock().unwrap().stack_file = source_file.to_string_lossy().into_owned();
+    set_launch_queue(&second_manager, vec![second_client]);
+    let mut request = sample_launch_request(&workspace);
+    request.application_url = Some("http://localhost:5080".to_string());
+    request.env.push(DebugEnvVar {
+        key: "ASPNETCORE_URLS".to_string(),
+        value: "http://localhost:9999".to_string(),
+    });
+    let result = second_manager.launch_session(request);
+    assert!(result.started, "launch failed: {}", result.message);
+    let second_id = result.session_id.unwrap();
+    wait_for_session(
+        &second_manager,
+        second_id,
+        |snapshot| snapshot.stage == DebugSessionStage::Running,
+        Duration::from_secs(3),
+    );
+    let second_requests = second_endpoint.requests();
+    let second_launch_args = &find_request(&second_requests, "launch")["arguments"];
+    assert_eq!(
+        second_launch_args["env"]["ASPNETCORE_URLS"],
+        "http://localhost:9999"
+    );
+    let _ = second_manager.stop_session(second_id);
 }

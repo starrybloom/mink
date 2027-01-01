@@ -2,7 +2,7 @@
 //! gating, and transient run-to-cursor support (#116, #117, #122, #126,
 //! #821, #822).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
@@ -11,6 +11,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
 
+use crate::debug::app_input::{
+    AppInput, ApplicationInputResult, ApplicationInputState, ApplicationInputStatus,
+};
 use crate::debug::breakpoints::{
     BreakpointStore, BreakpointToggleResult, ExceptionSettingsStore, canonicalize_or_normalize,
     hit_count_matches,
@@ -20,7 +23,7 @@ use crate::debug::dap::{
     DapFunctionBreakpoint, DapProcessEvent, DapStoppedEvent, DapThreadEvent,
 };
 use crate::debug::model::{
-    BreakpointKind, BreakpointRecord, BreakpointUpdateEvent, DebugAttachRequest, DebugEnvVar,
+    BreakpointBinding, BreakpointKind, BreakpointRecord, DebugAttachRequest, DebugEnvVar,
     DebugLaunchRequest, DebugSessionOwnership, DebugSessionSnapshot, DebugSessionStage,
     DebugSessionStage::*, DebugStartResult, DebugStopReason, ExceptionRule, FunctionBreakpointSpec,
     SourceBreakpointSpec,
@@ -37,6 +40,7 @@ type AttachLauncher =
     Arc<dyn Fn(&DebugAttachRequest, Option<&Path>) -> Result<DapClient, String> + Send + Sync>;
 type LaunchPreparer =
     Arc<dyn Fn(&DebugLaunchRequest, u64) -> Option<Vec<DebugEnvVar>> + Send + Sync>;
+type LaunchObserver = Arc<dyn Fn(&DebugLaunchRequest, u64) + Send + Sync>;
 
 /// Lifecycle notifications emitted by a session for runtime side effects.
 pub type SessionLifecycleCallback =
@@ -91,6 +95,12 @@ struct SessionState {
     current_line: Option<u32>,
     current_column: Option<u32>,
     in_flight_command: Option<String>,
+    /// Identifies the latest command so a late response cannot clear or roll
+    /// back anything newer.
+    command_token: u64,
+    active_step: Option<String>,
+    /// A requested pause has not produced a stop yet.
+    pause_pending: bool,
     capabilities: DapCapabilities,
     capabilities_ready: bool,
     has_unseen_background_stop: bool,
@@ -109,7 +119,6 @@ struct SessionState {
     configuration_done_completed: bool,
     stop_requested: bool,
     synced_paths: BTreeSet<String>,
-    hit_counts: HashMap<String, u32>,
     exit_code: Option<i32>,
     last_background_stop_generation: u64,
 }
@@ -124,6 +133,8 @@ pub struct DebugSession {
     client: Arc<DapClient>,
     launch_request: Option<DebugLaunchRequest>,
     attach_request: Option<DebugAttachRequest>,
+    /// Present from launch until the session ends; never carried over a restart.
+    input: Mutex<Option<AppInput>>,
     active_session_id: Arc<AtomicU64>,
     breakpoints: Arc<Mutex<BreakpointStore>>,
     exceptions: Arc<Mutex<ExceptionSettingsStore>>,
@@ -132,6 +143,7 @@ pub struct DebugSession {
     sync_lock: Mutex<()>,
     terminal_claimed: AtomicBool,
     cleanup_started: AtomicBool,
+    finished: AtomicBool,
     lifecycle: Mutex<Option<SessionLifecycleCallback>>,
     self_weak: OnceLock<Weak<DebugSession>>,
 }
@@ -163,6 +175,7 @@ impl DebugSession {
             client,
             launch_request,
             attach_request,
+            input: Mutex::new(None),
             active_session_id,
             breakpoints,
             exceptions,
@@ -176,6 +189,9 @@ impl DebugSession {
                 current_line: None,
                 current_column: None,
                 in_flight_command: None,
+                command_token: 0,
+                active_step: None,
+                pause_pending: false,
                 capabilities: DapCapabilities::default(),
                 capabilities_ready: false,
                 has_unseen_background_stop: false,
@@ -194,7 +210,6 @@ impl DebugSession {
                 configuration_done_completed: false,
                 stop_requested: false,
                 synced_paths: BTreeSet::new(),
-                hit_counts: HashMap::new(),
                 exit_code: None,
                 last_background_stop_generation: 0,
             }),
@@ -202,6 +217,7 @@ impl DebugSession {
             sync_lock: Mutex::new(()),
             terminal_claimed: AtomicBool::new(false),
             cleanup_started: AtomicBool::new(false),
+            finished: AtomicBool::new(false),
             lifecycle: Mutex::new(None),
             self_weak: OnceLock::new(),
         }
@@ -227,6 +243,11 @@ impl DebugSession {
 
     pub fn session_id(&self) -> u64 {
         self.session_id
+    }
+
+    /// Returns `true` once, for the caller that runs end-of-session cleanup.
+    pub(crate) fn claim_finished(&self) -> bool {
+        !self.finished.swap(true, Ordering::SeqCst)
     }
 
     /// Shared session timeline origin in Unix milliseconds.
@@ -324,6 +345,7 @@ impl DebugSession {
             current_column: state.current_column,
             elapsed_since_resume_ms,
             in_flight_command: state.in_flight_command.clone(),
+            active_step: state.active_step.clone(),
             hot_reload_supported: state.hot_reload_supported,
             function_breakpoints_supported: state.capabilities.supports_function_breakpoints,
             exception_filters_supported: state.capabilities.supports_exception_filter_options
@@ -462,6 +484,76 @@ impl DebugSession {
         store.clear_transient_stop(self.session_id)
     }
 
+    pub fn application_input(&self) -> ApplicationInputStatus {
+        let input = lock(&self.input);
+        self.input_status(input.as_ref())
+    }
+
+    /// Writes `line` to the target if it still owns the input the caller saw.
+    pub fn send_input(&self, process_generation: u64, line: &str) -> ApplicationInputResult {
+        let mut input = lock(&self.input);
+        let status = self.input_status(input.as_ref());
+        let refuse = |state, message: String| ApplicationInputResult {
+            accepted: false,
+            state,
+            message,
+        };
+        let Some(input) = input
+            .as_mut()
+            .filter(|_| status.state == ApplicationInputState::Available)
+        else {
+            return refuse(status.state, status.message);
+        };
+        if input.generation() != process_generation {
+            return refuse(
+                status.state,
+                "That line was meant for an earlier run and was not sent.".to_string(),
+            );
+        }
+        match input.send_line(line) {
+            Ok(()) => ApplicationInputResult {
+                accepted: true,
+                state: ApplicationInputState::Available,
+                message: "Sent.".to_string(),
+            },
+            Err(message) if input.is_broken() => refuse(ApplicationInputState::Closed, message),
+            Err(message) => refuse(ApplicationInputState::Available, message),
+        }
+    }
+
+    fn input_status(&self, input: Option<&AppInput>) -> ApplicationInputStatus {
+        let (state, message) = if self.ownership == DebugSessionOwnership::Attached {
+            (
+                ApplicationInputState::Attached,
+                "Input is unavailable for a process Mink attached to.",
+            )
+        } else if self.is_stopping_or_terminal() {
+            (
+                ApplicationInputState::Exited,
+                "The app has exited. Nothing more can be sent.",
+            )
+        } else {
+            match input {
+                None => (
+                    ApplicationInputState::Unsupported,
+                    "This launch has no standard input.",
+                ),
+                Some(input) if input.is_broken() => (
+                    ApplicationInputState::Closed,
+                    "Application input is closed.",
+                ),
+                Some(_) => (ApplicationInputState::Available, "Ready for input."),
+            }
+        };
+        ApplicationInputStatus {
+            session_id: self.session_id,
+            state,
+            process_generation: input.map_or(0, AppInput::generation),
+            process_id: self.read(|state| state.pid),
+            message: message.to_string(),
+        }
+    }
+
     fn finalize_terminal(
         &self,
         stage: DebugSessionStage,
@@ -476,7 +568,9 @@ impl DebugSession {
         {
             return None;
         }
-        self.clear_transient_only();
+        // Closing the terminal discards unread input and ends the stream.
+        lock(&self.input).take();
+        let had_bindings = lock(&self.breakpoints).end_session(self.session_id);
         let active = self.active_session_id.load(Ordering::SeqCst);
         if active == self.session_id {
             self.active_session_id.store(0, Ordering::SeqCst);
@@ -486,6 +580,8 @@ impl DebugSession {
             state.summary_message = summary;
             state.error_message = error;
             state.in_flight_command = None;
+            state.active_step = None;
+            state.pause_pending = false;
             state.stop_reason = None;
             state.active_thread_id = None;
             state.active_frame_id = None;
@@ -499,11 +595,45 @@ impl DebugSession {
             self.snapshot_from(state)
         });
         crate::events::dispatch(snapshot.clone());
+        if had_bindings {
+            let event = lock(&self.breakpoints).update_event(
+                &self.workspace_path,
+                Some(self.session_id),
+                None,
+            );
+            crate::events::dispatch(event);
+        }
         self.spawn_adapter_cleanup();
+        // A failed session may get no adapter event that would end its services.
+        if stage == Failed {
+            self.emit_lifecycle(SessionLifecycleEvent::Closed);
+        }
         Some(snapshot)
     }
 
-    fn on_command_error(&self, previous_stage: DebugSessionStage, error: &DapError) {
+    /// Marks the command identified by `token` as accepted by the adapter. A
+    /// stop or a newer command may already have replaced it.
+    fn on_command_accepted(&self, token: u64) {
+        let snapshot = self.mutate(|state| {
+            if state.command_token != token {
+                return None;
+            }
+            let command = state.in_flight_command.take()?;
+            if command == "continue" && state.stage == Running {
+                state.summary_message = "Debugging session is running.".to_string();
+            }
+            Some(self.snapshot_from(state))
+        });
+        if let Some(snapshot) = snapshot {
+            crate::events::dispatch(snapshot);
+        }
+    }
+
+    fn pause_pending(&self) -> bool {
+        self.read(|state| state.pause_pending)
+    }
+
+    fn on_command_error(&self, token: u64, previous_stage: DebugSessionStage, error: &DapError) {
         if self.terminal_claimed.load(Ordering::SeqCst) {
             return;
         }
@@ -517,10 +647,17 @@ impl DebugSession {
             return;
         }
         let snapshot = self.mutate(|state| {
-            if matches!(state.stage, Stopping | Exited | Failed) {
+            if matches!(state.stage, Stopping | Exited | Failed) || state.command_token != token {
                 return None;
             }
-            state.in_flight_command = None;
+            // A stop clears the command, so a rejection that arrives after it
+            // must not roll the stage back.
+            let command = state.in_flight_command.take()?;
+            if command == "pause" {
+                state.pause_pending = false;
+            } else {
+                state.active_step = None;
+            }
             state.stage = previous_stage;
             state.error_message = Some(error.to_string());
             state.summary_message = "Execution command failed.".to_string();
@@ -562,26 +699,20 @@ fn sync_source_file(session: &DebugSession, path: &str) -> Option<String> {
         Ok(dap_breakpoints) => {
             let (warning, event) = {
                 let mut store = lock(&session.breakpoints);
-                let records = store.apply_adapter_source_response(
+                store.apply_adapter_source_response(
                     session.session_id,
                     &payload.canonical_path,
                     &dap_breakpoints,
                 );
-                let warning = records.iter().find_map(|record| {
-                    if record.verification_state
-                        == crate::debug::model::BreakpointVerificationState::Rejected
-                    {
-                        record.verification_message.clone()
-                    } else {
-                        None
-                    }
-                });
-                let event = BreakpointUpdateEvent {
-                    workspace_path: session.workspace_path.clone(),
-                    session_id: Some(session.session_id),
-                    breakpoints: store.breakpoints(),
-                    warning_message: warning.clone(),
-                };
+                let warning = store.rejection_message(
+                    session.session_id,
+                    &store.source_breakpoints_for_path(&payload.canonical_path),
+                );
+                let event = store.update_event(
+                    &session.workspace_path,
+                    Some(session.session_id),
+                    warning.clone(),
+                );
                 (warning, event)
             };
             crate::events::dispatch(event);
@@ -596,12 +727,11 @@ fn sync_source_file(session: &DebugSession, path: &str) -> Option<String> {
             ));
             let event = {
                 let store = lock(&session.breakpoints);
-                BreakpointUpdateEvent {
-                    workspace_path: session.workspace_path.clone(),
-                    session_id: Some(session.session_id),
-                    breakpoints: store.breakpoints(),
-                    warning_message: warning.clone(),
-                }
+                store.update_event(
+                    &session.workspace_path,
+                    Some(session.session_id),
+                    warning.clone(),
+                )
             };
             crate::events::dispatch(event);
             warning
@@ -628,12 +758,11 @@ fn sync_function_breakpoints(session: &DebugSession) -> Option<String> {
             store.apply_adapter_function_response(session.session_id, &[], false);
             let warning =
                 Some("The active debug adapter does not support function breakpoints.".to_string());
-            let event = BreakpointUpdateEvent {
-                workspace_path: session.workspace_path.clone(),
-                session_id: Some(session.session_id),
-                breakpoints: store.breakpoints(),
-                warning_message: warning.clone(),
-            };
+            let event = store.update_event(
+                &session.workspace_path,
+                Some(session.session_id),
+                warning.clone(),
+            );
             (warning, event)
         };
         crate::events::dispatch(event);
@@ -642,7 +771,7 @@ fn sync_function_breakpoints(session: &DebugSession) -> Option<String> {
     let requests: Vec<DapFunctionBreakpoint> = {
         let store = lock(&session.breakpoints);
         store
-            .dap_function_payload()
+            .dap_function_payload(session.session_id)
             .into_iter()
             .map(|(_, breakpoint)| breakpoint)
             .collect()
@@ -651,26 +780,14 @@ fn sync_function_breakpoints(session: &DebugSession) -> Option<String> {
         Ok(dap_breakpoints) => {
             let (warning, event) = {
                 let mut store = lock(&session.breakpoints);
-                let records = store.apply_adapter_function_response(
-                    session.session_id,
-                    &dap_breakpoints,
-                    true,
+                store.apply_adapter_function_response(session.session_id, &dap_breakpoints, true);
+                let warning =
+                    store.rejection_message(session.session_id, &store.function_breakpoints());
+                let event = store.update_event(
+                    &session.workspace_path,
+                    Some(session.session_id),
+                    warning.clone(),
                 );
-                let warning = records.iter().find_map(|record| {
-                    if record.verification_state
-                        == crate::debug::model::BreakpointVerificationState::Rejected
-                    {
-                        record.verification_message.clone()
-                    } else {
-                        None
-                    }
-                });
-                let event = BreakpointUpdateEvent {
-                    workspace_path: session.workspace_path.clone(),
-                    session_id: Some(session.session_id),
-                    breakpoints: store.breakpoints(),
-                    warning_message: warning.clone(),
-                };
                 (warning, event)
             };
             if !requests.is_empty() || function_count > 0 {
@@ -688,12 +805,11 @@ fn sync_function_breakpoints(session: &DebugSession) -> Option<String> {
             if function_count > 0 {
                 let event = {
                     let store = lock(&session.breakpoints);
-                    BreakpointUpdateEvent {
-                        workspace_path: session.workspace_path.clone(),
-                        session_id: Some(session.session_id),
-                        breakpoints: store.breakpoints(),
-                        warning_message: warning.clone(),
-                    }
+                    store.update_event(
+                        &session.workspace_path,
+                        Some(session.session_id),
+                        warning.clone(),
+                    )
                 };
                 crate::events::dispatch(event);
             }
@@ -752,12 +868,7 @@ fn clear_transient_and_resync(session: &DebugSession) {
                     &payload.canonical_path,
                     &dap_breakpoints,
                 );
-                BreakpointUpdateEvent {
-                    workspace_path: session.workspace_path.clone(),
-                    session_id: Some(session.session_id),
-                    breakpoints: store.breakpoints(),
-                    warning_message: None,
-                }
+                store.update_event(&session.workspace_path, Some(session.session_id), None)
             };
             crate::events::dispatch(event);
         }
@@ -957,7 +1068,7 @@ fn fetch_top_frame(
         .map(canonicalize_or_normalize);
     let line = frame.line.filter(|line| *line > 0);
     let column = frame.column.filter(|column| *column > 0);
-    let frame_id = if frame.id != 0 { Some(frame.id) } else { None };
+    let frame_id = (frame.id >= 0).then_some(frame.id);
     (Some(thread_id), frame_id, file, line, column)
 }
 
@@ -978,48 +1089,99 @@ fn handle_stopped(session: &Arc<DebugSession>, stopped: DapStoppedEvent) {
     if session.is_stopping_or_terminal() || session.terminal_claimed.load(Ordering::SeqCst) {
         return;
     }
-    let (thread_id, frame_id, current_file, current_line, current_column) =
-        fetch_top_frame(session, stopped.thread_id);
     let capabilities = session.capabilities();
     let mapped_reason = map_stop_reason(&stopped.reason);
+    let mut top_frame = None;
 
-    // Client-side hit-count emulation for adapters that ignore DAP hitCondition.
-    // shortcut: only source breakpoints are emulated in the debugger session when the adapter lacks supportsHitConditionalBreakpoints; upgrade if adapters gain native hitCondition support.
+    // Client-side hit counts stay session-local; only confirmed stops need frame details.
     if !capabilities.supports_hit_conditional_breakpoints
         && mapped_reason == DebugStopReason::Breakpoint
-        && let Some(file) = current_file.as_deref()
-        && let Some(line) = current_line
     {
-        let matching = {
+        let identified = {
             let store = lock(&session.breakpoints);
-            store
-                .source_breakpoints_for_path(file)
-                .into_iter()
-                .find(|record| {
-                    record.enabled
-                        && record.hit_count_operator.is_some()
-                        && record.hit_count_value.is_some()
-                        && (record.bound_line == Some(line) || record.requested_line == Some(line))
-                })
+            if stopped.hit_breakpoint_ids.is_empty()
+                || store
+                    .transient_stop_for_session(session.session_id)
+                    .is_some()
+            {
+                None
+            } else {
+                stopped
+                    .hit_breakpoint_ids
+                    .iter()
+                    .map(|id| store.breakpoint_for_adapter_id(session.session_id, *id))
+                    .collect::<Option<Vec<_>>>()
+            }
         };
-        if let Some(record) = matching
-            && let (Some(operator), Some(value)) =
-                (record.hit_count_operator, record.hit_count_value)
-        {
-            let key = format!("{}:{:?}:{}", record.id, operator, value);
-            let count = session.mutate(|state| {
-                let entry = state.hit_counts.entry(key).or_insert(0);
-                *entry += 1;
-                *entry
-            });
-            if !hit_count_matches(operator, value, count) {
-                if let Some(thread_id) = thread_id {
-                    let _ = session.client.continue_execution(thread_id);
+        let matching = identified.unwrap_or_else(|| {
+            let frame = fetch_top_frame(session, stopped.thread_id);
+            let matching = {
+                let store = lock(&session.breakpoints);
+                match (frame.2.as_deref(), frame.3) {
+                    (Some(file), Some(line)) => store
+                        .source_breakpoints_for_path(file)
+                        .into_iter()
+                        .filter(|record| {
+                            record.requested_line == Some(line)
+                                || store
+                                    .binding(session.session_id, &record.id)
+                                    .is_some_and(|binding| binding.bound_line == Some(line))
+                        })
+                        .collect(),
+                    _ => Vec::new(),
                 }
+            };
+            top_frame = Some(frame);
+            matching
+        });
+        let mut should_stop = !matching.iter().any(|record| record.enabled);
+        let mut exhausted_paths = BTreeSet::new();
+        {
+            let mut store = lock(&session.breakpoints);
+            for record in matching.iter().filter(|record| record.enabled) {
+                if record.kind != BreakpointKind::Source {
+                    should_stop = true;
+                    continue;
+                }
+                if let (Some(operator), Some(value)) =
+                    (record.hit_count_operator, record.hit_count_value)
+                {
+                    let count = store.record_client_hit(session.session_id, &record.id);
+                    should_stop |= hit_count_matches(operator, value, count);
+                    if operator == crate::debug::model::HitCountOperator::Equal
+                        && count == value
+                        && let Some(path) = &record.canonical_path
+                    {
+                        exhausted_paths.insert(path.clone());
+                    }
+                } else {
+                    should_stop = true;
+                }
+            }
+            if let Some(transient) = store.transient_stop_for_session(session.session_id)
+                && let Some(frame) = &top_frame
+                && frame.2.as_deref() == Some(transient.canonical_path.as_str())
+                && frame.3 == Some(transient.line)
+            {
+                should_stop = true;
+            }
+        }
+        for path in exhausted_paths {
+            sync_source_file(session, &path);
+        }
+        if !should_stop && !session.pause_pending() {
+            let thread_id = top_frame
+                .as_ref()
+                .and_then(|frame| frame.0)
+                .or(stopped.thread_id);
+            if let Ok(thread_id) = resolve_thread_id(session, thread_id) {
+                let _ = session.client.continue_execution(thread_id);
                 return;
             }
         }
     }
+    let (thread_id, frame_id, current_file, current_line, current_column) =
+        top_frame.unwrap_or_else(|| fetch_top_frame(session, stopped.thread_id));
 
     // Skip stops caused by a rejected conditional breakpoint so invalid
     // conditions never silently behave as unconditional breakpoints.
@@ -1034,21 +1196,22 @@ fn handle_stopped(session: &Arc<DebugSession>, stopped: DapStoppedEvent) {
                 .iter()
                 .filter(|record| {
                     record.enabled
-                        && (record.bound_line == Some(line) || record.requested_line == Some(line))
+                        && (record.requested_line == Some(line)
+                            || store
+                                .binding(session.session_id, &record.id)
+                                .is_some_and(|binding| binding.bound_line == Some(line)))
                 })
                 .collect();
-            let has_valid = matching.iter().any(|record| {
-                record.verification_state
-                    != crate::debug::model::BreakpointVerificationState::Rejected
-            });
+            let has_valid = matching
+                .iter()
+                .any(|record| !store.is_rejected(session.session_id, record));
             !has_valid
                 && matching.iter().any(|record| {
-                    record.verification_state
-                        == crate::debug::model::BreakpointVerificationState::Rejected
+                    store.is_rejected(session.session_id, record)
                         && (record.condition.is_some() || record.hit_count_value.is_some())
                 })
         };
-        if skip_rejected {
+        if skip_rejected && !session.pause_pending() {
             if let Some(thread_id) = thread_id {
                 let _ = session.client.continue_execution(thread_id);
             }
@@ -1131,6 +1294,8 @@ fn handle_stopped(session: &Arc<DebugSession>, stopped: DapStoppedEvent) {
         state.current_line = current_line;
         state.current_column = current_column;
         state.in_flight_command = None;
+        state.active_step = None;
+        state.pause_pending = false;
         state.error_message = None;
         state.summary_message = summary;
         if is_background && marks_background {
@@ -1164,7 +1329,7 @@ fn handle_continued(session: &Arc<DebugSession>, continued: crate::debug::dap::D
         if let Some(thread_id) = continued.thread_id {
             state.active_thread_id = Some(thread_id);
         }
-        if state.in_flight_command.is_none() {
+        if state.in_flight_command.is_none() && state.active_step.is_none() {
             state.summary_message = "Debugging session is running.".to_string();
         }
         Some(session.snapshot_from(state))
@@ -1222,31 +1387,21 @@ fn handle_breakpoint_event(session: &Arc<DebugSession>, event: DapBreakpointEven
     let Some(breakpoint) = event.breakpoint else {
         return;
     };
-    let updated = {
-        let mut store = lock(&session.breakpoints);
-        store.apply_adapter_breakpoint_event(session.session_id, &breakpoint)
-    };
-    if updated.is_some() {
-        let event = {
-            let store = lock(&session.breakpoints);
-            let warning = store.breakpoints().into_iter().find_map(|record| {
-                if record.verification_state
-                    == crate::debug::model::BreakpointVerificationState::Rejected
-                {
-                    record.verification_message
-                } else {
-                    None
-                }
-            });
-            BreakpointUpdateEvent {
-                workspace_path: session.workspace_path.clone(),
-                session_id: Some(session.session_id),
-                breakpoints: store.breakpoints(),
-                warning_message: warning,
-            }
-        };
-        crate::events::dispatch(event);
+    if session.is_stopping_or_terminal() {
+        return;
     }
+    let event = {
+        let mut store = lock(&session.breakpoints);
+        if store
+            .apply_adapter_breakpoint_event(session.session_id, &breakpoint)
+            .is_none()
+        {
+            return;
+        }
+        let warning = store.rejection_message(session.session_id, &store.breakpoints());
+        store.update_event(&session.workspace_path, Some(session.session_id), warning)
+    };
+    crate::events::dispatch(event);
 }
 
 fn handle_process_event(session: &Arc<DebugSession>, event: DapProcessEvent) {
@@ -1315,6 +1470,7 @@ pub struct DebugSessionManager {
     launch_launcher: Mutex<Option<LaunchLauncher>>,
     attach_launcher: Mutex<Option<AttachLauncher>>,
     launch_preparer: Mutex<Option<LaunchPreparer>>,
+    launch_observer: Mutex<Option<LaunchObserver>>,
     lifecycle: Mutex<Option<SessionLifecycleCallback>>,
 }
 
@@ -1335,6 +1491,7 @@ impl DebugSessionManager {
             launch_launcher: Mutex::new(None),
             attach_launcher: Mutex::new(None),
             launch_preparer: Mutex::new(None),
+            launch_observer: Mutex::new(None),
             lifecycle: Mutex::new(None),
         }
     }
@@ -1385,6 +1542,13 @@ impl DebugSessionManager {
         + 'static,
     ) {
         *lock(&self.launch_preparer) = Some(Arc::new(preparer));
+    }
+
+    pub fn set_launch_observer(
+        &self,
+        observer: impl Fn(&DebugLaunchRequest, u64) + Send + Sync + 'static,
+    ) {
+        *lock(&self.launch_observer) = Some(Arc::new(observer));
     }
 
     pub fn set_lifecycle_listener(
@@ -1490,15 +1654,7 @@ impl DebugSessionManager {
     }
 
     fn emit_idle_breakpoints(&self, warning: Option<String>) {
-        let event = {
-            let store = lock(&self.breakpoints);
-            BreakpointUpdateEvent {
-                workspace_path: self.workspace_path.clone(),
-                session_id: None,
-                breakpoints: store.breakpoints(),
-                warning_message: warning,
-            }
-        };
+        let event = lock(&self.breakpoints).update_event(&self.workspace_path, None, warning);
         crate::events::dispatch(event);
     }
 
@@ -1508,13 +1664,7 @@ impl DebugSessionManager {
             store.toggle_source_breakpoint(path, line)
         };
         let record = result.clone().into_record();
-        let warning = if record.verification_state
-            == crate::debug::model::BreakpointVerificationState::Rejected
-        {
-            record.verification_message.clone()
-        } else {
-            None
-        };
+        let warning = record.validation_error.clone();
         self.emit_idle_breakpoints(warning);
         if let Some(path) = record.canonical_path.as_deref() {
             self.sync_path_all_sessions(path);
@@ -1527,13 +1677,7 @@ impl DebugSessionManager {
             let mut store = lock(&self.breakpoints);
             store.upsert_source_breakpoint(spec)
         };
-        let warning = if record.verification_state
-            == crate::debug::model::BreakpointVerificationState::Rejected
-        {
-            record.verification_message.clone()
-        } else {
-            None
-        };
+        let warning = record.validation_error.clone();
         self.emit_idle_breakpoints(warning);
         if let Some(path) = record.canonical_path.as_deref() {
             self.sync_path_all_sessions(path);
@@ -1546,13 +1690,7 @@ impl DebugSessionManager {
             let mut store = lock(&self.breakpoints);
             store.upsert_function_breakpoint(spec)
         };
-        let warning = if record.verification_state
-            == crate::debug::model::BreakpointVerificationState::Rejected
-        {
-            record.verification_message.clone()
-        } else {
-            None
-        };
+        let warning = record.validation_error.clone();
         self.emit_idle_breakpoints(warning);
         self.sync_functions_all_sessions();
         record
@@ -1618,8 +1756,25 @@ impl DebugSessionManager {
         count
     }
 
+    /// Forgets an ended session, releasing its adapter client.
+    pub(crate) fn remove_session(&self, session_id: u64) {
+        let removed = lock(&self.state).sessions.remove(&session_id);
+        if removed.is_some()
+            && self
+                .active_session_id
+                .compare_exchange(session_id, 0, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+        {
+            self.reassign_active_after_terminal(session_id);
+        }
+    }
+
     pub fn search_breakpoints(&self, query: &str) -> Vec<BreakpointRecord> {
         lock(&self.breakpoints).search_breakpoints(query)
+    }
+
+    pub fn breakpoint_bindings(&self) -> Vec<BreakpointBinding> {
+        lock(&self.breakpoints).bindings()
     }
 
     pub fn list_breakpoints(&self) -> Vec<BreakpointRecord> {
@@ -1792,7 +1947,17 @@ impl DebugSessionManager {
         } else {
             None
         };
-        let launch_args = build_launch_arguments(&request, default_hot_reload_dir);
+        let mut launch_args = build_launch_arguments(&request, default_hot_reload_dir);
+        // A failed terminal leaves the launch as it was, with input unsupported.
+        let input = request
+            .application_input
+            .then(AppInput::open)
+            .and_then(Result::ok);
+        if let Some(input) = &input {
+            let (program, args) = input.wrap(&request.program_path, &request.args);
+            launch_args["program"] = json!(program);
+            launch_args["args"] = json!(args);
+        }
         let session = Arc::new(DebugSession::new(
             session_id,
             self.workspace_path.clone(),
@@ -1801,7 +1966,7 @@ impl DebugSessionManager {
             None,
             DebugSessionOwnership::Launched,
             Arc::new(client),
-            Some(request),
+            Some(request.clone()),
             None,
             hot_reload_supported,
             "Starting debug session...".to_string(),
@@ -1809,7 +1974,11 @@ impl DebugSessionManager {
             self.breakpoints.clone(),
             self.exceptions.clone(),
         ));
+        *lock(&session.input) = input;
         self.insert_session(session.clone());
+        if let Some(observer) = lock(&self.launch_observer).clone() {
+            observer(&request, session_id);
+        }
 
         let init_result = session.client.initialize("coreclr");
         let capabilities = match init_result {
@@ -2190,6 +2359,8 @@ impl DebugSessionManager {
                 return None;
             }
             state.stop_requested = true;
+            state.active_step = None;
+            state.pause_pending = false;
             state.stage = Stopping;
             state.in_flight_command = None;
             state.summary_message = format!("Stopping debug session{suffix}...");
@@ -2244,6 +2415,8 @@ impl DebugSessionManager {
                 return None;
             }
             state.stop_requested = true;
+            state.active_step = None;
+            state.pause_pending = false;
             state.stage = Stopping;
             state.in_flight_command = None;
             state.summary_message = format!("Detaching from process{suffix}...");
@@ -2278,9 +2451,7 @@ impl DebugSessionManager {
             }
         }
         let mut store = lock(&self.breakpoints);
-        if let Some(transient) = store.transient_stop() {
-            store.clear_transient_stop(transient.session_id);
-        }
+        store.clear_all_transient_stops();
         drop(store);
         let mut snapshots: Vec<DebugSessionSnapshot> = sessions
             .into_iter()
@@ -2298,7 +2469,7 @@ impl DebugSessionManager {
     pub fn continue_session(&self, session_id: u64) -> Result<bool, String> {
         let session = self.require_session(session_id)?;
         let previous_stage = session.stage();
-        let Some(thread_id) = begin_resume(&session, "continue")? else {
+        let Some((thread_id, token)) = begin_resume(&session, "continue")? else {
             return Ok(false);
         };
         let result = resolve_thread_id(&session, thread_id).and_then(|thread_id| {
@@ -2309,19 +2480,7 @@ impl DebugSessionManager {
         });
         match result {
             Ok(_) => {
-                let snapshot = session.mutate(|state| {
-                    if state.in_flight_command.as_deref() == Some("continue") {
-                        state.in_flight_command = None;
-                        if state.stage == Running {
-                            state.summary_message = "Debugging session is running.".to_string();
-                        }
-                        return Some(session.snapshot_from(state));
-                    }
-                    None
-                });
-                if let Some(snapshot) = snapshot {
-                    crate::events::dispatch(snapshot);
-                }
+                session.on_command_accepted(token);
                 Ok(true)
             }
             Err(message) => {
@@ -2329,7 +2488,7 @@ impl DebugSessionManager {
                     command: "continue".to_string(),
                     message: message.clone(),
                 };
-                session.on_command_error(previous_stage, &error);
+                session.on_command_error(token, previous_stage, &error);
                 Err(message)
             }
         }
@@ -2338,23 +2497,27 @@ impl DebugSessionManager {
     pub fn pause_session(&self, session_id: u64) -> Result<bool, String> {
         let session = self.require_session(session_id)?;
         let previous_stage = session.stage();
-        let thread_id = {
+        let (thread_id, token) = {
             let mut state = lock(&session.state);
             if state.stage != Running || state.in_flight_command.is_some() || state.stop_requested {
                 return Ok(false);
             }
             state.in_flight_command = Some("pause".to_string());
+            state.command_token += 1;
+            state.pause_pending = true;
             state.summary_message = "Pausing execution...".to_string();
             let thread_id = state.active_thread_id;
+            let token = state.command_token;
             drop(state);
             session.state_cv.notify_all();
             session.emit_current();
-            thread_id
+            (thread_id, token)
         };
         let thread_id = match resolve_thread_id(&session, thread_id) {
             Ok(thread_id) => thread_id,
             Err(message) => {
                 session.on_command_error(
+                    token,
                     previous_stage,
                     &DapError::RequestFailed {
                         command: "pause".to_string(),
@@ -2365,9 +2528,12 @@ impl DebugSessionManager {
             }
         };
         match session.client.pause(thread_id) {
-            Ok(()) => Ok(true),
+            Ok(()) => {
+                session.on_command_accepted(token);
+                Ok(true)
+            }
             Err(error) => {
-                session.on_command_error(previous_stage, &error);
+                session.on_command_error(token, previous_stage, &error);
                 Err(error.to_string())
             }
         }
@@ -2393,13 +2559,14 @@ impl DebugSessionManager {
     ) -> Result<bool, String> {
         let session = self.require_session(session_id)?;
         let previous_stage = session.stage();
-        let Some(thread_id) = begin_resume(&session, in_flight_name)? else {
+        let Some((thread_id, token)) = begin_resume(&session, in_flight_name)? else {
             return Ok(false);
         };
         let thread_id = match resolve_thread_id(&session, thread_id) {
             Ok(thread_id) => thread_id,
             Err(message) => {
                 session.on_command_error(
+                    token,
                     previous_stage,
                     &DapError::RequestFailed {
                         command: wire_command.to_string(),
@@ -2415,9 +2582,12 @@ impl DebugSessionManager {
             _ => session.client.next(thread_id),
         };
         match result {
-            Ok(()) => Ok(true),
+            Ok(()) => {
+                session.on_command_accepted(token);
+                Ok(true)
+            }
             Err(error) => {
-                session.on_command_error(previous_stage, &error);
+                session.on_command_error(token, previous_stage, &error);
                 Err(error.to_string())
             }
         }
@@ -2463,16 +2633,11 @@ impl DebugSessionManager {
         {
             let mut store = lock(&session.breakpoints);
             store.apply_adapter_source_response(session_id, &canonical, &dap_breakpoints);
-            let event = BreakpointUpdateEvent {
-                workspace_path: session.workspace_path.clone(),
-                session_id: Some(session_id),
-                breakpoints: store.breakpoints(),
-                warning_message: None,
-            };
+            let event = store.update_event(&session.workspace_path, Some(session_id), None);
             drop(store);
             crate::events::dispatch(event);
         }
-        let Some(thread_id) = begin_resume(&session, "runToLocation")? else {
+        let Some((thread_id, token)) = begin_resume(&session, "runToLocation")? else {
             clear_transient_and_resync(&session);
             return Ok(false);
         };
@@ -2481,6 +2646,7 @@ impl DebugSessionManager {
             Err(message) => {
                 clear_transient_and_resync(&session);
                 session.on_command_error(
+                    token,
                     previous_stage,
                     &DapError::RequestFailed {
                         command: "continue".to_string(),
@@ -2491,10 +2657,13 @@ impl DebugSessionManager {
             }
         };
         match session.client.continue_execution(thread_id) {
-            Ok(_) => Ok(true),
+            Ok(_) => {
+                session.on_command_accepted(token);
+                Ok(true)
+            }
             Err(error) => {
                 clear_transient_and_resync(&session);
-                session.on_command_error(previous_stage, &error);
+                session.on_command_error(token, previous_stage, &error);
                 Err(error.to_string())
             }
         }
@@ -2631,6 +2800,20 @@ fn build_launch_arguments(request: &DebugLaunchRequest, hot_reload_dir: Option<&
             json!(dir.to_string_lossy()),
         );
     }
+    if !env
+        .keys()
+        .any(|key| key.eq_ignore_ascii_case("ASPNETCORE_URLS"))
+        && let Some(application_url) = request
+            .application_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    {
+        env.insert(
+            "ASPNETCORE_URLS".to_string(),
+            json!(application_url),
+        );
+    }
     let mut arguments = Map::new();
     arguments.insert("program".to_string(), json!(request.program_path));
     arguments.insert("args".to_string(), json!(request.args));
@@ -2709,7 +2892,11 @@ fn reassign_active_after_terminal_in(
     }
 }
 
-fn begin_resume(session: &DebugSession, in_flight: &str) -> Result<Option<Option<i64>>, String> {
+/// Returns the thread to resume and the token of this command.
+fn begin_resume(
+    session: &DebugSession,
+    in_flight: &str,
+) -> Result<Option<(Option<i64>, u64)>, String> {
     let mut state = lock(&session.state);
     if state.stage != Paused
         || state.in_flight_command.is_some()
@@ -2720,6 +2907,10 @@ fn begin_resume(session: &DebugSession, in_flight: &str) -> Result<Option<Option
     }
     let thread_id = state.active_thread_id;
     state.in_flight_command = Some(in_flight.to_string());
+    state.command_token += 1;
+    let token = state.command_token;
+    state.active_step = (in_flight != "continue").then(|| in_flight.to_string());
+    state.pause_pending = false;
     state.stage = Running;
     state.stop_generation += 1;
     state.last_resumed_at = Some(Instant::now());
@@ -2740,7 +2931,7 @@ fn begin_resume(session: &DebugSession, in_flight: &str) -> Result<Option<Option
     session.state_cv.notify_all();
     crate::events::dispatch(snapshot);
     session.emit_lifecycle(SessionLifecycleEvent::Running);
-    Ok(Some(thread_id))
+    Ok(Some((thread_id, token)))
 }
 
 // Keep compiler warnings quiet for fields retained for API surface.

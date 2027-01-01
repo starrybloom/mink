@@ -1,7 +1,7 @@
 #!/bin/sh
 # Provisions the bundled netcoredbg debugger (and its sibling runtime/DLL
 # files) into the app's resource directory so Mink.app ships a self-contained
-# debugger with zero external user prerequisites.
+# debugger on Apple Silicon, the supported Mac debugger target (#827).
 #
 # By default provisioning is offline/cache-only: the cached tool directory is
 # copied from $NETCOREDBG_DIR (default $HOME/.mink/tools/netcoredbg). Pass

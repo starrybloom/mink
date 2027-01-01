@@ -1,9 +1,11 @@
 //! Historical debugger snapshots and timeline navigation (#490, Wave 2).
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::model::{DebugHistoricalSnapshot, HistoricalNavigationState};
+use super::model::{
+    DebugHistoricalSnapshot, DebugVariableNode, HistoricalNavigationState,
+};
 
 /// Default number of stop snapshots retained per session.
 pub const DEFAULT_SNAPSHOT_BUDGET: usize = 64;
@@ -41,6 +43,7 @@ pub struct PerfTipSessionClock {
 #[derive(Debug, Default)]
 pub struct PerfTipTracker {
     sessions: HashMap<u64, PerfTipSessionClock>,
+    ended: HashSet<u64>,
 }
 
 impl PerfTipTracker {
@@ -51,6 +54,9 @@ impl PerfTipTracker {
     /// Starts (or restarts) active execution timing and clears the previous
     /// stop's elapsed value immediately.
     pub fn on_resumed(&mut self, session_id: u64, now_ms: u64) {
+        if self.ended.contains(&session_id) {
+            return;
+        }
         let clock = self.sessions.entry(session_id).or_default();
         clock.running_since_ms = Some(now_ms);
         clock.last_elapsed_ms = None;
@@ -90,6 +96,11 @@ impl PerfTipTracker {
     }
 
     /// Drops all timing state for a session.
+    pub fn end_session(&mut self, session_id: u64) {
+        self.ended.insert(session_id);
+        self.remove_session(session_id);
+    }
+
     pub fn remove_session(&mut self, session_id: u64) {
         self.sessions.remove(&session_id);
     }
@@ -102,6 +113,7 @@ impl PerfTipTracker {
 #[derive(Debug)]
 struct SessionHistory {
     snapshots: VecDeque<DebugHistoricalSnapshot>,
+    next_snapshot_id: u64,
     evicted_count: u32,
     active_snapshot_index: Option<u32>,
 }
@@ -110,10 +122,19 @@ impl SessionHistory {
     fn new() -> Self {
         Self {
             snapshots: VecDeque::new(),
+            next_snapshot_id: 1,
             evicted_count: 0,
             active_snapshot_index: None,
         }
     }
+}
+
+/// Outcome of saving one stop snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordedHistoricalSnapshot {
+    pub snapshot_id: u64,
+    pub navigation_state: HistoricalNavigationState,
+    pub evicted_snapshot_ids: Vec<u64>,
 }
 
 /// Bounded per-session ring buffer of historical stop snapshots with
@@ -122,6 +143,7 @@ impl SessionHistory {
 pub struct HistoricalSnapshotStore {
     budget: usize,
     sessions: HashMap<u64, SessionHistory>,
+    evicted_sessions: HashSet<u64>,
 }
 
 impl Default for HistoricalSnapshotStore {
@@ -140,20 +162,41 @@ impl HistoricalSnapshotStore {
     pub fn with_budget(budget: usize) -> Self {
         Self {
             budget: budget.clamp(MIN_SNAPSHOT_BUDGET, MAX_SNAPSHOT_BUDGET),
+            evicted_sessions: HashSet::new(),
             sessions: HashMap::new(),
         }
     }
 
-    /// Appends a snapshot, evicting the oldest snapshot when the session's
-    /// budget is exceeded.
-    pub fn record_stop_snapshot(&mut self, snapshot: DebugHistoricalSnapshot) {
+    /// Assigns the next snapshot ID under the history lock, appends the
+    /// snapshot, and evicts the oldest snapshot when the session budget is
+    /// exceeded. IDs are contiguous per session because assignment happens only
+    /// when a capture commits.
+    pub fn record_stop_snapshot(
+        &mut self,
+        mut snapshot: DebugHistoricalSnapshot,
+    ) -> RecordedHistoricalSnapshot {
+        if self.evicted_sessions.contains(&snapshot.session_id) {
+            // Snapshot ID 0 means nothing was saved.
+            return RecordedHistoricalSnapshot {
+                snapshot_id: 0,
+                navigation_state: state_for(None),
+                evicted_snapshot_ids: Vec::new(),
+            };
+        }
         let budget = self.budget;
         let session = self
             .sessions
             .entry(snapshot.session_id)
             .or_insert_with(SessionHistory::new);
-        if session.snapshots.len() >= budget {
-            session.snapshots.pop_front();
+        let snapshot_id = session.next_snapshot_id;
+        session.next_snapshot_id = session.next_snapshot_id.saturating_add(1);
+        snapshot.snapshot_id = snapshot_id;
+        let mut evicted_snapshot_ids = Vec::new();
+        while session.snapshots.len() >= budget {
+            let Some(evicted) = session.snapshots.pop_front() else {
+                break;
+            };
+            evicted_snapshot_ids.push(evicted.snapshot_id);
             session.evicted_count = session.evicted_count.saturating_add(1);
             session.active_snapshot_index = match session.active_snapshot_index {
                 Some(0) => None,
@@ -162,6 +205,11 @@ impl HistoricalSnapshotStore {
             };
         }
         session.snapshots.push_back(snapshot);
+        RecordedHistoricalSnapshot {
+            snapshot_id,
+            navigation_state: state_for(Some(session)),
+            evicted_snapshot_ids,
+        }
     }
 
     /// Enters Historical mode from live (selecting the previous stop) or steps
@@ -170,6 +218,9 @@ impl HistoricalSnapshotStore {
         &mut self,
         session_id: u64,
     ) -> (HistoricalNavigationState, Option<DebugHistoricalSnapshot>) {
+        if self.evicted_sessions.contains(&session_id) {
+            return (state_for(None), None);
+        }
         let session = self
             .sessions
             .entry(session_id)
@@ -198,6 +249,9 @@ impl HistoricalSnapshotStore {
         &mut self,
         session_id: u64,
     ) -> (HistoricalNavigationState, Option<DebugHistoricalSnapshot>) {
+        if self.evicted_sessions.contains(&session_id) {
+            return (state_for(None), None);
+        }
         let session = self
             .sessions
             .entry(session_id)
@@ -254,13 +308,19 @@ impl HistoricalSnapshotStore {
     }
 
     /// Updates the per-session snapshot budget and trims existing snapshots
-    /// from the oldest end when the budget shrinks.
-    pub fn set_budget(&mut self, budget: usize) {
+    /// from the oldest end when the budget shrinks. Returns the
+    /// `(session_id, snapshot_id)` pairs that were evicted so timeline links
+    /// can be cleared.
+    pub fn set_budget(&mut self, budget: usize) -> Vec<(u64, u64)> {
         self.budget = budget.clamp(MIN_SNAPSHOT_BUDGET, MAX_SNAPSHOT_BUDGET);
         let budget = self.budget;
-        for session in self.sessions.values_mut() {
+        let mut evicted = Vec::new();
+        for (session_id, session) in self.sessions.iter_mut() {
             while session.snapshots.len() > budget {
-                session.snapshots.pop_front();
+                let Some(old) = session.snapshots.pop_front() else {
+                    break;
+                };
+                evicted.push((*session_id, old.snapshot_id));
                 session.evicted_count = session.evicted_count.saturating_add(1);
                 session.active_snapshot_index = match session.active_snapshot_index {
                     Some(0) => None,
@@ -269,6 +329,39 @@ impl HistoricalSnapshotStore {
                 };
             }
         }
+        evicted
+    }
+
+    /// Replaces the saved variables for the most recent snapshot at
+    /// `(session_id, stop_generation)` so live and historical reads agree when
+    /// a live request supplies editor text after the capture.
+    pub fn update_snapshot_variables(
+        &mut self,
+        session_id: u64,
+        stop_generation: u64,
+        locals: &[DebugVariableNode],
+        autos: &[DebugVariableNode],
+    ) -> bool {
+        let Some(session) = self.sessions.get_mut(&session_id) else {
+            return false;
+        };
+        let Some(snapshot) = session
+            .snapshots
+            .iter_mut()
+            .rev()
+            .find(|snapshot| snapshot.stop_generation == stop_generation)
+        else {
+            return false;
+        };
+        snapshot.locals = locals.to_vec();
+        snapshot.autos = autos.to_vec();
+        true
+    }
+
+    /// Releases the session and refuses late writes from it.
+    pub fn evict_session(&mut self, session_id: u64) {
+        self.evicted_sessions.insert(session_id);
+        self.clear_session(session_id);
     }
 
     /// Releases all snapshot memory for a finished session.

@@ -1175,6 +1175,11 @@ public struct WorkbenchView: View {
             .accessibilityElement(children: .contain)
             .accessibilityAddTraits(.isModal)
         }
+        if controller.showsPausedHotReloadNotice {
+            DebugHotReloadPausedNoticeView(controller: controller)
+                .padding(.top, 190)
+                .frame(width: width, height: height, alignment: .top)
+        }
         if controller.pendingRudeEditResult != nil {
             DebugHotReloadRudeEditSheetView(
                 controller: controller,
@@ -1183,29 +1188,6 @@ public struct WorkbenchView: View {
                 }
             )
             .frame(width: width, height: height)
-        }
-        if controller.isUnavailableDiagnosticOpen {
-            ZStack {
-                MinkPalette.dialogScrim.color
-                    .ignoresSafeArea()
-                    .accessibilityHidden(true)
-                DebugUnavailableDiagnosticView(
-                    controller: controller,
-                    onRetryCheck: { _ = controller.resolveAdapter() },
-                    onRunWithoutDebugger: { viewModel.run() },
-                    onOpenDebuggerSettings: {
-                        NotificationCenter.default.post(
-                            name: Notification.Name("MinkShowDebuggerSettings"),
-                            object: nil
-                        )
-                    }
-                )
-                .frame(maxWidth: 560)
-            }
-            .frame(width: width, height: height)
-            .onExitCommand { controller.dismissUnavailableDiagnostic() }
-            .accessibilityElement(children: .contain)
-            .accessibilityAddTraits(.isModal)
         }
         if let preview = controller.activeAIContextPreview {
             DebugAIContextPreviewView(
