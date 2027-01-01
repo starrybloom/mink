@@ -303,6 +303,7 @@ impl MemorySnapshotManager {
                 heap_bytes_diff: 0,
                 status: "failed".to_string(),
                 error_message: Some("The debug session is no longer available.".to_string()),
+                removed_snapshot_id: None,
             };
         }
         let session = sessions.entry(session_id).or_insert_with(|| SessionSnapshots {
