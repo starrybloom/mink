@@ -102,6 +102,22 @@ public final class DebugController {
         return sessions.first { $0.sessionId == activeSessionID }
     }
 
+    // MARK: - Editor context menu availability (#848)
+
+    public var canToggleBreakpoint: Bool { backend != nil }
+    public var canEditBreakpointConditions: Bool { backend != nil }
+    public var canRunToCursor: Bool {
+        guard backend != nil else { return false }
+        if let session = activeSession, !session.stage.isTerminal {
+            return session.stage == .paused
+        }
+        return lastLaunchRequest != nil || defaultLaunchRequest != nil
+    }
+    public var canAddWatch: Bool { backend != nil && !isHistoricalMode }
+    public var canUseQuickWatch: Bool { backend != nil && !isHistoricalMode && activeSession?.stage == .paused }
+    public var canPinDataTip: Bool { canUseQuickWatch }
+    public var canAskAIAboutFrame: Bool { isHistoricalMode || activeSession?.stage == .paused }
+
     public func canStopSession(sessionID: UInt64) -> Bool {
         guard let session = sessions.first(where: { $0.sessionId == sessionID }),
               session.ownership == .launched, !session.stage.isTerminal, session.stage != .stopping else { return false }
@@ -522,7 +538,12 @@ public final class DebugController {
     @ObservationIgnored private var isResettingState = false
     @ObservationIgnored private var lastLaunchRequest: DebugLaunchRequest?
     private var isLaunchHookPending = false
-    @ObservationIgnored private var pendingTransientStop: (canonicalPath: String, line: UInt32)?
+    private struct PendingTransientStop {
+        var sessionID: UInt64?
+        let canonicalPath: String
+        let line: UInt32
+    }
+    @ObservationIgnored private var pendingTransientStop: PendingTransientStop?
     @ObservationIgnored private var localInFlightCommand: String?
     @ObservationIgnored private var localInFlightSessionID: UInt64?
 
@@ -971,10 +992,23 @@ public final class DebugController {
         refreshTimeline()
     }
 
+    private func hasPendingTransientStop(for sessionID: UInt64) -> Bool {
+        pendingTransientStop?.sessionID == sessionID
+    }
+
+    private func clearPendingTransientStop(for sessionID: UInt64) {
+        if pendingTransientStop?.sessionID == sessionID {
+            pendingTransientStop = nil
+        }
+    }
+
     private func handleSessionUpdated(_ snapshot: DebugSessionSnapshot) {
         let previousActive = activeSession
         let previousSignature = currentAIContextSignature()
         let wasActive = snapshot.sessionId == activeSessionID
+        if snapshot.stage.isTerminal {
+            clearPendingTransientStop(for: snapshot.sessionId)
+        }
         // With cleared data on screen only a new session takes over, not a running one.
         let isKnown = sessions.contains { $0.sessionId == snapshot.sessionId }
         let shouldAdopt = !snapshot.stage.isTerminal
@@ -1073,7 +1107,8 @@ public final class DebugController {
                 || loadedInspectionStop?.stopGeneration != snapshot.stopGeneration {
                 loadInspectionForActiveSession(preserveSelection: false)
             }
-            if enteringNewStop && pendingTransientStop == nil {
+            if enteringNewStop { perfTipIntervalMessage = nil }
+            if enteringNewStop && !hasPendingTransientStop(for: snapshot.sessionId) {
                 navigateToActivePausedLocation(for: snapshot)
             }
             applyPendingTransientStopIfNeeded(for: snapshot)
@@ -1302,7 +1337,7 @@ public final class DebugController {
             refreshCPUProfile()
         }
         invalidateAIContextPreviewIfContextChanged(previousSignature: aiContextSignature)
-        if snapshot.stage == .paused && !isHistoricalMode && pendingTransientStop == nil {
+        if snapshot.stage == .paused && !isHistoricalMode && !hasPendingTransientStop(for: snapshot.sessionId) {
             navigateToActivePausedLocation(for: snapshot)
         }
         applyPendingTransientStopIfNeeded(for: snapshot)
@@ -1510,8 +1545,12 @@ public final class DebugController {
         }
         lastErrorMessage = nil
         if let sessionID = result.sessionID {
+            if pendingTransientStop?.sessionID == nil {
+                pendingTransientStop?.sessionID = sessionID
+            }
             activateStartedSession(sessionID: sessionID)
         } else {
+            pendingTransientStop = nil
             notifyRunStateIfChanged()
         }
         return true
@@ -1631,7 +1670,10 @@ public final class DebugController {
             notifyRunStateIfChanged()
             return
         }
-        if isLaunchingSession { isStoppingLaunch = true }
+        if isLaunchingSession {
+            isStoppingLaunch = true
+            if pendingTransientStop?.sessionID == nil { pendingTransientStop = nil }
+        }
         if let session = activeSession, session.ownership == .launched, !session.stage.isTerminal,
            !isLaunchingSession || !launchExistingSessionIDs.contains(session.sessionId) {
             stopSessionOnce(session.sessionId, backend: backend)
@@ -1650,6 +1692,7 @@ public final class DebugController {
     }
 
     private func stopSessionOnce(_ sessionID: UInt64, backend: any DebugBackend) {
+        clearPendingTransientStop(for: sessionID)
         guard stopRequestedSessionIDs.insert(sessionID).inserted else { return }
         backend.callExecutor.run(.immediate, { backend.stop(sessionID: sessionID) }, then: { _ in })
     }
@@ -1667,6 +1710,7 @@ public final class DebugController {
 
     public func detachSession(sessionID: UInt64) {
         guard canDetachSession(sessionID: sessionID), let backend else { return }
+        clearPendingTransientStop(for: sessionID)
         detachRequestedSessionIDs.insert(sessionID)
         backend.callExecutor.run(.immediate, { backend.detach(sessionID: sessionID) }, then: { _ in })
     }
@@ -1869,9 +1913,8 @@ public final class DebugController {
             lastErrorMessage = "The debugger is unavailable."
             return
         }
-        if activeSession != nil {
+        if let current = activeSession, !current.stage.isTerminal {
             if isHistoricalMode { exitHistoricalModeForExecution() }
-            guard let current = activeSession else { return }
             guard current.stage == .paused else {
                 lastErrorMessage = "Run to cursor requires a paused debug session."
                 return
@@ -1884,7 +1927,7 @@ public final class DebugController {
             lastErrorMessage = "Select a .NET project to debug."
             return
         }
-        pendingTransientStop = (canonical, line)
+        pendingTransientStop = PendingTransientStop(sessionID: nil, canonicalPath: canonical, line: line)
         if !startDebugging(stopAtEntry: true) {
             pendingTransientStop = nil
         }
@@ -1892,6 +1935,7 @@ public final class DebugController {
 
     private func applyPendingTransientStopIfNeeded(for snapshot: DebugSessionSnapshot) {
         guard let pending = pendingTransientStop,
+              pending.sessionID == snapshot.sessionId,
               snapshot.stage == .paused,
               snapshot.sessionId == activeSessionID,
               let backend else { return }
@@ -1922,6 +1966,7 @@ public final class DebugController {
 
     /// Clears the paused view before the resume call is sent, so it never looks current.
     private func clearInspectionForResume() {
+        perfTipIntervalMessage = nil
         rememberExpandedRoots()
         clearTransientExecutionState()
         stackRevision &+= 1
@@ -2273,6 +2318,7 @@ public final class DebugController {
         // A reply asked for before this point must not bring live values back.
         frameRevision &+= 1
         dimLiveValues()
+        perfTipIntervalMessage = nil
     }
 
     private var canShowLiveValues: Bool {
@@ -2461,7 +2507,7 @@ public final class DebugController {
             )
             controller.selectedFrameID = chosenFrameID
             // A caller that is still running navigates by itself once the frames are in.
-            if progress.returned && session.currentFile == nil && controller.pendingTransientStop == nil {
+            if progress.returned && session.currentFile == nil && !controller.hasPendingTransientStop(for: session.sessionId) {
                 controller.navigateToActivePausedLocation(for: session)
             }
             controller.loadFrameScopedInspection(session: session, frameID: chosenFrameID)
@@ -3254,49 +3300,57 @@ public final class DebugController {
             onRequestDiagnosticTools?(sessionID ?? activeSessionID ?? 0)
             return
         }
-        let stop = stopGeneration ?? activeSession?.stopGeneration
         if activeSessionID != id {
-            selectSession(sessionID: id) { [weak self] in self?.showPerfTipInterval(sessionID: id, stopGeneration: stop) }
+            selectSession(sessionID: id) { [weak self] in self?.showPerfTipInterval(sessionID: id, stopGeneration: stopGeneration) }
         } else {
-            showPerfTipInterval(sessionID: id, stopGeneration: stop)
+            showPerfTipInterval(sessionID: id, stopGeneration: stopGeneration)
         }
     }
 
-    private func showPerfTipInterval(sessionID id: UInt64, stopGeneration stop: UInt64?) {
+    public func dismissPerfTipIntervalMessage() {
+        perfTipIntervalMessage = nil
+    }
+
+    private func showPerfTipInterval(sessionID id: UInt64, stopGeneration requested: UInt64?) {
         guard activeSessionID == id else { return }
         activeDiagnosticTab = .events
-        perform(.inspection(id), { backend in
-            (
-                backend.queryTimeline(sessionID: id, categories: [], search: nil, rangeStartMs: nil, rangeEndMs: nil),
-                backend.listHistoricalSnapshots(sessionID: id).first(where: { $0.stopGeneration == stop })
-            )
-        }) { controller, loaded in
+        // While a past stop is on screen, its PerfTip means that stop, not the live one (#877).
+        let viewed = activeHistoricalSnapshot?.stopGeneration
+        guard let stop = viewed ?? requested ?? activeSession?.stopGeneration else { return }
+        perform(.inspection(id), {
+            $0.queryTimeline(sessionID: id, categories: [], search: nil, rangeStartMs: nil, rangeEndMs: nil)
+        }) { controller, result in
             guard controller.activeSessionID == id else { return }
-            controller.applyPerfTipInterval(sessionID: id, retained: loaded.0, snapshot: loaded.1)
+            controller.applyPerfTipInterval(sessionID: id, stopGeneration: stop, result: result)
             controller.onRequestDiagnosticTools?(id)
         }
     }
 
-    private func applyPerfTipInterval(
-        sessionID id: UInt64,
-        retained: DebugTimelineQueryResult,
-        snapshot: DebugHistoricalSnapshot?
-    ) {
-        updateCache(id) { $0.timeline = retained.events.sorted { $0.id < $1.id } }
-        guard let snapshot,
-              let event = retained.events.first(where: { $0.sessionId == id && $0.snapshotId == snapshot.snapshotID }),
+    /// The event carries its stop, so this works before that stop's history is captured.
+    private func applyPerfTipInterval(sessionID id: UInt64, stopGeneration stop: UInt64, result: DebugTimelineQueryResult) {
+        storeTimeline(result, sessionID: id)
+        guard let event = result.events.last(where: { $0.sessionId == id && $0.stopGeneration == stop && $0.elapsedMs != nil }),
               let elapsed = event.elapsedMs else {
             setSelectedTimeRange(nil)
             selectedTimelineEventID = nil
             perfTipIntervalMessage = "The PerfTip interval is unavailable or has been evicted."
             return
         }
+        // Clear the filters without each one querying again.
+        suppressDiagnosticRefresh = true
         timelineCategoryFilters = []
         timelineSearchQuery = ""
+        suppressDiagnosticRefresh = false
         let start = event.relativeMs >= elapsed ? event.relativeMs - elapsed : 0
-        setSelectedTimeRange(start...event.relativeMs)
+        selectedTimeRangeMs = start...event.relativeMs
+        timeRangeSessionID = id
+        perfTipIntervalMessage = nil
+        applyTimelineFilters(sessionID: id)
         selectTimelineEvent(id: event.id)
-        if let retainedFrom = retained.retainedFromMs, retainedFrom > start {
+        refreshMemorySnapshots()
+        refreshTelemetry()
+        refreshCPUProfile()
+        if let retainedFrom = result.retainedFromMs, retainedFrom > start {
             perfTipIntervalMessage = "Part of this PerfTip interval was evicted; only retained diagnostics are shown."
         }
     }
@@ -3338,18 +3392,22 @@ public final class DebugController {
             $0.queryTimeline(sessionID: sessionID, categories: [], search: nil, rangeStartMs: nil, rangeEndMs: nil)
         }) { controller, result in
             guard controller.activeSessionID == sessionID else { return }
-            let window = result.events.sorted { $0.id < $1.id }
-            controller.updateCache(sessionID) { cache in
-                // Batches can arrive while the query runs.
-                let last = window.last?.id ?? 0
-                cache.timeline = window + cache.timeline.filter { $0.id > last }
-                Self.trimTimeline(&cache.timeline)
-            }
-            controller.timelineEvictedCount = result.evictedCount
-            controller.timelineRetainedFromMs = result.retainedFromMs
-            controller.timelineOutputEvictedCount = result.outputEvictedCount
-            controller.applyTimelineFilters(sessionID: sessionID)
+            controller.storeTimeline(result, sessionID: sessionID)
         }
+    }
+
+    private func storeTimeline(_ result: DebugTimelineQueryResult, sessionID: UInt64) {
+        let window = result.events.sorted { $0.id < $1.id }
+        updateCache(sessionID) { cache in
+            // Batches can arrive while the query runs.
+            let last = window.last?.id ?? 0
+            cache.timeline = window + cache.timeline.filter { $0.id > last }
+            Self.trimTimeline(&cache.timeline)
+        }
+        timelineEvictedCount = result.evictedCount
+        timelineRetainedFromMs = result.retainedFromMs
+        timelineOutputEvictedCount = result.outputEvictedCount
+        applyTimelineFilters(sessionID: sessionID)
     }
 
     /// A stop whose history was never saved, or has since been dropped (#850).

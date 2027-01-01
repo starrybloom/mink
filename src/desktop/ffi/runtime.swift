@@ -6066,6 +6066,10 @@ public struct DiagnosticTimelineEvent: Equatable, Hashable {
      * `snapshot_id` is the historical (stop) snapshot and is unrelated.
      */
     public var memorySnapshotId: UInt64?
+    /**
+     * Stop that wrote this event; `None` for events that are not a stop.
+     */
+    public var stopGeneration: UInt64?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -6073,7 +6077,10 @@ public struct DiagnosticTimelineEvent: Equatable, Hashable {
         /**
          * Memory snapshot this event reports; set only for a completed capture.
          * `snapshot_id` is the historical (stop) snapshot and is unrelated.
-         */memorySnapshotId: UInt64? = nil) {
+         */memorySnapshotId: UInt64? = nil, 
+        /**
+         * Stop that wrote this event; `None` for events that are not a stop.
+         */stopGeneration: UInt64? = nil) {
         self.id = id
         self.sessionId = sessionId
         self.timestampMs = timestampMs
@@ -6086,6 +6093,7 @@ public struct DiagnosticTimelineEvent: Equatable, Hashable {
         self.sourceLine = sourceLine
         self.snapshotId = snapshotId
         self.memorySnapshotId = memorySnapshotId
+        self.stopGeneration = stopGeneration
     }
 
     
@@ -6115,7 +6123,8 @@ public struct FfiConverterTypeDiagnosticTimelineEvent: FfiConverterRustBuffer {
                 sourceFile: FfiConverterOptionString.read(from: &buf), 
                 sourceLine: FfiConverterOptionUInt32.read(from: &buf), 
                 snapshotId: FfiConverterOptionUInt64.read(from: &buf), 
-                memorySnapshotId: FfiConverterOptionUInt64.read(from: &buf)
+                memorySnapshotId: FfiConverterOptionUInt64.read(from: &buf), 
+                stopGeneration: FfiConverterOptionUInt64.read(from: &buf)
         )
     }
 
@@ -6132,6 +6141,7 @@ public struct FfiConverterTypeDiagnosticTimelineEvent: FfiConverterRustBuffer {
         FfiConverterOptionUInt32.write(value.sourceLine, into: &buf)
         FfiConverterOptionUInt64.write(value.snapshotId, into: &buf)
         FfiConverterOptionUInt64.write(value.memorySnapshotId, into: &buf)
+        FfiConverterOptionUInt64.write(value.stopGeneration, into: &buf)
     }
 }
 

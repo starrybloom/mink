@@ -1939,4 +1939,151 @@ struct DebugEditorViewsTests {
         #expect(textView.shouldProtectDebugHoverAtCurrentPointer == nil)
         #expect(textView.onDebugHoverMonitorNeedsUpdate == nil)
     }
+
+    @Test("Editor context menu availability follows idle, running, paused and historical states (#848)")
+    func editorContextMenuAvailability() throws {
+        _ = NSApplication.shared
+        let file = "/workspace/OrderService.cs"
+        let text = "var total = 42;\nvar next = total;\n"
+        let backend = MockDebugBackend()
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/workspace")
+        controller.defaultLaunchRequest = DebugLaunchRequest(
+            projectPath: "/workspace/App.csproj",
+            targetPath: "/workspace/App.csproj",
+            programPath: "/workspace/bin/App",
+            workingDir: "/workspace"
+        )
+        let hosted = hostEditorForTest(filePath: file, text: text, controller: controller, cursorLine: 1)
+        defer {
+            hosted.coordinator.dismantle(scrollView: hosted.scrollView)
+            hosted.window.close()
+        }
+        hosted.session.textView.setSelectedRange(NSRange(location: 4, length: 5))
+        let rows1 = try Self.lineYRange(forLine: 1, in: hosted.session.textView, relativeTo: hosted.session.textView)
+        let event = try Self.makeSyntheticMouseEvent(
+            type: .rightMouseDown,
+            pointInView: NSPoint(x: 80, y: CGFloat(rows1.lowerBound + rows1.upperBound) / 2),
+            in: hosted.session.textView,
+            window: hosted.window
+        )
+        func menuItems() throws -> [String: NSMenuItem] {
+            let menu = try #require(hosted.session.textView.menu(for: event))
+            var items: [String: NSMenuItem] = [:]
+            for item in menu.items where !item.isSeparatorItem {
+                items[item.title] = item
+            }
+            return items
+        }
+
+        let idle = try menuItems()
+        #expect(idle["Toggle Breakpoint"]?.isEnabled == true)
+        #expect(idle["Breakpoint Conditions…"]?.isEnabled == true)
+        #expect(idle["Run to Cursor"]?.isEnabled == true)
+        #expect(idle["Add Watch"]?.isEnabled == true)
+        #expect(idle["QuickWatch…"]?.isEnabled == false)
+        #expect(idle["Pin DataTip"]?.isEnabled == false)
+        #expect(idle["Ask AI about Frame"]?.isEnabled == false)
+
+        let running = Self.makeSession(stage: .running, currentFile: file, currentLine: 1)
+        backend.setSession(running)
+        controller.selectSession(sessionID: 1)
+        let runningItems = try menuItems()
+        #expect(runningItems["Run to Cursor"]?.isEnabled == false)
+        #expect(runningItems["Ask AI about Frame"]?.isEnabled == false)
+        #expect(runningItems["QuickWatch…"]?.isEnabled == false)
+        #expect(runningItems["Toggle Breakpoint"]?.isEnabled == true)
+
+        let paused = Self.makeSession(stage: .paused, currentFile: file, currentLine: 1)
+        backend.setSession(paused)
+        backend.setThreads([DebugThreadInfo(id: 10, name: "Main")])
+        backend.setCallStack([Self.makeFrame(file: file, line: 1)], forThread: 10)
+        controller.selectSession(sessionID: 1)
+        let pausedItems = try menuItems()
+        #expect(pausedItems["Run to Cursor"]?.isEnabled == true)
+        #expect(pausedItems["QuickWatch…"]?.isEnabled == true)
+        #expect(pausedItems["Pin DataTip"]?.isEnabled == true)
+        #expect(pausedItems["Ask AI about Frame"]?.isEnabled == true)
+
+        let historical = DebugHistoricalSnapshot(
+            snapshotID: 7,
+            sessionID: 1,
+            stopGeneration: 1,
+            timestampMs: 1_000,
+            reason: .breakpoint,
+            sourceFile: file,
+            sourceLine: 1,
+            elapsedMs: 42,
+            activeThreadID: 10,
+            frames: [Self.makeFrame(file: file, line: 1)]
+        )
+        backend.setHistoricalSnapshots([historical], for: 1)
+        backend.setStepBackwardHandler { _ in historical }
+        controller.stepBackward()
+        #expect(controller.isHistoricalMode)
+        let historicalItems = try menuItems()
+        #expect(historicalItems["Ask AI about Frame"]?.isEnabled == true)
+        #expect(historicalItems["Add Watch"]?.isEnabled == false)
+        #expect(historicalItems["QuickWatch…"]?.isEnabled == false)
+        #expect(historicalItems["Pin DataTip"]?.isEnabled == false)
+        #expect(historicalItems["Run to Cursor"]?.isEnabled == true)
+        #expect(historicalItems["Toggle Breakpoint"]?.isEnabled == true)
+    }
+
+    @Test("Run to Click compares canonical file path and line across files (#848)")
+    func runToClickComparesPathAndLine() throws {
+        _ = NSApplication.shared
+        let activeFile = "/workspace/OrderService.cs"
+        let otherFile = "/workspace/Order.cs"
+        let paused = Self.makeSession(stage: .paused, currentFile: activeFile, currentLine: 5)
+        let (controller, _) = makePausedController(
+            session: paused,
+            frames: [Self.makeFrame(file: activeFile, line: 5)]
+        )
+        #expect(DebugEditorOverlayHostLayout.isRunToClickSuppressed(line: 5, filePath: activeFile, controller: controller))
+        #expect(DebugEditorOverlayHostLayout.isRunToClickSuppressed(line: 5, filePath: "/workspace/./OrderService.cs", controller: controller))
+        #expect(!DebugEditorOverlayHostLayout.isRunToClickSuppressed(line: 5, filePath: otherFile, controller: controller))
+        #expect(!DebugEditorOverlayHostLayout.isRunToClickSuppressed(line: 6, filePath: activeFile, controller: controller))
+
+        let text = [
+            "class Order",
+            "{",
+            "    void Run()",
+            "    {",
+            "        var value = 1;",
+            "    }",
+            "}",
+        ].joined(separator: "\n")
+        let hosted = hostEditorForTest(filePath: otherFile, text: text, controller: controller, cursorLine: 5)
+        defer {
+            hosted.coordinator.dismantle(scrollView: hosted.scrollView)
+            hosted.window.close()
+        }
+        let rows5 = try Self.lineYRange(forLine: 5, in: hosted.session.textView, relativeTo: hosted.session.textView)
+        let hover = try Self.makeSyntheticMouseEvent(
+            type: .mouseMoved,
+            pointInView: NSPoint(x: 80, y: CGFloat(rows5.lowerBound + rows5.upperBound) / 2),
+            in: hosted.session.textView,
+            window: hosted.window
+        )
+        hosted.session.textView.mouseMoved(with: hover)
+        #expect(hosted.geometry.hoveredEditorLine == 5)
+    }
+}
+
+@Suite("Editor overlays leave the viewport with their line (#974)")
+struct DebugOverlayVisibilityTests {
+    @Test("A line counts as visible only when it is wholly inside the editor")
+    @MainActor
+    func visibility() {
+        func visible(_ y: CGFloat) -> Bool {
+            DebugEditorOverlayHostLayout.isLineVisible(lineY: y, lineHeight: 20, viewportHeight: 200)
+        }
+        #expect(visible(0))
+        #expect(visible(180))
+        #expect(!visible(-5))
+        #expect(!visible(-400))
+        #expect(!visible(181))
+        #expect(!visible(900))
+    }
 }

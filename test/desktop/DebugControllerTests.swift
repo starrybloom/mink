@@ -3251,6 +3251,100 @@ struct DebugControllerLifecycleTests {
         #expect(idleBackend.runToLocationCalls[0].line == 55)
         #expect(idleController.activeSessionID == 30)
     }
+
+    @Test("run to cursor works after an ended session and pending transient stops are owned and cleared (#847)")
+    func runToCursorPendingStopOwnership() async {
+        func launchRequest() -> DebugLaunchRequest {
+            DebugLaunchRequest(
+                projectPath: "/work/Harbor.Api.csproj",
+                targetPath: "/work/Harbor.Api.csproj",
+                programPath: "/work/bin/Harbor.Api",
+                workingDir: "/work"
+            )
+        }
+
+        // A terminal active session is idle for Run to Cursor, while the ended session stays viewable.
+        let endedBackend = MockDebugBackend()
+        let initial = makeSnapshot(sessionID: 1, stage: .paused, stopGeneration: 1)
+        endedBackend.setSession(initial)
+        let endedController = DebugController()
+        endedController.attachBackend(endedBackend, workspaceRoot: "/work")
+        endedBackend.emit(.sessionUpdated(initial))
+        await settleMainActor()
+        let ended = makeSnapshot(sessionID: 1, stage: .exited, stopGeneration: 1, activeThreadID: nil, activeFrameID: nil)
+        endedBackend.emit(.sessionUpdated(ended))
+        await settleMainActor()
+        #expect(endedController.activeSessionID == 1)
+        #expect(endedController.activeSession?.stage == .exited)
+        endedController.defaultLaunchRequest = launchRequest()
+        let launched = makeSnapshot(sessionID: 2, stage: .paused, stopGeneration: 0, elapsedSinceResumeMs: nil)
+        endedBackend.setSession(launched)
+        endedBackend.setLaunchResult(DebugStartResult(started: true, sessionID: 2, message: "Started."))
+        endedController.runToCursor(filePath: "/work/OrderService.cs", line: 55)
+        #expect(endedController.lastErrorMessage == nil)
+        #expect(endedBackend.launchCalls.count == 1)
+        #expect(endedBackend.launchCalls[0].stopAtEntry)
+        #expect(endedBackend.runToLocationCalls.count == 1)
+        #expect(endedBackend.runToLocationCalls[0].sessionID == 2)
+        #expect(endedBackend.runToLocationCalls[0].line == 55)
+
+        // Launch failure clears the pending stop so a later session does not run to it.
+        let failBackend = MockDebugBackend()
+        let failController = DebugController()
+        failController.attachBackend(failBackend, workspaceRoot: "/work")
+        failController.defaultLaunchRequest = launchRequest()
+        failBackend.setLaunchResult(DebugStartResult(started: false, errorState: "failed", message: "Launch failed."))
+        failController.runToCursor(filePath: "/work/OrderService.cs", line: 66)
+        #expect(failBackend.launchCalls.count == 1)
+        #expect(failBackend.runToLocationCalls.isEmpty)
+        #expect(failController.lastErrorMessage == "Launch failed.")
+        let later = makeSnapshot(sessionID: 4, stage: .paused, stopGeneration: 0, elapsedSinceResumeMs: nil)
+        failBackend.setSession(later)
+        failBackend.emit(.sessionUpdated(later))
+        await settleMainActor()
+        #expect(failBackend.runToLocationCalls.isEmpty)
+
+        // Stopping the launched session before its first pause clears the pending stop.
+        let stopBackend = MockDebugBackend()
+        let running = makeSnapshot(sessionID: 5, stage: .running, stopGeneration: 0, activeThreadID: nil, activeFrameID: nil, elapsedSinceResumeMs: nil)
+        stopBackend.setSession(running)
+        stopBackend.setLaunchResult(DebugStartResult(started: true, sessionID: 5, message: "Started."))
+        let stopController = DebugController()
+        stopController.attachBackend(stopBackend, workspaceRoot: "/work")
+        stopController.defaultLaunchRequest = launchRequest()
+        stopController.runToCursor(filePath: "/work/OrderService.cs", line: 77)
+        #expect(stopBackend.runToLocationCalls.isEmpty)
+        stopController.stopActiveSession()
+        #expect(stopBackend.stopCalls.contains(5))
+        let otherPaused = makeSnapshot(sessionID: 6, stage: .paused, stopGeneration: 1)
+        stopBackend.setSession(otherPaused)
+        stopBackend.emit(.sessionUpdated(otherPaused))
+        await settleMainActor()
+        #expect(stopBackend.runToLocationCalls.isEmpty)
+
+        // A second session pausing first must not consume the pending stop owned by another session.
+        let ownerBackend = MockDebugBackend()
+        let ownerRunning = makeSnapshot(sessionID: 7, stage: .running, stopGeneration: 0, activeThreadID: nil, activeFrameID: nil, elapsedSinceResumeMs: nil)
+        ownerBackend.setSession(ownerRunning)
+        ownerBackend.setLaunchResult(DebugStartResult(started: true, sessionID: 7, message: "Started."))
+        let ownerController = DebugController()
+        ownerController.attachBackend(ownerBackend, workspaceRoot: "/work")
+        ownerController.defaultLaunchRequest = launchRequest()
+        ownerController.runToCursor(filePath: "/work/OrderService.cs", line: 88)
+        #expect(ownerBackend.runToLocationCalls.isEmpty)
+        let secondPaused = makeSnapshot(sessionID: 8, stage: .paused, stopGeneration: 1)
+        ownerBackend.setSession(secondPaused)
+        ownerBackend.emit(.sessionUpdated(secondPaused))
+        await settleMainActor()
+        ownerController.selectSession(sessionID: 8)
+        #expect(ownerBackend.runToLocationCalls.isEmpty)
+        let ownerPaused = makeSnapshot(sessionID: 7, stage: .paused, stopGeneration: 1)
+        ownerBackend.setSession(ownerPaused)
+        ownerController.selectSession(sessionID: 7)
+        #expect(ownerBackend.runToLocationCalls.count == 1)
+        #expect(ownerBackend.runToLocationCalls[0].sessionID == 7)
+        #expect(ownerBackend.runToLocationCalls[0].line == 88)
+    }
 }
 
 // MARK: - Breakpoints, exceptions, inspection, watches & DataTips
@@ -4202,6 +4296,7 @@ struct DebugControllerAdvancedTests {
         backend.setHistoricalSnapshots([makeHistoricalSnapshot(snapshotID: 99, sessionID: 1, stopGeneration: 3)], for: 1)
         var event = makeTimelineEvent(id: 7, relativeMs: end)
         event.elapsedMs = 42
+        event.stopGeneration = 3
         event.snapshotId = 99
         backend.setTimelineEvents([makeTimelineEvent(id: 8, relativeMs: end + 10000), event], for: 1)
         controller.selectSession(sessionID: 1)
@@ -4238,6 +4333,62 @@ struct DebugControllerAdvancedTests {
         #expect(controller.selectedTimeRangeMs == nil)
         #expect(controller.selectedTimelineEventID == nil)
         #expect(controller.perfTipIntervalMessage?.contains("evicted") == true)
+    }
+
+    @Test("A PerfTip opens the viewed stop's interval, before its history is captured (#877)")
+    func perfTipHistoricalAndUncaptured() {
+        let backend = MockDebugBackend()
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.setSession(makeSnapshot(stopGeneration: 3))
+        backend.setHistoricalSnapshots([makeHistoricalSnapshot(snapshotID: 7, sessionID: 1, stopGeneration: 2)], for: 1)
+        var earlier = makeTimelineEvent(id: 5, relativeMs: 100)
+        earlier.stopGeneration = 2
+        earlier.elapsedMs = 30
+        earlier.snapshotId = 7
+        // The latest stop's event arrives before its snapshot exists.
+        var latest = makeTimelineEvent(id: 6, relativeMs: 500)
+        latest.stopGeneration = 3
+        latest.elapsedMs = 50
+        backend.setTimelineEvents([earlier, latest], for: 1)
+        controller.selectSession(sessionID: 1)
+
+        controller.focusDiagnosticToolsForPerfTip(sessionID: 1, stopGeneration: 3)
+        #expect(controller.selectedTimeRangeMs == 450...500)
+        #expect(controller.selectedTimelineEventID == 6)
+
+        controller.activateHistoricalSnapshot(snapshotID: 7)
+        controller.focusDiagnosticToolsForPerfTip(sessionID: 1, stopGeneration: 3)
+        #expect(controller.selectedTimeRangeMs == 70...100)
+        #expect(controller.selectedTimelineEventID == 5)
+    }
+
+    @Test("The PerfTip message closes, and clears on Continue (#882)")
+    func perfTipMessageClears() {
+        let backend = MockDebugBackend()
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.setSession(makeSnapshot(stopGeneration: 3))
+        controller.selectSession(sessionID: 1)
+
+        controller.focusDiagnosticToolsForPerfTip()
+        #expect(controller.perfTipIntervalMessage != nil)
+        controller.dismissPerfTipIntervalMessage()
+        #expect(controller.perfTipIntervalMessage == nil)
+
+        controller.focusDiagnosticToolsForPerfTip()
+        #expect(controller.perfTipIntervalMessage != nil)
+        controller.continueExecution()
+        #expect(controller.perfTipIntervalMessage == nil)
+    }
+
+    @Test("List arrows move one row and stop at the ends (#882)")
+    func diagnosticListArrows() {
+        #expect(diagnosticListSelection(from: nil, in: [1, 2, 3], step: 1) == 1)
+        #expect(diagnosticListSelection(from: 2, in: [1, 2, 3], step: 1) == 3)
+        #expect(diagnosticListSelection(from: 3, in: [1, 2, 3], step: 1) == 3)
+        #expect(diagnosticListSelection(from: 1, in: [1, 2, 3], step: -1) == 1)
+        #expect(diagnosticListSelection(from: 9, in: [Int](), step: 1) == nil)
     }
 
     @Test("PerfTips mirror elapsed time while paused and clear on resume and step")

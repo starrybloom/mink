@@ -97,7 +97,7 @@ fn canonical_paths_keep_same_line_breakpoints_independent_and_persist() {
     let storage = temp.storage();
     let mut store = BreakpointStore::new(&storage);
 
-    let added_a = match store.toggle_source_breakpoint(&file_a.to_string_lossy(), 10) {
+    let added_a = match store.toggle_source_breakpoint(&file_a.to_string_lossy(), 10, None) {
         BreakpointToggleResult::Added(record) => record,
         other => panic!("expected added, got {other:?}"),
     };
@@ -109,7 +109,7 @@ fn canonical_paths_keep_same_line_breakpoints_independent_and_persist() {
     );
     assert_eq!(added_a.validation_error, None);
 
-    let added_b = match store.toggle_source_breakpoint(&file_b.to_string_lossy(), 10) {
+    let added_b = match store.toggle_source_breakpoint(&file_b.to_string_lossy(), 10, None) {
         BreakpointToggleResult::Added(record) => record,
         other => panic!("expected added, got {other:?}"),
     };
@@ -143,7 +143,7 @@ fn canonical_paths_keep_same_line_breakpoints_independent_and_persist() {
 
     // Toggling an existing line removes only that file's line.
     let mut reloaded = reloaded;
-    let removed = reloaded.toggle_source_breakpoint(&file_a.to_string_lossy(), 10);
+    let removed = reloaded.toggle_source_breakpoint(&file_a.to_string_lossy(), 10, None);
     assert!(!removed.is_added());
     assert_eq!(removed.into_record().id, added_a.id);
     assert_eq!(reloaded.breakpoints().len(), 1);
@@ -1355,4 +1355,115 @@ fn saved_file_holds_definitions_only_and_ignores_old_runtime_fields() {
     for field in ["bound_line", "verification_", "session_id"] {
         assert!(!rewritten.contains(field), "{field} was saved");
     }
+}
+
+#[test]
+fn toggle_on_a_relocated_line_removes_the_active_sessions_breakpoint() {
+    let temp = TempDir::new("toggle-relocated");
+    let file = temp.file("A.cs", "class A {}\n");
+    let path = file.to_string_lossy().into_owned();
+    let mut store = BreakpointStore::new(temp.storage());
+    let original = store.toggle_source_breakpoint(&path, 10, None).into_record();
+    // Two sessions relocate the same breakpoint to different lines.
+    store.apply_adapter_source_response(1, &path, &[dap_bp(true, Some(11), None)]);
+    store.apply_adapter_source_response(2, &path, &[dap_bp(true, Some(12), None)]);
+
+    let other = store.toggle_source_breakpoint(&path, 12, Some(1));
+    assert!(other.is_added(), "session 2's line is not session 1's");
+    let other = other.into_record();
+
+    store.set_all_enabled(false);
+    store.set_all_enabled(true);
+    store.apply_adapter_source_response(
+        1,
+        &path,
+        &[dap_bp(true, Some(11), None), dap_bp(true, Some(12), None)],
+    );
+    let removed = store.toggle_source_breakpoint(&path, 11, Some(1));
+    assert!(!removed.is_added());
+    assert_eq!(removed.into_record().id, original.id);
+    assert_eq!(store.breakpoints().len(), 1);
+    assert_eq!(store.breakpoints()[0].id, other.id);
+}
+
+#[test]
+fn disable_all_disables_a_mix_of_enabled_and_disabled_breakpoints() {
+    let temp = TempDir::new("disable-all-mixed");
+    let file = temp.file("A.cs", "class A {}\n");
+    let path = file.to_string_lossy().into_owned();
+    let mut store = BreakpointStore::new(temp.storage());
+    let first = store.toggle_source_breakpoint(&path, 1, None).into_record();
+    store.toggle_source_breakpoint(&path, 2, None);
+    store.set_breakpoint_enabled(&first.id, false);
+    assert!(store.set_all_enabled(false).iter().all(|record| !record.enabled));
+}
+
+#[test]
+fn function_status_ignores_line_zero_and_keeps_sessions_separate() {
+    let temp = TempDir::new("function-line-zero");
+    let file = temp.file("Calculator.cs", "class Calculator {}\n");
+    let path = file.to_string_lossy().into_owned();
+    let mut store = BreakpointStore::new(temp.storage());
+    let record = store.upsert_function_breakpoint(FunctionBreakpointSpec {
+        id: None,
+        function_name: "Calculator.Add".to_string(),
+        enabled: true,
+        condition: Some("a >".to_string()),
+    });
+
+    let bare = store.apply_adapter_function_response(1, &[dap_bp(true, Some(0), None)], true);
+    assert_eq!(bare[0].bound_line, None);
+
+    let mut sourced = dap_bp(true, Some(0), None);
+    sourced.source_path = Some(path.clone());
+    let sourced = store.apply_adapter_function_response(1, &[sourced], true);
+    assert_eq!(sourced[0].bound_line, None);
+    assert!(sourced[0].source_path.is_some());
+
+    let rejected = store.apply_adapter_function_response(
+        1,
+        &[dap_bp(true, Some(0), Some("condition failed: invalid expression"))],
+        true,
+    );
+    assert_eq!(rejected[0].state, BreakpointVerificationState::Rejected);
+    assert_eq!(rejected[0].bound_line, None);
+
+    let other = store.apply_adapter_function_response(2, &[dap_bp(true, Some(7), None)], true);
+    assert_eq!(other[0].bound_line, Some(7));
+
+    // Fixing the rejected condition keeps the ID and resets the binding.
+    let edited = store.upsert_function_breakpoint(FunctionBreakpointSpec {
+        id: Some(record.id.clone()),
+        function_name: "Calculator.Add".to_string(),
+        enabled: true,
+        condition: Some("a > 0".to_string()),
+    });
+    assert_eq!(edited.id, record.id);
+    assert_eq!(edited.validation_error, None);
+    assert!(store
+        .bindings()
+        .iter()
+        .all(|binding| binding.state != BreakpointVerificationState::Rejected));
+}
+
+#[test]
+fn renaming_a_function_breakpoint_onto_another_is_rejected() {
+    let temp = TempDir::new("function-duplicate");
+    let mut store = BreakpointStore::new(temp.storage());
+    let spec = |id: Option<String>, name: &str| FunctionBreakpointSpec {
+        id,
+        function_name: name.to_string(),
+        enabled: true,
+        condition: None,
+    };
+    store.upsert_function_breakpoint(spec(None, "A.Run"));
+    let second = store.upsert_function_breakpoint(spec(None, "B.Run"));
+    let rejected = store.upsert_function_breakpoint(spec(Some(second.id.clone()), "A.Run"));
+    assert!(rejected.validation_error.is_some());
+    let names: Vec<_> = store
+        .function_breakpoints()
+        .into_iter()
+        .filter_map(|record| record.function_name)
+        .collect();
+    assert_eq!(names, ["A.Run", "B.Run"]);
 }

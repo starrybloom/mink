@@ -48,6 +48,8 @@ pub type SessionLifecycleCallback =
 
 #[derive(Debug, Clone)]
 pub enum SessionLifecycleEvent {
+    /// The session was just added, before any adapter request (#849).
+    Registered,
     Running,
     Stopped,
     Continued,
@@ -1582,6 +1584,7 @@ impl DebugSessionManager {
         let lifecycle = lock(&self.lifecycle).clone();
         if let Some(listener) = &lifecycle {
             session.set_lifecycle_listener(Arc::clone(listener));
+            listener(&session, SessionLifecycleEvent::Registered);
         }
         let weak = Arc::downgrade(&session);
         session.bind_self(weak.clone());
@@ -1668,9 +1671,11 @@ impl DebugSessionManager {
     }
 
     pub fn toggle_source_breakpoint(&self, path: &str, line: u32) -> BreakpointToggleResult {
+        // Read before locking the store: the two locks are never nested here.
+        let active_session_id = self.active_session_id();
         let result = {
             let mut store = lock(&self.breakpoints);
-            store.toggle_source_breakpoint(path, line)
+            store.toggle_source_breakpoint(path, line, active_session_id)
         };
         let record = result.clone().into_record();
         let warning = record.validation_error.clone();

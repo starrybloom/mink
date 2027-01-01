@@ -25,6 +25,30 @@ public enum DebugEditorOverlayHostLayout {
         return frameLine
     }
 
+    /// Whether Run to Click is suppressed at `line` in `filePath` because that
+    /// canonical location is the active execution line or exception line (#848).
+    @MainActor
+    public static func isRunToClickSuppressed(
+        line: UInt32,
+        filePath: String,
+        controller: DebugController
+    ) -> Bool {
+        if let frame = controller.activeExecutionFrame,
+           frame.sourceLine == line,
+           let frameFile = frame.sourceFile,
+           DiagnosticTargetIdentity.pathsMatch(frameFile, filePath) {
+            return true
+        }
+        if let helper = controller.activeExceptionHelper,
+           let helperLine = helper.sourceLine ?? controller.activeExecutionFrame?.sourceLine,
+           helperLine == line,
+           let helperFile = helper.sourceFile ?? controller.activeExecutionFrame?.sourceFile,
+           DiagnosticTargetIdentity.pathsMatch(helperFile, filePath) {
+            return true
+        }
+        return false
+    }
+
     /// Returns the 1-indexed line where the Breakpoint Settings inline peek
     /// should anchor in `filePath`, or `nil` if inactive or for another file.
     @MainActor
@@ -70,6 +94,12 @@ public enum DebugEditorOverlayHostLayout {
             return nil
         }
         return anchor.line
+    }
+
+    /// Whether an overlay anchored at `lineY` may be drawn. A partly scrolled line counts as
+    /// hidden, so nothing is shifted off its own line (#974).
+    public static func isLineVisible(lineY: CGFloat, lineHeight: CGFloat, viewportHeight: CGFloat) -> Bool {
+        lineY >= -0.5 && lineY + lineHeight <= viewportHeight + 0.5
     }
 
     /// Clamps a floating overlay's top-left origin so it remains comfortably
@@ -141,6 +171,14 @@ public struct DebugPerfTipPillView: View {
 
     public var formattedLabel: String {
         DebugGutterOverlayHelpers.formatPerfTipText(elapsedMs: elapsedMs)
+    }
+
+    /// The pill's drawn width: text, icon, spacing and padding.
+    static func width(elapsedMs: UInt64) -> CGFloat {
+        let text = DebugGutterOverlayHelpers.formatPerfTipText(elapsedMs: elapsedMs)
+        let font = MinkTypography.nsFont(size: 11, weight: .medium, family: .monospaced)
+        let textWidth = (text as NSString).size(withAttributes: [.font: font]).width
+        return ceil(textWidth + 10.5 + 4 + 14)
     }
 
     public var body: some View {
@@ -374,8 +412,11 @@ public struct DebugEditorOverlayHostView: View {
                   !controller.isHistoricalMode else { return nil }
             let candidate = hoveredEditorLine ?? (hoveredBreakpointRecord == nil ? hoveredGutterLine : nil)
             guard let candidate,
-                  candidate != controller.activeExecutionFrame?.sourceLine,
-                  candidate != DebugEditorOverlayHostLayout.exceptionHelperLine(controller: controller, filePath: filePath),
+                  !DebugEditorOverlayHostLayout.isRunToClickSuppressed(
+                      line: candidate,
+                      filePath: filePath,
+                      controller: controller
+                  ),
                   candidate != gutterBarLine else {
                 return nil
             }
@@ -384,11 +425,14 @@ public struct DebugEditorOverlayHostView: View {
 
         GeometryReader { geometry in
             let viewport = geometry.size
-            let perfTipWidth: CGFloat = 156
+            let perfTipWidth = controller.activePerfTipElapsedMs.map(DebugPerfTipPillView.width(elapsedMs:)) ?? 0
             let perfTipOrigin: CGPoint? = {
                 guard controller.activePerfTipElapsedMs != nil,
                       let perfLine,
-                      let lineY = lineYPosition(perfLine) else { return nil }
+                      let lineY = lineYPosition(perfLine),
+                      DebugEditorOverlayHostLayout.isLineVisible(
+                          lineY: lineY, lineHeight: lineHeight, viewportHeight: viewport.height
+                      ) else { return nil }
                 let proposedX = (lineEndX?(perfLine)).map { $0 + 18 } ?? max(gutterWidth + 240, viewport.width - 175)
                 return DebugEditorOverlayHostLayout.clampedOrigin(
                     proposed: CGPoint(x: proposedX, y: lineY + max(0, (lineHeight - 20) / 2)),
@@ -451,7 +495,10 @@ public struct DebugEditorOverlayHostView: View {
                 ForEach(inlineAnnotations.keys.sorted(), id: \.self) { line in
                     if let annotation = inlineAnnotations[line],
                        !pinnedLines.contains(line),
-                       let lineY = lineYPosition(line) {
+                       let lineY = lineYPosition(line),
+                       DebugEditorOverlayHostLayout.isLineVisible(
+                           lineY: lineY, lineHeight: lineHeight, viewportHeight: viewport.height
+                       ) {
                         let baseX: CGFloat = {
                             if line == perfLine, let perfTipOrigin {
                                 return perfTipOrigin.x + perfTipWidth + 12
@@ -459,7 +506,8 @@ public struct DebugEditorOverlayHostView: View {
                             return (lineEndX?(line)).map { $0 + 18 } ?? (gutterWidth + 240)
                         }()
                         let remainingWidth = viewport.width - baseX - 12
-                        if remainingWidth >= 80 {
+                        // With soft wrap off, a line scrolled sideways can end left of the gutter.
+                        if remainingWidth >= 80 && baseX >= gutterWidth {
                             let pillRect = CGRect(
                                 x: baseX,
                                 y: lineY,
@@ -549,9 +597,14 @@ public struct DebugEditorOverlayHostView: View {
                             viewportSize: viewport,
                             padding: 8
                         )
+                        // The card stays mounted while hidden, keeping its note draft and open rows.
+                        let isLineShown = DebugEditorOverlayHostLayout.isLineVisible(
+                            lineY: lineY, lineHeight: lineHeight, viewportHeight: viewport.height
+                        )
                         DebugPinnedDataTipCardView(controller: controller, record: record)
-                            .opacity(effectiveControlTransparent ? 0.15 : 1.0)
-                            .allowsHitTesting(!effectiveControlTransparent)
+                            .opacity(!isLineShown ? 0 : effectiveControlTransparent ? 0.15 : 1.0)
+                            .allowsHitTesting(isLineShown && !effectiveControlTransparent)
+                            .accessibilityHidden(!isLineShown)
                             .animation(.easeOut(duration: 0.12), value: effectiveControlTransparent)
                             .padding(.leading, max(0, origin.x))
                             .padding(.top, max(0, origin.y))

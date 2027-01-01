@@ -451,15 +451,29 @@ impl BreakpointStore {
         records
     }
 
-    pub fn toggle_source_breakpoint(&mut self, path: &str, line: u32) -> BreakpointToggleResult {
+    /// Removes the breakpoint requested on `line`, else the one the active
+    /// session relocated to `line`; adds one when neither exists.
+    pub fn toggle_source_breakpoint(
+        &mut self,
+        path: &str,
+        line: u32,
+        active_session_id: Option<u64>,
+    ) -> BreakpointToggleResult {
         let canonical = canonicalize_or_normalize(path);
-        let existing = self
-            .records
-            .values()
-            .find(|record| {
+        let in_file = || {
+            self.records.values().filter(|record| {
                 record.kind == BreakpointKind::Source
                     && record.canonical_path.as_deref() == Some(canonical.as_str())
-                    && record.requested_line == Some(line)
+            })
+        };
+        let existing = in_file()
+            .find(|record| record.requested_line == Some(line))
+            .or_else(|| {
+                let session_id = active_session_id?;
+                in_file().find(|record| {
+                    self.binding(session_id, &record.id)
+                        .is_some_and(|binding| binding.bound_line == Some(line))
+                })
             })
             .map(|record| record.id.clone());
         if let Some(id) = existing {
@@ -580,6 +594,27 @@ impl BreakpointStore {
             Some(id) if !id.trim().is_empty() => id.to_string(),
             _ => existing_id.unwrap_or_else(|| self.allocate_id()),
         };
+        let duplicate = self.records.values().any(|record| {
+            record.id != id
+                && record.kind == BreakpointKind::Function
+                && record.function_name.as_deref() == Some(name.as_str())
+        });
+        if duplicate {
+            return BreakpointRecord {
+                id,
+                kind: BreakpointKind::Function,
+                canonical_path: None,
+                requested_line: None,
+                validation_error: Some(format!(
+                    "A function breakpoint for {name} already exists."
+                )),
+                function_name: Some(name),
+                enabled: spec.enabled,
+                condition,
+                hit_count_operator: None,
+                hit_count_value: None,
+            };
+        }
         let renamed = self
             .records
             .get(&id)
@@ -1061,7 +1096,7 @@ fn apply_dap_function_status(
     if message.is_some_and(is_condition_failure_message) && record.condition.is_some() {
         binding.state = BreakpointVerificationState::Rejected;
         binding.message = message.map(str::to_string);
-        binding.bound_line = if dap.verified { dap.line } else { None };
+        binding.bound_line = function_bound_line(dap);
         return;
     }
     binding.message = message.map(str::to_string);
@@ -1073,7 +1108,7 @@ fn apply_dap_function_status(
         {
             binding.source_path = Some(canonicalize_or_normalize(path));
         }
-        binding.bound_line = dap.line;
+        binding.bound_line = function_bound_line(dap);
         binding.state = BreakpointVerificationState::Verified;
         return;
     }
@@ -1102,6 +1137,12 @@ fn apply_dap_function_status(
         binding.message =
             Some("Function breakpoint is pending until matching symbols load.".to_string());
     }
+}
+
+/// The resolved line of a function breakpoint. netcoredbg reports `line: 0`
+/// when it has none (#854).
+fn function_bound_line(dap: &DapBreakpoint) -> Option<u32> {
+    dap.line.filter(|line| dap.verified && *line > 0)
 }
 
 fn is_condition_failure_message(message: &str) -> bool {
