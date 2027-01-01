@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import MinkDesignSystem
 @testable import MinkFeatures
 import SwiftUI
 import Testing
@@ -632,6 +633,28 @@ struct DebugToolWindowsTests {
         #expect(controller.selectedFrameID == before)
         try await press("\r", keyCode: 36)
         #expect(controller.selectedFrameID == 101)
+    }
+
+    @Test("Call Stack header counts folded external frames from every source (#880)")
+    func callStackHiddenCounts() {
+        func frame(_ id: Int64, external: Bool = false, folded: UInt32 = 0) -> DebugStackFrame {
+            DebugStackFrame(
+                stopGeneration: 1, threadID: 10, frameID: id, moduleName: "", methodSignature: "F\(id)()",
+                isExternalCode: external, collapsedFrameCount: folded
+            )
+        }
+        func summary(_ frames: [DebugStackFrame], showExternalCode: Bool = false) -> String {
+            DebugCallStackSupport.frameCountSummary(DebugCallStackSupport.buildDisplayItems(
+                frames: frames, activeFrame: nil, selectedCallerFrame: nil, showExternalCode: showExternalCode
+            ))
+        }
+        let folded = [frame(1), frame(-1, external: true, folded: 14), frame(2), frame(-2, external: true, folded: 6)]
+        #expect(summary(folded) == "2 frames · 20 external hidden")
+        #expect(summary([frame(-1, external: true, folded: 9)]) == "0 frames · 9 external hidden")
+        let real = [frame(1), frame(2, external: true), frame(3, external: true)]
+        #expect(summary(real) == "1 frame · 2 external hidden")
+        #expect(summary(real, showExternalCode: true) == "3 frames")
+        #expect(summary([frame(1), frame(2)]) == "2 frames")
     }
 
     @Test("Selecting caller frame and thread updates DebugController inspection")
