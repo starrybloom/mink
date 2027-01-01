@@ -78,7 +78,7 @@ pub struct RawDapExceptionInfo {
     pub type_name: Option<String>,
     pub message: Option<String>,
     pub stack_trace: Option<String>,
-    pub inner_exceptions: Vec<Box<RawDapExceptionInfo>>,
+    pub inner_exceptions: Vec<RawDapExceptionInfo>,
 }
 
 /// Low-level debug-adapter operations used by inspection features.

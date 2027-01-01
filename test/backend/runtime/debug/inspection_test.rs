@@ -1561,7 +1561,7 @@ fn raw_exception(
         type_name: type_name.map(str::to_string),
         message: message.map(str::to_string),
         stack_trace: stack_trace.map(str::to_string),
-        inner_exceptions: inner.into_iter().map(Box::new).collect(),
+        inner_exceptions: inner.into_iter().collect(),
     }
 }
 
@@ -1701,14 +1701,14 @@ fn build_exception_helper_raw_fallback_keeps_all_sibling_inner_exceptions() {
     );
     raw.inner_exceptions = (1..=12)
         .map(|index| {
-            Box::new(raw_exception(
+            raw_exception(
                 "System.Exception",
                 Some("System.Exception"),
                 Some(&format!("inner {index}")),
                 None,
                 None,
                 None,
-            ))
+            )
         })
         .collect();
     let mock = MockDapInspector::new(1);

@@ -260,22 +260,19 @@ fn raw_exception_info(info: DapExceptionInfo) -> RawDapExceptionInfo {
     raw
 }
 
-fn parse_inner_exceptions(
-    value: Option<&serde_json::Value>,
-) -> Vec<Box<RawDapExceptionInfo>> {
+fn parse_inner_exceptions(value: Option<&serde_json::Value>) -> Vec<RawDapExceptionInfo> {
     match value {
-        Some(serde_json::Value::Array(items)) => items
-            .iter()
-            .filter_map(parse_exception_detail)
-            .collect(),
-        Some(serde_json::Value::Object(_)) => parse_exception_detail(value.expect("object checked"))
-            .into_iter()
-            .collect(),
+        Some(serde_json::Value::Array(items)) => {
+            items.iter().filter_map(parse_exception_detail).collect()
+        }
+        Some(object @ serde_json::Value::Object(_)) => {
+            parse_exception_detail(object).into_iter().collect()
+        }
         _ => Vec::new(),
     }
 }
 
-fn parse_exception_detail(value: &serde_json::Value) -> Option<Box<RawDapExceptionInfo>> {
+fn parse_exception_detail(value: &serde_json::Value) -> Option<RawDapExceptionInfo> {
     if !value.is_object() {
         return None;
     }
@@ -292,7 +289,7 @@ fn parse_exception_detail(value: &serde_json::Value) -> Option<Box<RawDapExcepti
         .or_else(|| type_name.clone())
         .unwrap_or_default();
     let description = field("description");
-    Some(Box::new(RawDapExceptionInfo {
+    Some(RawDapExceptionInfo {
         break_mode: field("breakMode").unwrap_or_default(),
         exception_id,
         description: description.clone(),
@@ -300,7 +297,7 @@ fn parse_exception_detail(value: &serde_json::Value) -> Option<Box<RawDapExcepti
         message: field("message").or(description),
         stack_trace: field("stackTrace"),
         inner_exceptions: parse_inner_exceptions(value.get("innerException")),
-    }))
+    })
 }
 
 // ---------------------------------------------------------------------------
