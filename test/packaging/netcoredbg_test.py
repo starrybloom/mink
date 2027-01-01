@@ -109,6 +109,29 @@ class NetcoredbgPackagingTests(unittest.TestCase):
         self.assertTrue((self.root / "dest/netcoredbg").exists())
         self.assertFalse(sentinel.exists())
 
+    def test_cached_copy_that_no_longer_matches_the_lock_is_refused_or_fetched_again(self):
+        args = self.fetch_fixture()
+        self.run_script("provision-netcoredbg.sh", *args)
+        marker = self.root / "cache/.mink-asset-sha256"
+        pinned = marker.read_text()
+        self.assertFalse((self.root / "dest/.mink-asset-sha256").exists())
+        marker.write_text("0" * 64 + "\n")
+        output = self.run_script("provision-netcoredbg.sh", *args[1:], succeeds=False)
+        self.assertIn("is not the build pinned", output)
+        self.run_script("provision-netcoredbg.sh", *args)
+        self.assertEqual(marker.read_text(), pinned)
+
+    def test_unmarked_default_cache_is_refused_but_a_chosen_source_is_trusted(self):
+        args = self.fetch_fixture()[1:]
+        home = self.root / "home"
+        self.env["HOME"] = str(home)
+        self.write("home/.mink/tools/netcoredbg/netcoredbg")
+        default = [args[0], home / ".mink/tools/netcoredbg", *args[2:]]
+        output = self.run_script("provision-netcoredbg.sh", *default, succeeds=False)
+        self.assertIn("is not the build pinned", output)
+        self.write("cache/netcoredbg")
+        self.run_script("provision-netcoredbg.sh", *args)
+
     def test_arm64_provisioning_rejects_wrong_arch_and_non_system_linkage(self):
         args = self.fetch_fixture()
         self.env["CHECK_FILE_ARCH"] = "x86_64"

@@ -1,0 +1,40 @@
+# Manual build of Mink's patched netcoredbg (#837). Publishing creates a
+# pre-release that is never "latest"; it fails if the tag already exists.
+name: netcoredbg
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the build as a GitHub pre-release
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          # Keep in step with DOTNET_SDK_VERSION in tools/netcoredbg/build.sh.
+          dotnet-version: 10.0.402
+      - run: tools/netcoredbg/build.sh dist/netcoredbg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: netcoredbg-osx-arm64
+          path: dist/netcoredbg
+      - if: inputs.publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: dist/netcoredbg
+        run: |
+          tag="$(cat release-tag)"
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --prerelease --latest=false --title "$tag" \
+            --notes "Mink's patched netcoredbg for macOS arm64, built from $GITHUB_SHA by tools/netcoredbg/build.sh." \
+            netcoredbg-osx-arm64.zip netcoredbg-osx-arm64.zip.sha256 \
+            LICENSE LICENSE-dotnet.txt THIRD-PARTY-NOTICES.txt

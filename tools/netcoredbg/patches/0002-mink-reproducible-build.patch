@@ -1,0 +1,28 @@
+diff --git a/compileoptions.cmake b/compileoptions.cmake
+index d480506..4252f53 100644
+--- a/compileoptions.cmake
++++ b/compileoptions.cmake
+@@ -28,7 +28,9 @@ if (CLR_CMAKE_PLATFORM_UNIX)
+ 
+   # Specify the minimum supported version of macOS (use same as diagnostics for dbgshim build)
+   if(CLR_CMAKE_PLATFORM_DARWIN)
+-    set(CMAKE_OSX_DEPLOYMENT_TARGET "12.0")
++    if("${CMAKE_OSX_DEPLOYMENT_TARGET}" STREQUAL "")
++      set(CMAKE_OSX_DEPLOYMENT_TARGET "12.0")
++    endif()
+   endif(CLR_CMAKE_PLATFORM_DARWIN)
+ 
+   add_definitions(-DDISABLE_CONTRACTS)
+diff --git a/src/managed/ManagedPart.csproj b/src/managed/ManagedPart.csproj
+index b9f2ebc..38b7911 100644
+--- a/src/managed/ManagedPart.csproj
++++ b/src/managed/ManagedPart.csproj
+@@ -38,7 +38,7 @@
+     </PackageReference>
+     <PackageReference Include="Microsoft.CSharp" Version="[4.4,)" />
+     <PackageReference Include="Microsoft.CodeAnalysis.CSharp.Scripting" Version="[2.3,)" />
+-    <PackageReference Include="Microsoft.Diagnostics.DbgShim" Condition="'$(UseDbgShimDependency)' == 'true'" Version="*" />
++    <PackageReference Include="Microsoft.Diagnostics.DbgShim" Condition="'$(UseDbgShimDependency)' == 'true'" Version="[10.0.750501]" />
+   </ItemGroup>
+ 
+ </Project>
