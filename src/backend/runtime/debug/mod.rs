@@ -250,9 +250,9 @@ fn raw_exception_info(info: DapExceptionInfo) -> RawDapExceptionInfo {
             .filter(|value| !value.is_empty())
             .map(str::to_string)
     };
-    let type_name = field("typeName")
+    let type_name = field("fullTypeName")
+        .or_else(|| field("typeName"))
         .or_else(|| field("exceptionType"))
-        .or_else(|| field("fullTypeName"))
         .or_else(|| Some(info.exception_id.clone()).filter(|id| id.contains('.')));
     let mut raw = RawDapExceptionInfo {
         break_mode: info.break_mode.clone().unwrap_or_default(),
@@ -293,7 +293,9 @@ fn parse_exception_detail(value: &serde_json::Value) -> Option<RawDapExceptionIn
             .filter(|text| !text.is_empty())
             .map(str::to_string)
     };
-    let type_name = field("typeName").or_else(|| field("exceptionType"));
+    let type_name = field("fullTypeName")
+        .or_else(|| field("typeName"))
+        .or_else(|| field("exceptionType"));
     let exception_id = field("exceptionId")
         .or_else(|| type_name.clone())
         .unwrap_or_default();

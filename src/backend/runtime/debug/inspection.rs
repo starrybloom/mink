@@ -2829,21 +2829,26 @@ pub fn build_exception_helper(
         return Err("No active exception is available for this stop.".to_string());
     }
 
-    let adapter_type = raw_info
+    // Rules match full type names, and netcoredbg's `typeName` is the short
+    // one: take the first namespaced name, else the first name at all (#1004).
+    let adapter_id = raw_info
         .as_ref()
-        .and_then(|info| info.type_name.as_deref())
-        .map(str::trim)
+        .map(|info| info.exception_id.trim())
+        .map(|id| id.strip_prefix("CLR/").unwrap_or(id));
+    let names = [
+        raw_info.as_ref().and_then(|info| info.type_name.as_deref()),
+        Some(eval_type.as_str()),
+        adapter_id,
+    ];
+    let mut named = names
+        .iter()
+        .flatten()
+        .map(|name| name.trim())
         .filter(|name| !name.is_empty());
-    let exception_type = adapter_type
-        .or_else(|| {
-            (!eval_type.trim().is_empty()).then_some(eval_type.trim())
-        })
-        .or_else(|| {
-            raw_info
-                .as_ref()
-                .map(|info| info.exception_id.trim())
-                .filter(|id| !id.is_empty())
-        })
+    let exception_type = named
+        .clone()
+        .find(|name| name.contains('.'))
+        .or_else(|| named.next())
         .unwrap_or("Exception")
         .to_string();
     let break_when_thrown_enabled = is_break_when_thrown(&exception_type);
