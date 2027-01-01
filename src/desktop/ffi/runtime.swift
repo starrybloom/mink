@@ -6983,6 +6983,7 @@ public struct HotReloadApplyResult: Equatable, Hashable {
     public var sessionId: UInt64
     public var applied: Bool
     public var appliedFileCount: UInt32
+    public var outcome: HotReloadApplyOutcome
     public var summary: String
     public var rudeEdits: [HotReloadRudeEdit]
     public var requiresRebuildAndRestart: Bool
@@ -6990,10 +6991,11 @@ public struct HotReloadApplyResult: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(sessionId: UInt64, applied: Bool, appliedFileCount: UInt32, summary: String, rudeEdits: [HotReloadRudeEdit], requiresRebuildAndRestart: Bool, errorMessage: String?) {
+    public init(sessionId: UInt64, applied: Bool, appliedFileCount: UInt32, outcome: HotReloadApplyOutcome, summary: String, rudeEdits: [HotReloadRudeEdit], requiresRebuildAndRestart: Bool, errorMessage: String?) {
         self.sessionId = sessionId
         self.applied = applied
         self.appliedFileCount = appliedFileCount
+        self.outcome = outcome
         self.summary = summary
         self.rudeEdits = rudeEdits
         self.requiresRebuildAndRestart = requiresRebuildAndRestart
@@ -7019,6 +7021,7 @@ public struct FfiConverterTypeHotReloadApplyResult: FfiConverterRustBuffer {
                 sessionId: FfiConverterUInt64.read(from: &buf), 
                 applied: FfiConverterBool.read(from: &buf), 
                 appliedFileCount: FfiConverterUInt32.read(from: &buf), 
+                outcome: FfiConverterTypeHotReloadApplyOutcome.read(from: &buf), 
                 summary: FfiConverterString.read(from: &buf), 
                 rudeEdits: FfiConverterSequenceTypeHotReloadRudeEdit.read(from: &buf), 
                 requiresRebuildAndRestart: FfiConverterBool.read(from: &buf), 
@@ -7030,6 +7033,7 @@ public struct FfiConverterTypeHotReloadApplyResult: FfiConverterRustBuffer {
         FfiConverterUInt64.write(value.sessionId, into: &buf)
         FfiConverterBool.write(value.applied, into: &buf)
         FfiConverterUInt32.write(value.appliedFileCount, into: &buf)
+        FfiConverterTypeHotReloadApplyOutcome.write(value.outcome, into: &buf)
         FfiConverterString.write(value.summary, into: &buf)
         FfiConverterSequenceTypeHotReloadRudeEdit.write(value.rudeEdits, into: &buf)
         FfiConverterBool.write(value.requiresRebuildAndRestart, into: &buf)
@@ -13172,6 +13176,96 @@ public func FfiConverterTypeHitCountOperator_lift(_ buf: RustBuffer) throws -> H
 #endif
 @Sendable public func FfiConverterTypeHitCountOperator_lower(_ value: HitCountOperator) -> RustBuffer {
     return FfiConverterTypeHitCountOperator.lower(value)
+}
+
+
+
+/**
+ * Outcome classification for one Hot Reload attempt (#836).
+ */
+
+public enum HotReloadApplyOutcome: Equatable, Hashable {
+    
+    case applied
+    case noChanges
+    case rejected
+    case runningRequired
+    case uncertain
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension HotReloadApplyOutcome: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeHotReloadApplyOutcome: FfiConverterRustBuffer {
+    typealias SwiftType = HotReloadApplyOutcome
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> HotReloadApplyOutcome {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .applied
+        
+        case 2: return .noChanges
+        
+        case 3: return .rejected
+        
+        case 4: return .runningRequired
+        
+        case 5: return .uncertain
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: HotReloadApplyOutcome, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .applied:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .noChanges:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .rejected:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .runningRequired:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .uncertain:
+            writeInt(&buf, Int32(5))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeHotReloadApplyOutcome_lift(_ buf: RustBuffer) throws -> HotReloadApplyOutcome {
+    return try FfiConverterTypeHotReloadApplyOutcome.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeHotReloadApplyOutcome_lower(_ value: HotReloadApplyOutcome) -> RustBuffer {
+    return FfiConverterTypeHotReloadApplyOutcome.lower(value)
 }
 
 

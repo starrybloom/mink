@@ -20,7 +20,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::debug::model::{DebugEnvVar, HotReloadApplyResult, HotReloadRudeEdit};
+use crate::debug::model::{
+    DebugEnvVar, DebugSessionStage, HotReloadApplyOutcome, HotReloadApplyResult, HotReloadRudeEdit,
+};
 
 const HOOK_DLL: &str = "MinkHotReloadHook.dll";
 const DELTA_DLL: &str = "MinkHotReloadDelta.dll";
@@ -95,6 +97,7 @@ struct HotReloadEntry {
     connection: Option<HookConnection>,
     stop: Arc<AtomicBool>,
     accept_thread: Option<JoinHandle<()>>,
+    disabled_reason: Option<String>,
 }
 
 /// Hot Reload session manager (#259).
@@ -225,6 +228,7 @@ impl HotReloadSession {
             connection: None,
             stop,
             accept_thread: Some(accept_thread),
+            disabled_reason: None,
         };
         self.sessions.lock().unwrap().insert(session_id, entry);
         Ok(env_vars)
@@ -238,20 +242,39 @@ impl HotReloadSession {
         updated_sources: Vec<HotReloadSourceFile>,
         references: Option<&[PathBuf]>,
     ) -> HotReloadApplyResult {
+        self.apply_code_changes_checked(session_id, updated_sources, references, &|| true)
+    }
+
+    /// Applies code changes while rechecking that the debug session is still
+    /// running before IO and at dispatch boundaries (#836).
+    pub fn apply_code_changes_checked(
+        &self,
+        session_id: u64,
+        updated_sources: Vec<HotReloadSourceFile>,
+        references: Option<&[PathBuf]>,
+        is_running: &dyn Fn() -> bool,
+    ) -> HotReloadApplyResult {
+        if !is_running() {
+            return running_required_result(session_id, None, false);
+        }
         let mut sessions = self.sessions.lock().unwrap();
         let Some(entry) = sessions.get_mut(&session_id) else {
-            return failure_result(
-                session_id,
-                false,
-                "Hot Reload was not prepared for this session. Attached processes cannot be hot reloaded unless launched with DOTNET_MODIFIABLE_ASSEMBLIES=debug and MinkHotReloadHook; rebuild and restart the target.",
-                true,
-            );
+            return not_prepared_result(session_id);
         };
+        if let Some(reason) = entry.disabled_reason.clone() {
+            return disabled_result(session_id, &reason);
+        }
+        if !is_running() {
+            return running_required_result(session_id, None, false);
+        }
 
         // Wait for the startup hook to connect.
         if entry.connection.is_none() {
             let deadline = Instant::now() + HOOK_READY_TIMEOUT;
             loop {
+                if !is_running() {
+                    return running_required_result(session_id, None, false);
+                }
                 if let Some(stream) = entry.connection_slot.lock().unwrap().take() {
                     match HookConnection::new(stream) {
                         Ok(connection) => {
@@ -282,6 +305,9 @@ impl HotReloadSession {
             }
         }
 
+        if !is_running() {
+            return running_required_result(session_id, None, false);
+        }
         let capabilities_id = next_request_id(entry);
         let capabilities = match entry
             .connection
@@ -301,6 +327,9 @@ impl HotReloadSession {
                 );
             }
         };
+        if !is_running() {
+            return running_required_result(session_id, None, false);
+        }
         if capabilities.get("ok").and_then(Value::as_bool) != Some(true) {
             let detail = capabilities
                 .get("error")
@@ -354,6 +383,9 @@ impl HotReloadSession {
             delta_request["assembly_name"] = Value::String(assembly_name.clone());
         }
 
+        if !is_running() {
+            return running_required_result(session_id, None, false);
+        }
         let delta_output = match run_delta_helper(&entry.hot_reload_dir, &delta_request) {
             Ok(output) => output,
             Err(error) => {
@@ -367,6 +399,9 @@ impl HotReloadSession {
                 );
             }
         };
+        if !is_running() {
+            return running_required_result(session_id, None, false);
+        }
         if let Some(error) = delta_output
             .get("error")
             .and_then(Value::as_str)
@@ -417,6 +452,7 @@ impl HotReloadSession {
                 session_id,
                 applied: false,
                 applied_file_count: 0,
+                outcome: HotReloadApplyOutcome::Rejected,
                 summary: format!(
                     "Hot Reload rejected {} unsupported edit(s) (for example: {first}). Rebuild and restart to apply them; source files were left unchanged.",
                     rude_edits.len()
@@ -436,6 +472,7 @@ impl HotReloadSession {
                 session_id,
                 applied: false,
                 applied_file_count: 0,
+                outcome: HotReloadApplyOutcome::NoChanges,
                 summary: "No supported code changes were detected.".to_string(),
                 rude_edits: Vec::new(),
                 requires_rebuild_and_restart: false,
@@ -443,7 +480,15 @@ impl HotReloadSession {
             };
         }
 
+        let mut applied_any_delta = false;
         for delta in &applied_deltas {
+            if !is_running() {
+                return if applied_any_delta {
+                    uncertain_result(session_id, entry)
+                } else {
+                    running_required_result(session_id, None, false)
+                };
+            }
             let request_id = next_request_id(entry);
             let apply_request = json!({
                 "id": request_id,
@@ -454,12 +499,15 @@ impl HotReloadSession {
                 "il_delta_b64": delta.get("il_delta_b64").and_then(Value::as_str).unwrap_or(""),
                 "pdb_delta_b64": delta.get("pdb_delta_b64").and_then(Value::as_str).unwrap_or(""),
             });
-            let response = match entry
+            let request_result = entry
                 .connection
                 .as_mut()
                 .expect("hook connection present")
-                .request(&apply_request)
-            {
+                .request(&apply_request);
+            if !is_running() {
+                return uncertain_result(session_id, entry);
+            }
+            let response = match request_result {
                 Ok(value) => value,
                 Err(error) => {
                     return failure_result(
@@ -486,6 +534,10 @@ impl HotReloadSession {
                     true,
                 );
             }
+            applied_any_delta = true;
+        }
+        if !is_running() {
+            return uncertain_result(session_id, entry);
         }
 
         entry.generation = entry.generation.saturating_add(1);
@@ -500,6 +552,7 @@ impl HotReloadSession {
             session_id,
             applied: true,
             applied_file_count,
+            outcome: HotReloadApplyOutcome::Applied,
             summary: format!(
                 "Applied Hot Reload to {applied_file_count} source file(s) (generation {}).",
                 entry.generation
@@ -734,6 +787,88 @@ fn parse_delta_response(stdout_text: &str, stderr_text: &str) -> Result<Value, S
     ))
 }
 
+const UNCERTAIN_HOT_RELOAD_SUMMARY: &str = "The debug session state changed after the Hot Reload update was dispatched, so application is uncertain. No further Hot Reload will be attempted for this process; rebuild and restart the target.";
+
+pub(crate) fn not_prepared_result(session_id: u64) -> HotReloadApplyResult {
+    failure_result(
+        session_id,
+        false,
+        "Hot Reload was not prepared for this session. Attached processes cannot be hot reloaded unless launched with DOTNET_MODIFIABLE_ASSEMBLIES=debug and MinkHotReloadHook; rebuild and restart the target.",
+        true,
+    )
+}
+
+pub(crate) fn running_required_result(
+    session_id: u64,
+    stage: Option<DebugSessionStage>,
+    process_closed: bool,
+) -> HotReloadApplyResult {
+    let (summary, requires_rebuild_and_restart) = if process_closed {
+        (
+            "Hot Reload requires a running debug session process. No update was applied or queued; restart the debug session and choose Apply Code Changes again.".to_string(),
+            true,
+        )
+    } else {
+        match stage {
+            Some(DebugSessionStage::Paused) => (
+                "Hot Reload is unavailable while the debug session is paused. No update was applied or queued; resume the debuggee, then choose Apply Code Changes again.".to_string(),
+                false,
+            ),
+            Some(DebugSessionStage::Ready | DebugSessionStage::Starting) => (
+                "Hot Reload requires a running debug session. No update was applied or queued; wait for the debug session to start, then choose Apply Code Changes again.".to_string(),
+                false,
+            ),
+            Some(DebugSessionStage::Stopping | DebugSessionStage::Exited | DebugSessionStage::Failed) => (
+                "Hot Reload requires a running debug session. No update was applied or queued; restart the debug session and choose Apply Code Changes again.".to_string(),
+                true,
+            ),
+            Some(DebugSessionStage::Running) | None => (
+                "Hot Reload requires a running debug session. No update was applied or queued; resume the debug session, then choose Apply Code Changes again.".to_string(),
+                false,
+            ),
+        }
+    };
+    HotReloadApplyResult {
+        session_id,
+        applied: false,
+        applied_file_count: 0,
+        outcome: HotReloadApplyOutcome::RunningRequired,
+        summary,
+        rude_edits: Vec::new(),
+        requires_rebuild_and_restart,
+        error_message: None,
+    }
+}
+
+fn uncertain_result(session_id: u64, entry: &mut HotReloadEntry) -> HotReloadApplyResult {
+    entry.disabled_reason = Some(UNCERTAIN_HOT_RELOAD_SUMMARY.to_string());
+    HotReloadApplyResult {
+        session_id,
+        applied: false,
+        applied_file_count: 0,
+        outcome: HotReloadApplyOutcome::Uncertain,
+        summary: UNCERTAIN_HOT_RELOAD_SUMMARY.to_string(),
+        rude_edits: Vec::new(),
+        requires_rebuild_and_restart: true,
+        error_message: Some(UNCERTAIN_HOT_RELOAD_SUMMARY.to_string()),
+    }
+}
+
+fn disabled_result(session_id: u64, _reason: &str) -> HotReloadApplyResult {
+    let summary =
+        "Hot Reload is disabled for this process after an uncertain update; rebuild and restart the target.";
+    HotReloadApplyResult {
+        session_id,
+        applied: false,
+        applied_file_count: 0,
+        outcome: HotReloadApplyOutcome::Uncertain,
+        summary: summary.to_string(),
+        rude_edits: Vec::new(),
+        requires_rebuild_and_restart: true,
+        error_message: Some(summary.to_string()),
+    }
+}
+
 fn failure_result(
     session_id: u64,
     applied: bool,
@@ -744,6 +879,7 @@ fn failure_result(
         session_id,
         applied,
         applied_file_count: 0,
+        outcome: HotReloadApplyOutcome::Rejected,
         summary: message.to_string(),
         rude_edits: Vec::new(),
         requires_rebuild_and_restart,

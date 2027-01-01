@@ -36,7 +36,9 @@ use dap::{DapExceptionInfo, DapModuleEvent, DapOutputEvent, DapStackFrame};
 use diagnostics_ipc::TelemetryCollector;
 use events_timeline::EventsTimelineStore;
 use history::{HistoricalSnapshotStore, PerfTipTracker, now_ms};
-use hot_reload::{HotReloadSession, HotReloadSourceFile};
+use hot_reload::{
+    HotReloadSession, HotReloadSourceFile, not_prepared_result, running_required_result,
+};
 use inspection::{
     DebugConsoleStore, DapInspector, PinnedDataTipStore, RawDapEvaluateResult, RawDapExceptionInfo,
     RawDapScope, RawDapSetVariableResult, RawDapStackFrame, RawDapThread, RawDapVariable,
@@ -476,23 +478,25 @@ impl DebugState {
         session_id: u64,
         updated_files: Vec<DebugEnvVar>,
     ) -> HotReloadApplyResult {
-        let updated_sources: Vec<HotReloadSourceFile> = updated_files
-            .into_iter()
-            .map(|file| HotReloadSourceFile::new(canonicalize_updated_path(&file.key), file.value))
-            .collect();
-        let result = self
-            .hot_reload
-            .apply_code_changes(session_id, updated_sources, None);
-        // Hot Reload can change live values; drop cached stop reads.
-        self.stop_cache.invalidate_session(session_id);
+        let result = self.apply_hot_reload_checked(session_id, updated_files);
+        if result.applied || result.outcome == HotReloadApplyOutcome::Uncertain {
+            // Hot Reload can change live values; drop cached stop reads.
+            self.stop_cache.invalidate_session(session_id);
+        }
         crate::events::dispatch(result.clone());
         let sink = self.sink();
-        let title = if result.applied {
-            "Hot Reload applied"
-        } else if result.requires_rebuild_and_restart {
-            "Hot Reload requires rebuild"
-        } else {
-            "Hot Reload update"
+        let title = match result.outcome {
+            HotReloadApplyOutcome::Applied => "Hot Reload applied",
+            HotReloadApplyOutcome::RunningRequired => "Hot Reload requires running",
+            HotReloadApplyOutcome::Uncertain => "Hot Reload uncertain",
+            HotReloadApplyOutcome::NoChanges => "Hot Reload update",
+            HotReloadApplyOutcome::Rejected => {
+                if result.requires_rebuild_and_restart {
+                    "Hot Reload requires rebuild"
+                } else {
+                    "Hot Reload update"
+                }
+            }
         };
         sink.record_timeline(
             session_id,
@@ -505,6 +509,35 @@ impl DebugState {
             None,
         );
         result
+    }
+
+    fn apply_hot_reload_checked(
+        &self,
+        session_id: u64,
+        updated_files: Vec<DebugEnvVar>,
+    ) -> HotReloadApplyResult {
+        let Some(session) = self.sessions.get_session(session_id) else {
+            return not_prepared_result(session_id);
+        };
+        let snapshot = session.snapshot();
+        let process_closed = session.client().is_closed();
+        if snapshot.stage != DebugSessionStage::Running || process_closed {
+            return running_required_result(session_id, Some(snapshot.stage), process_closed);
+        }
+        // Only touch updated file paths after the running-state gate.
+        let updated_sources: Vec<HotReloadSourceFile> = updated_files
+            .into_iter()
+            .map(|file| HotReloadSourceFile::new(canonicalize_updated_path(&file.key), file.value))
+            .collect();
+        let sessions = Arc::clone(&self.sessions);
+        let is_running = move || {
+            sessions.get_session(session_id).is_some_and(|session| {
+                session.snapshot().stage == DebugSessionStage::Running
+                    && !session.client().is_closed()
+            })
+        };
+        self.hot_reload
+            .apply_code_changes_checked(session_id, updated_sources, None, &is_running)
     }
 
     pub(crate) fn take_memory_snapshot(&self, session_id: u64) -> MemorySnapshotSummary {
@@ -1997,4 +2030,159 @@ mod stop_inspection_tests {
             DebugSessionStage::Running
         );
     }
+    #[test]
+    fn hot_reload_refuses_paused_session_before_hook_io() {
+        let _guard = test_lock();
+        let (server, client) = MockDapServer::spawn("");
+        let (state, session_id) = start_state(&server, client);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let root = std::env::temp_dir().join(format!(
+            "mink-hr-paused-{}-{nanos}",
+            std::process::id()
+        ));
+        let hot_reload_dir = root.join("hot-reload");
+        fs::create_dir_all(&hot_reload_dir).unwrap();
+        fs::write(hot_reload_dir.join("MinkHotReloadHook.dll"), b"hook").unwrap();
+        fs::write(hot_reload_dir.join("MinkHotReloadDelta.dll"), b"delta").unwrap();
+        let baseline = root.join("App.dll");
+        fs::write(&baseline, b"dll").unwrap();
+        let source = root.join("Program.cs");
+        fs::write(&source, "class Program {}\n").unwrap();
+        let source_string = source.to_string_lossy().into_owned();
+        let env = state
+            .hot_reload
+            .prepare_launch_environment(
+                session_id,
+                &hot_reload_dir,
+                &baseline,
+                vec![HotReloadSourceFile::new(
+                    source_string.clone(),
+                    "class Program {}\n",
+                )],
+            )
+            .expect("prepare hot reload session");
+        let socket_path = PathBuf::from(
+            env.iter()
+                .find(|variable| variable.key == "MINK_HOT_RELOAD_SOCKET")
+                .expect("hot reload socket env")
+                .value
+                .clone(),
+        );
+        let events = Arc::new(Mutex::new(Vec::<Event>::new()));
+        let captured = Arc::clone(&events);
+        let subscription = subscribe(move |event| {
+            if let Event::DebugHotReloadUpdated(result) = event
+                && result.session_id == session_id
+            {
+                captured
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .push(event.clone());
+            }
+        });
+
+        server.emit_stopped(1);
+        let session = state.sessions.get_session(session_id).unwrap();
+        assert!(
+            session
+                .wait_for_snapshot(
+                    |snapshot| snapshot.stage == DebugSessionStage::Paused,
+                    Duration::from_secs(3)
+                )
+                .is_some(),
+            "session did not pause"
+        );
+        for _ in 0..3 {
+            let started = Instant::now();
+            let result = state.apply_hot_reload(
+                session_id,
+                vec![DebugEnvVar {
+                    key: source_string.clone(),
+                    value: "class Program { static void Main() {} }\n".to_string(),
+                }],
+            );
+            assert!(
+                started.elapsed() < Duration::from_millis(100),
+                "paused Hot Reload waited for hook IO: {:?}",
+                started.elapsed()
+            );
+            assert_eq!(result.outcome, HotReloadApplyOutcome::RunningRequired);
+            assert!(!result.applied);
+            assert_eq!(result.applied_file_count, 0);
+            assert!(!result.requires_rebuild_and_restart);
+            assert!(result.error_message.is_none());
+            assert!(result.summary.to_lowercase().contains("paused"));
+            assert!(result.summary.contains("resume"));
+            assert!(result
+                .summary
+                .to_lowercase()
+                .contains("no update was applied or queued"));
+        }
+        wait_until(Duration::from_secs(2), || {
+            events.lock().unwrap().len() >= 3
+        });
+        let timeline = lock(&state.timeline_store).query(
+            session_id,
+            Some(&[DiagnosticEventCategory::HotReload]),
+            None,
+            None,
+        );
+        assert_eq!(timeline.events.len(), 3);
+        assert!(timeline
+            .events
+            .iter()
+            .all(|event| event.title == "Hot Reload requires running"));
+
+        // Explicit retry after resume passes the running gate; with the
+        // prepared entry removed, it reports not-prepared rather than blocked.
+        assert!(state.sessions.continue_session(session_id).unwrap());
+        assert!(
+            session
+                .wait_for_snapshot(
+                    |snapshot| snapshot.stage == DebugSessionStage::Running,
+                    Duration::from_secs(2)
+                )
+                .is_some(),
+            "session did not resume"
+        );
+        state.hot_reload.cleanup_session(session_id);
+        let retry = state.apply_hot_reload(
+            session_id,
+            vec![DebugEnvVar {
+                key: source_string.clone(),
+                value: "class Program { static void Main() {} }\n".to_string(),
+            }],
+        );
+        assert_eq!(retry.outcome, HotReloadApplyOutcome::Rejected);
+        assert_ne!(retry.outcome, HotReloadApplyOutcome::RunningRequired);
+
+        // Re-pause refuses again with the running-required outcome.
+        server.emit_stopped(1);
+        assert!(
+            session
+                .wait_for_snapshot(
+                    |snapshot| snapshot.stage == DebugSessionStage::Paused,
+                    Duration::from_secs(3)
+                )
+                .is_some(),
+            "session did not re-pause"
+        );
+        let re_paused = state.apply_hot_reload(
+            session_id,
+            vec![DebugEnvVar {
+                key: source_string,
+                value: "class Program { static void Main() {} }\n".to_string(),
+            }],
+        );
+        assert_eq!(re_paused.outcome, HotReloadApplyOutcome::RunningRequired);
+        assert!(!re_paused.applied);
+        unsubscribe(subscription);
+        let _ = socket_path;
+        drop(state);
+        let _ = fs::remove_dir_all(&root);
+    }
+
 }
