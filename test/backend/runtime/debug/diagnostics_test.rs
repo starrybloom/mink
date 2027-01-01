@@ -375,9 +375,13 @@ fn write_block_object(out: &mut Vec<u8>, version: i32, type_name: &str, payload:
 }
 
 fn write_trace_object(out: &mut Vec<u8>) {
+    write_trace_object_with_time(out, [0i16; 8]);
+}
+
+fn write_trace_object_with_time(out: &mut Vec<u8>, time_fields: [i16; 8]) {
     write_object_header(out, 4, "Trace");
-    for _ in 0..8 {
-        out.extend_from_slice(&0i16.to_le_bytes());
+    for field in time_fields {
+        out.extend_from_slice(&field.to_le_bytes());
     }
     out.extend_from_slice(&1_000_000_000i64.to_le_bytes()); // sync QPC
     out.extend_from_slice(&1_000_000_000i64.to_le_bytes()); // 1e9 ticks/sec
@@ -1123,6 +1127,88 @@ fn nettrace_fastserialization_parser_decodes_counters_gc_and_streams_chunks() {
 
     // Malformed header fails explicitly.
     assert!(parse_nettrace(b"NotNettrace").is_err());
+}
+
+#[test]
+fn nettrace_header_preserves_wall_clock_start_and_handles_missing_time() {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"Nettrace");
+    let fast_header = b"!FastSerialization.1";
+    out.extend_from_slice(&(fast_header.len() as i32).to_le_bytes());
+    out.extend_from_slice(fast_header);
+    // 2024-01-01T00:00:00.000Z (day of week is ignored by the parser).
+    write_trace_object_with_time(&mut out, [2024, 1, 1, 1, 0, 0, 0, 0]);
+    out.push(1);
+    let parsed = parse_nettrace(&out).unwrap();
+    assert_eq!(parsed.header.start_time_unix_ms, Some(1_704_067_200_000));
+
+    let mut zero_time = Vec::new();
+    zero_time.extend_from_slice(b"Nettrace");
+    zero_time.extend_from_slice(&(fast_header.len() as i32).to_le_bytes());
+    zero_time.extend_from_slice(fast_header);
+    write_trace_object_with_time(&mut zero_time, [0; 8]);
+    zero_time.push(1);
+    let missing = parse_nettrace(&zero_time).unwrap();
+    assert_eq!(missing.header.start_time_unix_ms, None);
+
+    let mut invalid_time = Vec::new();
+    invalid_time.extend_from_slice(b"Nettrace");
+    invalid_time.extend_from_slice(&(fast_header.len() as i32).to_le_bytes());
+    invalid_time.extend_from_slice(fast_header);
+    write_trace_object_with_time(&mut invalid_time, [2024, 2, 1, 30, 0, 0, 0, 0]);
+    invalid_time.push(1);
+    let invalid = parse_nettrace(&invalid_time).unwrap();
+    assert_eq!(invalid.header.start_time_unix_ms, None);
+}
+
+fn unix_now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+#[test]
+fn telemetry_attaching_late_uses_the_shared_session_origin() {
+    let fixture = TelemetrySocketFixture::new();
+    let origin = unix_now_ms().saturating_sub(10_000);
+    let collector = TelemetryCollector::with_interval(Duration::from_millis(50), 10);
+    collector
+        .start_collector_with_origin(811, fixture.child.id(), origin)
+        .unwrap();
+    let samples = wait_for_telemetry(&collector, 811, |samples| {
+        samples.iter().any(|sample| !sample.is_gap)
+    });
+    let sample = samples
+        .iter()
+        .find(|sample| !sample.is_gap)
+        .expect("telemetry sample");
+    assert!(
+        sample.relative_ms >= 9_000,
+        "late telemetry attach should stay on the session clock: {sample:?}"
+    );
+    assert!(sample.relative_ms < 60_000);
+    collector.stop_collector(811);
+
+    // Long pauses advance the session timeline wall clock for later samples.
+    collector.set_session_origin(812, origin);
+    collector.push_sample(
+        812,
+        DiagnosticTelemetrySample {
+            session_id: 812,
+            timestamp_ms: origin + 65_000,
+            relative_ms: 0,
+            process_memory_bytes: 1,
+            gc_heap_bytes: 1,
+            cpu_percent_hundredths: 0,
+            is_gap: false,
+            gc_generation: None,
+        },
+    );
+    assert_eq!(
+        collector.latest_sample(812).unwrap().relative_ms,
+        65_000
+    );
 }
 
 #[test]

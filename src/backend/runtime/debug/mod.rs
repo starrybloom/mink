@@ -426,9 +426,10 @@ impl DebugState {
         if result.started
             && let Some(session_id) = result.session_id
             && diagnostic_tools_enabled
+            && let Some(session) = self.sessions.get_session(session_id)
         {
             self.sink()
-                .start_telemetry_if_needed(session_id, pid);
+                .start_telemetry_if_needed(session_id, pid, session.origin_ms());
         }
         result
     }
@@ -487,6 +488,11 @@ impl DebugState {
         self.stop_cache.invalidate_session(session_id);
         crate::events::dispatch(result.clone());
         let sink = self.sink();
+        let origin_ms = self
+            .sessions
+            .get_session(session_id)
+            .map(|session| session.origin_ms())
+            .unwrap_or_else(now_ms);
         let title = if result.applied {
             "Hot Reload applied"
         } else if result.requires_rebuild_and_restart {
@@ -496,6 +502,7 @@ impl DebugState {
         };
         sink.record_timeline(
             session_id,
+            origin_ms,
             DiagnosticEventCategory::HotReload,
             title,
             result.summary.clone(),
@@ -508,22 +515,35 @@ impl DebugState {
     }
 
     pub(crate) fn take_memory_snapshot(&self, session_id: u64) -> MemorySnapshotSummary {
-        let Some(snapshot) = self.sessions.session_snapshot(session_id) else {
+        let Some(session) = self.sessions.get_session(session_id) else {
             return blocked_memory_summary(
                 session_id,
                 "Debug session was not found. Start or attach a debug session before taking a memory snapshot.",
             );
         };
+        let snapshot = session.snapshot();
+        // A heap dump induces a GC, which cannot run while the debugger holds
+        // the threads suspended; asking anyway only times out (#834).
+        if snapshot.stage == DebugSessionStage::Paused {
+            return blocked_memory_summary(
+                session_id,
+                "Heap snapshots need a running app. Continue, then choose Take Snapshot.",
+            );
+        }
+        if snapshot.stage != DebugSessionStage::Running {
+            return blocked_memory_summary(
+                session_id,
+                "Heap snapshots need a running app, and this session is not running.",
+            );
+        }
         let Some(pid) = snapshot.pid else {
             return blocked_memory_summary(
                 session_id,
                 "The debuggee process is not available. Wait for the process to start, then take a memory snapshot.",
             );
         };
-        let relative_ms = lock(&self.perftip_tracker)
-            .last_elapsed_ms(session_id)
-            .or(snapshot.elapsed_since_resume_ms)
-            .unwrap_or(0);
+        let origin_ms = session.origin_ms();
+        let relative_ms = now_ms().saturating_sub(origin_ms);
         let summary = self
             .memory_snapshots
             .take_snapshot(session_id, pid, relative_ms);
@@ -543,15 +563,12 @@ impl DebugState {
         if let Some(removed) = summary.removed_snapshot_id {
             detail.push_str(&format!(" Removed snapshot #{removed} to keep the limit."));
         }
-        sink.record_timeline(
+        lock(&sink.timeline_store).start_session(session_id, origin_ms);
+        sink.output_batcher.record_memory_snapshot_event(
             session_id,
-            DiagnosticEventCategory::MemorySnapshot,
             format!("Memory snapshot #{snapshot_id}"),
             detail,
-            None,
-            None,
-            None,
-            None,
+            (summary.status == "complete").then_some(snapshot_id),
         );
         summary
     }
@@ -561,13 +578,17 @@ impl DebugState {
             self.profiler.stop_recording(session_id);
             return !self.profiler.is_recording(session_id);
         }
-        let Some(snapshot) = self.sessions.session_snapshot(session_id) else {
+        let Some(session) = self.sessions.get_session(session_id) else {
             return false;
         };
-        let Some(pid) = snapshot.pid else {
+        let Some(pid) = session.pid() else {
             return false;
         };
-        if self.profiler.start_recording(session_id, pid).is_err() {
+        if self
+            .profiler
+            .start_recording_with_origin(session_id, pid, session.origin_ms())
+            .is_err()
+        {
             return false;
         }
         self.profiler.is_recording(session_id)
@@ -732,6 +753,10 @@ struct DebugEventSink {
 
 impl DebugEventSink {
     fn handle_lifecycle(self: &Arc<Self>, session: &Arc<DebugSession>, event: SessionLifecycleEvent) {
+        let session_id = session.session_id();
+        let origin_ms = session.origin_ms();
+        lock(&self.timeline_store).start_session(session_id, origin_ms);
+        self.telemetry.set_session_origin(session_id, origin_ms);
         match event {
             SessionLifecycleEvent::Running | SessionLifecycleEvent::Continued => {
                 self.on_running(session);
@@ -803,6 +828,7 @@ impl DebugEventSink {
         };
         let timeline_event = self.record_timeline(
             session_id,
+            session.origin_ms(),
             category,
             title,
             snapshot.summary_message.clone(),
@@ -1031,6 +1057,7 @@ impl DebugEventSink {
             || message.to_ascii_lowercase().contains("debug.writeline");
         self.record_timeline(
             session_id,
+            session.origin_ms(),
             DiagnosticEventCategory::Output,
             if is_debug_write {
                 "Debug.WriteLine"
@@ -1077,6 +1104,10 @@ impl DebugEventSink {
     }
 
     fn ensure_session_diagnostics(&self, session: &DebugSession) {
+        let session_id = session.session_id();
+        let origin_ms = session.origin_ms();
+        lock(&self.timeline_store).start_session(session_id, origin_ms);
+        self.telemetry.set_session_origin(session_id, origin_ms);
         let enabled = session
             .launch_request()
             .map(|request| request.diagnostic_tools_enabled)
@@ -1090,18 +1121,22 @@ impl DebugEventSink {
             return;
         }
         if let Some(pid) = session.pid() {
-            self.start_telemetry_if_needed(session.session_id(), pid);
+            self.start_telemetry_if_needed(session_id, pid, origin_ms);
         }
     }
 
-    fn start_telemetry_if_needed(&self, session_id: u64, pid: u32) {
+    fn start_telemetry_if_needed(&self, session_id: u64, pid: u32, session_origin_ms: u64) {
         {
             let pids = lock(&self.telemetry_pids);
             if pids.get(&session_id) == Some(&pid) && self.telemetry.is_collecting(session_id) {
                 return;
             }
         }
-        if self.telemetry.start_collector(session_id, pid).is_ok() {
+        if self
+            .telemetry
+            .start_collector_with_origin(session_id, pid, session_origin_ms)
+            .is_ok()
+        {
             lock(&self.telemetry_pids).insert(session_id, pid);
         }
     }
@@ -1121,6 +1156,7 @@ impl DebugEventSink {
             .unwrap_or_else(|| snapshot.summary_message.clone());
         self.record_timeline(
             session_id,
+            session.origin_ms(),
             DiagnosticEventCategory::Lifecycle,
             format!("Debug session {kind}"),
             detail,
@@ -1196,6 +1232,7 @@ impl DebugEventSink {
     fn record_timeline(
         &self,
         session_id: u64,
+        session_origin_ms: u64,
         category: DiagnosticEventCategory,
         title: impl Into<String>,
         detail: impl Into<String>,
@@ -1204,6 +1241,7 @@ impl DebugEventSink {
         snapshot_id: Option<u64>,
         elapsed_ms: Option<u64>,
     ) -> DiagnosticTimelineEvent {
+        lock(&self.timeline_store).start_session(session_id, session_origin_ms);
         self.output_batcher.record_timeline_event(
             session_id,
             category,
@@ -1904,6 +1942,42 @@ mod stop_inspection_tests {
         (state, workspace, servers)
     }
 
+    #[test]
+    fn memory_snapshot_is_refused_while_paused_and_linked_events_name_it() {
+        let _lock = test_lock();
+        let (server, client) = MockDapServer::spawn("Program.cs");
+        let (state, session_id) = start_state(&server, client);
+        server.emit_stopped(1);
+        let session = state.sessions.get_session(session_id).unwrap();
+        assert!(session.wait_for_snapshot(
+            |snapshot| snapshot.stage == DebugSessionStage::Paused,
+            Duration::from_secs(3)
+        )
+        .is_some());
+
+        let refused = state.take_memory_snapshot(session_id);
+        assert_eq!((refused.snapshot_id, refused.status.as_str()), (0, "blocked"));
+        assert_eq!(
+            refused.error_message.as_deref(),
+            Some("Heap snapshots need a running app. Continue, then choose Take Snapshot.")
+        );
+        assert!(state.memory_snapshots.list_snapshots(session_id).is_empty());
+
+        let sink = state.sink();
+        sink.output_batcher.record_memory_snapshot_event(
+            session_id,
+            "Memory snapshot #4".to_string(),
+            String::new(),
+            Some(4),
+        );
+        let events = lock(&state.timeline_store)
+            .query(session_id, None, None, None)
+            .events;
+        let linked = events.last().unwrap();
+        assert_eq!(linked.memory_snapshot_id, Some(4));
+        assert_eq!(linked.snapshot_id, None);
+    }
+
     fn launch_running(state: &DebugState, workspace: &Path) -> u64 {
         let result = state.launch(launch_request(workspace));
         assert!(result.started, "launch failed: {}", result.message);
@@ -1963,6 +2037,7 @@ mod stop_inspection_tests {
         );
         sink.record_timeline(
             gone,
+            0,
             DiagnosticEventCategory::Lifecycle,
             "late",
             "late",

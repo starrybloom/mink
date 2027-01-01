@@ -308,6 +308,7 @@ pub fn send_stop_tracing(socket_path: &Path, session_id: u64) -> Result<(), Stri
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NettraceHeader {
     pub version: u32,
+    pub start_time_unix_ms: Option<u64>,
     pub sync_time_qpc: i64,
     pub qpc_frequency: i64,
     pub pointer_size: u32,
@@ -320,6 +321,7 @@ impl Default for NettraceHeader {
     fn default() -> Self {
         Self {
             version: 4,
+            start_time_unix_ms: None,
             sync_time_qpc: 0,
             qpc_frequency: 0,
             pointer_size: 8,
@@ -818,14 +820,59 @@ fn parse_stack_block(
     Ok(stacks)
 }
 
+fn system_time_to_unix_ms(fields: [i16; 8]) -> Option<u64> {
+    let year = i64::from(fields[0]);
+    let month = i64::from(fields[1]);
+    let day = i64::from(fields[3]);
+    let hour = i64::from(fields[4]);
+    let minute = i64::from(fields[5]);
+    let second = i64::from(fields[6]);
+    let millisecond = i64::from(fields[7]);
+    if !(1970..=9999).contains(&year)
+        || !(1..=12).contains(&month)
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&minute)
+        || !(0..=59).contains(&second)
+        || !(0..=999).contains(&millisecond)
+    {
+        return None;
+    }
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let days_in_month = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return None,
+    };
+    if !(1..=days_in_month).contains(&day) {
+        return None;
+    }
+    // Civil date to Unix days (Howard Hinnant's algorithm).
+    let adjusted_year = if month <= 2 { year - 1 } else { year };
+    let era = adjusted_year.div_euclid(400);
+    let year_of_era = adjusted_year - era * 400;
+    let month_prime = (month + 9) % 12;
+    let day_of_year = (153 * month_prime + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    let days = era * 146_097 + day_of_era - 719_468;
+    if days < 0 {
+        return None;
+    }
+    let seconds = days * 86_400 + hour * 3_600 + minute * 60 + second;
+    Some(seconds as u64 * 1_000 + millisecond as u64)
+}
+
 fn parse_trace_payload(payload: &[u8], version: u32) -> Result<NettraceHeader, String> {
     if payload.len() < 48 {
         return Err("truncated Trace block".to_string());
     }
     let mut cursor = Cursor::new(payload);
-    for _ in 0..8 {
-        let _ = cursor.read_i16().ok_or("truncated Trace time")?;
+    let mut time_fields = [0i16; 8];
+    for field in &mut time_fields {
+        *field = cursor.read_i16().ok_or("truncated Trace time")?;
     }
+    let start_time_unix_ms = system_time_to_unix_ms(time_fields);
     let sync_time_qpc = cursor.read_i64().ok_or("truncated Trace QPC")?;
     let qpc_frequency = cursor.read_i64().ok_or("truncated Trace frequency")?;
     let pointer_size = cursor.read_i32().ok_or("truncated Trace pointer size")? as u32;
@@ -835,6 +882,7 @@ fn parse_trace_payload(payload: &[u8], version: u32) -> Result<NettraceHeader, S
         cursor.read_i32().ok_or("truncated Trace sampling rate")? as u32;
     Ok(NettraceHeader {
         version,
+        start_time_unix_ms,
         sync_time_qpc,
         qpc_frequency,
         pointer_size,
@@ -1536,15 +1584,16 @@ impl CollectorInner {
         }
     }
 
-    fn push_sample(&self, session_id: u64, sample: DiagnosticTelemetrySample) {
+    fn push_sample(&self, session_id: u64, mut sample: DiagnosticTelemetrySample) {
         let mut state = self.state.lock().unwrap();
         if state.evicted.contains(&session_id) {
             return;
         }
-        state
+        let origin = *state
             .session_start_ms
             .entry(session_id)
             .or_insert_with(|| sample.timestamp_ms.saturating_sub(sample.relative_ms));
+        sample.relative_ms = sample.timestamp_ms.saturating_sub(origin);
         self.push_sample_locked(&mut state, session_id, sample);
     }
 
@@ -1614,6 +1663,17 @@ impl TelemetryCollector {
     }
 
     pub fn start_collector(&self, session_id: u64, pid: u32) -> Result<(), String> {
+        self.start_collector_with_origin(session_id, pid, now_unix_ms())
+    }
+
+    /// Starts telemetry collection using the shared session timeline origin so
+    /// samples that attach late still use session-relative milliseconds.
+    pub fn start_collector_with_origin(
+        &self,
+        session_id: u64,
+        pid: u32,
+        session_origin_ms: u64,
+    ) -> Result<(), String> {
         if pid == 0 {
             return Err("invalid process id".to_string());
         }
@@ -1636,7 +1696,9 @@ impl TelemetryCollector {
                     thread: None,
                 },
             );
-            state.session_start_ms.insert(session_id, now_unix_ms());
+            state
+                .session_start_ms
+                .insert(session_id, session_origin_ms);
             previous
         };
         if let Some(previous) = previous {
@@ -1714,6 +1776,16 @@ impl TelemetryCollector {
         if changed {
             let _ = self.inner.push_gap(session_id);
         }
+    }
+
+    /// Pins the shared session timeline origin used for telemetry timestamps.
+    pub fn set_session_origin(&self, session_id: u64, session_origin_ms: u64) {
+        self.inner
+            .state
+            .lock()
+            .unwrap()
+            .session_start_ms
+            .insert(session_id, session_origin_ms);
     }
 
     pub fn push_sample(&self, session_id: u64, sample: DiagnosticTelemetrySample) {

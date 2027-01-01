@@ -16,7 +16,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::debug::diagnostics_ipc::{
-    EventPipeProviderConfig, NettraceStreamParser, connect_and_start_eventpipe,
+    EventPipeProviderConfig, NettraceHeader, NettraceStreamParser, connect_and_start_eventpipe,
     sample_os_process, send_stop_tracing,
 };
 use crate::debug::model::{CpuProfileNode, CpuProfileSnapshot};
@@ -26,6 +26,24 @@ pub const UNRESOLVED_FRAME_LABEL: &str = "[Unresolved / External Frame]";
 
 const SAMPLE_PROFILER_PROVIDER: &str = "Microsoft-DotNETCore-SampleProfiler";
 const DOTNET_RUNTIME_PROVIDER: &str = "Microsoft-Windows-DotNETRuntime";
+/// Maximum skew accepted between the trace header wall-clock start and the
+/// recording start before falling back to the local tracing start time.
+const MAX_TRACE_START_SKEW_MS: u64 = 60_000;
+
+fn recording_time_offset_ms(
+    header: Option<&NettraceHeader>,
+    session_origin_ms: u64,
+    tracing_started_ms: u64,
+) -> u64 {
+    let fallback = tracing_started_ms.saturating_sub(session_origin_ms);
+    let Some(start) = header.and_then(|header| header.start_time_unix_ms) else {
+        return fallback;
+    };
+    if start < session_origin_ms || start.abs_diff(tracing_started_ms) > MAX_TRACE_START_SKEW_MS {
+        return fallback;
+    }
+    start.saturating_sub(session_origin_ms)
+}
 
 /// One raw frame captured for a sample. Frames are ordered leaf-first (the
 /// sampled instruction is `frames[0]`, callers follow outward).
@@ -180,6 +198,17 @@ impl CpuProfiler {
     /// Starts opt-in recording for `session_id`. Caller must stop or detach the
     /// session through `stop_recording` (which joins the capture thread).
     pub fn start_recording(&self, session_id: u64, pid: u32) -> Result<(), String> {
+        self.start_recording_with_origin(session_id, pid, crate::debug::history::now_ms())
+    }
+
+    /// Starts recording using the shared session timeline origin so samples are
+    /// stored in session-relative milliseconds.
+    pub fn start_recording_with_origin(
+        &self,
+        session_id: u64,
+        pid: u32,
+        session_origin_ms: u64,
+    ) -> Result<(), String> {
         if pid == 0 {
             return Err("invalid process id".to_string());
         }
@@ -213,6 +242,7 @@ impl CpuProfiler {
                     thread_sent,
                     thread_ep,
                     thread_socket,
+                    session_origin_ms,
                 );
             })
             .map_err(|error| format!("failed to spawn CPU profiler thread: {error}"))?;
@@ -652,6 +682,7 @@ impl Drop for CpuProfiler {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn profiler_loop(
     inner: Arc<ProfilerInner>,
     session_id: u64,
@@ -660,7 +691,9 @@ fn profiler_loop(
     stop_tracing_sent: Arc<AtomicBool>,
     eventpipe_session_id: Arc<Mutex<Option<u64>>>,
     socket_path: Option<PathBuf>,
+    session_origin_ms: u64,
 ) {
+    let tracing_started_ms = crate::debug::history::now_ms();
     let providers = vec![
         EventPipeProviderConfig::new(SAMPLE_PROFILER_PROVIDER, 0, 4, ""),
         EventPipeProviderConfig::new(
@@ -691,6 +724,7 @@ fn profiler_loop(
     if stream.is_none() {
         // OS fallback: emit an explicit unresolved sample when the process is
         // consuming CPU so the UI still shows activity without inventing frames.
+        let relative_offset_ms = tracing_started_ms.saturating_sub(session_origin_ms);
         let started = Instant::now();
         let mut previous_cpu: Option<(Instant, u64)> = None;
         let mut last = Instant::now();
@@ -703,7 +737,8 @@ fn profiler_loop(
                         inner.push_sample(
                             session_id,
                             RawCpuSample::new(
-                                started.elapsed().as_millis() as u64,
+                                relative_offset_ms
+                                    .saturating_add(started.elapsed().as_millis() as u64),
                                 100.0 * cpu_fraction,
                                 vec![RawProfileFrame::unresolved(None)],
                             ),
@@ -719,6 +754,7 @@ fn profiler_loop(
     }
 
     let mut parser = NettraceStreamParser::new();
+    let mut time_offset_ms: Option<u64> = None;
     let mut stopping = false;
     let mut eof = false;
     let mut drain_deadline: Option<Instant> = None;
@@ -754,6 +790,9 @@ fn profiler_loop(
                         events,
                         &mut methods,
                         &mut modules,
+                        session_origin_ms,
+                        tracing_started_ms,
+                        &mut time_offset_ms,
                     );
                 }
             }
@@ -792,6 +831,7 @@ fn profiler_loop(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn process_profiler_events(
     inner: &Arc<ProfilerInner>,
     session_id: u64,
@@ -799,11 +839,25 @@ fn process_profiler_events(
     events: Vec<crate::debug::diagnostics_ipc::NettraceEvent>,
     methods: &mut BTreeMap<u64, MethodSymbol>,
     modules: &mut HashMap<u64, String>,
+    session_origin_ms: u64,
+    tracing_started_ms: u64,
+    time_offset_ms: &mut Option<u64>,
 ) {
     let duration_ms = parser
         .header()
         .map(|header| header.sample_duration_ms())
         .unwrap_or(1.0);
+    let offset_ms = match *time_offset_ms {
+        Some(offset) => offset,
+        None => {
+            let offset =
+                recording_time_offset_ms(parser.header(), session_origin_ms, tracing_started_ms);
+            if parser.header().is_some() {
+                *time_offset_ms = Some(offset);
+            }
+            offset
+        }
+    };
     for event in events {
         let Some(metadata) = parser.metadata().get(&event.metadata_id).cloned() else {
             continue;
@@ -825,7 +879,7 @@ fn process_profiler_events(
             inner.push_sample(
                 session_id,
                 RawCpuSample::new(
-                    parser.relative_ms(event.timestamp_ticks),
+                    offset_ms.saturating_add(parser.relative_ms(event.timestamp_ticks)),
                     duration_ms,
                     frames,
                 ),
@@ -964,4 +1018,182 @@ fn resolve_ip(
         }
     }
     RawProfileFrame::unresolved(Some(ip))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::debug::diagnostics_ipc::TelemetryCollector;
+    use crate::debug::events_timeline::EventsTimelineStore;
+    use crate::debug::memory_snapshot::MemorySnapshotManager;
+    use crate::debug::model::{DiagnosticEventCategory, DiagnosticTelemetrySample};
+
+    fn header_with_start(start: Option<u64>) -> NettraceHeader {
+        NettraceHeader {
+            start_time_unix_ms: start,
+            ..NettraceHeader::default()
+        }
+    }
+
+    #[test]
+    fn recording_offset_uses_trace_wall_clock_for_late_recording() {
+        let origin = 1_000_000;
+        let tracing_started = origin + 10_000;
+        let header = header_with_start(Some(tracing_started));
+        let offset = recording_time_offset_ms(Some(&header), origin, tracing_started);
+        assert_eq!(offset, 10_000);
+        assert_eq!(offset.saturating_add(250), 10_250);
+    }
+
+    #[test]
+    fn recording_offset_is_recomputed_for_stop_and_restart() {
+        let origin = 1_000_000;
+        let first_header = header_with_start(Some(origin + 10_000));
+        let second_header = header_with_start(Some(origin + 25_000));
+        assert_eq!(
+            recording_time_offset_ms(Some(&first_header), origin, origin + 10_500),
+            10_000
+        );
+        assert_eq!(
+            recording_time_offset_ms(Some(&second_header), origin, origin + 25_500),
+            25_000
+        );
+    }
+
+    #[test]
+    fn recording_offset_falls_back_when_header_time_missing_or_implausible() {
+        let origin = 1_000_000;
+        let tracing_started = origin + 7_000;
+        assert_eq!(recording_time_offset_ms(None, origin, tracing_started), 7_000);
+        assert_eq!(
+            recording_time_offset_ms(Some(&header_with_start(None)), origin, tracing_started),
+            7_000
+        );
+        assert_eq!(
+            recording_time_offset_ms(Some(&header_with_start(Some(1))), origin, tracing_started),
+            7_000
+        );
+        assert_eq!(
+            recording_time_offset_ms(
+                Some(&header_with_start(Some(tracing_started + 3_600_000))),
+                origin,
+                tracing_started,
+            ),
+            7_000
+        );
+        // A trace header earlier than the session origin is rejected too.
+        assert_eq!(
+            recording_time_offset_ms(
+                Some(&header_with_start(Some(origin - 1_000))),
+                origin,
+                origin + 1_000,
+            ),
+            1_000
+        );
+    }
+
+    #[test]
+    fn converted_cpu_samples_exactly_on_interval_edges_are_inclusive() {
+        let origin = 1_000_000;
+        let header = header_with_start(Some(origin + 4_000));
+        let offset = recording_time_offset_ms(Some(&header), origin, origin + 4_000);
+        let profiler = CpuProfiler::with_capacity(16);
+        let frame = || RawProfileFrame::resolved("MyApp.Main", "MyApp");
+        profiler.record_sample(
+            1,
+            RawCpuSample::new(offset + 100, 1.0, vec![frame()]),
+        );
+        profiler.record_sample(
+            1,
+            RawCpuSample::new(offset + 200, 1.0, vec![frame()]),
+        );
+        let no_resolver = |_: &str, _: &str| None;
+        let exact = profiler.build_snapshot(1, offset + 100, offset + 200, false, true, &no_resolver);
+        assert_eq!(exact.total_samples, 2);
+        let inside = profiler.build_snapshot(1, offset + 101, offset + 199, false, true, &no_resolver);
+        assert_eq!(inside.total_samples, 0);
+        let first_edge =
+            profiler.build_snapshot(1, offset + 100, offset + 100, false, true, &no_resolver);
+        assert_eq!(first_edge.total_samples, 1);
+        let second_edge =
+            profiler.build_snapshot(1, offset + 200, offset + 200, false, true, &no_resolver);
+        assert_eq!(second_edge.total_samples, 1);
+    }
+
+    #[test]
+    fn event_telemetry_cpu_and_memory_share_session_relative_time() {
+        let origin = 1_700_000_000_000u64;
+        let moment = origin + 5_000;
+
+        let mut timeline = EventsTimelineStore::new(10);
+        timeline.start_session(1, origin);
+        let event = timeline.record_event(
+            1,
+            moment,
+            DiagnosticEventCategory::Lifecycle,
+            "Stopped",
+            "at breakpoint",
+        );
+        assert_eq!(event.relative_ms, 5_000);
+
+        let telemetry = TelemetryCollector::with_interval(Duration::from_millis(50), 10);
+        telemetry.set_session_origin(1, origin);
+        telemetry.push_sample(
+            1,
+            DiagnosticTelemetrySample {
+                session_id: 1,
+                timestamp_ms: moment,
+                relative_ms: 999,
+                process_memory_bytes: 1,
+                gc_heap_bytes: 1,
+                cpu_percent_hundredths: 0,
+                is_gap: false,
+                gc_generation: None,
+            },
+        );
+        assert_eq!(telemetry.latest_sample(1).unwrap().relative_ms, 5_000);
+
+        let mut header = header_with_start(Some(origin + 3_000));
+        header.sync_time_qpc = 0;
+        header.qpc_frequency = 1_000_000_000;
+        let offset = recording_time_offset_ms(Some(&header), origin, origin + 3_000);
+        let cpu_relative = offset.saturating_add(header.relative_ms(2_000_000_000));
+        assert_eq!(cpu_relative, 5_000);
+
+        let memory = MemorySnapshotManager::new();
+        let snapshot = memory.record_parsed_heap_snapshot(
+            1,
+            4242,
+            moment.saturating_sub(origin),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
+        assert_eq!(snapshot.relative_ms, 5_000);
+
+        // Paused time still counts toward the shared wall-clock origin.
+        let after_pause = origin + 65_000;
+        let paused_event = timeline.record_event(
+            1,
+            after_pause,
+            DiagnosticEventCategory::Lifecycle,
+            "Resumed",
+            "after pause",
+        );
+        assert_eq!(paused_event.relative_ms, 65_000);
+        telemetry.push_sample(
+            1,
+            DiagnosticTelemetrySample {
+                session_id: 1,
+                timestamp_ms: after_pause,
+                relative_ms: 0,
+                process_memory_bytes: 1,
+                gc_heap_bytes: 1,
+                cpu_percent_hundredths: 0,
+                is_gap: false,
+                gc_generation: None,
+            },
+        );
+        assert_eq!(telemetry.latest_sample(1).unwrap().relative_ms, 65_000);
+    }
 }

@@ -5448,10 +5448,19 @@ public struct DiagnosticTimelineEvent: Equatable, Hashable {
     public var sourceFile: String?
     public var sourceLine: UInt32?
     public var snapshotId: UInt64?
+    /**
+     * Memory snapshot this event reports; set only for a completed capture.
+     * `snapshot_id` is the historical (stop) snapshot and is unrelated.
+     */
+    public var memorySnapshotId: UInt64?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: UInt64, sessionId: UInt64, timestampMs: UInt64, relativeMs: UInt64, elapsedMs: UInt64?, category: DiagnosticEventCategory, title: String, detail: String, sourceFile: String?, sourceLine: UInt32?, snapshotId: UInt64?) {
+    public init(id: UInt64, sessionId: UInt64, timestampMs: UInt64, relativeMs: UInt64, elapsedMs: UInt64?, category: DiagnosticEventCategory, title: String, detail: String, sourceFile: String?, sourceLine: UInt32?, snapshotId: UInt64?, 
+        /**
+         * Memory snapshot this event reports; set only for a completed capture.
+         * `snapshot_id` is the historical (stop) snapshot and is unrelated.
+         */memorySnapshotId: UInt64? = nil) {
         self.id = id
         self.sessionId = sessionId
         self.timestampMs = timestampMs
@@ -5463,6 +5472,7 @@ public struct DiagnosticTimelineEvent: Equatable, Hashable {
         self.sourceFile = sourceFile
         self.sourceLine = sourceLine
         self.snapshotId = snapshotId
+        self.memorySnapshotId = memorySnapshotId
     }
 
     
@@ -5491,7 +5501,8 @@ public struct FfiConverterTypeDiagnosticTimelineEvent: FfiConverterRustBuffer {
                 detail: FfiConverterString.read(from: &buf), 
                 sourceFile: FfiConverterOptionString.read(from: &buf), 
                 sourceLine: FfiConverterOptionUInt32.read(from: &buf), 
-                snapshotId: FfiConverterOptionUInt64.read(from: &buf)
+                snapshotId: FfiConverterOptionUInt64.read(from: &buf), 
+                memorySnapshotId: FfiConverterOptionUInt64.read(from: &buf)
         )
     }
 
@@ -5507,6 +5518,7 @@ public struct FfiConverterTypeDiagnosticTimelineEvent: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.sourceFile, into: &buf)
         FfiConverterOptionUInt32.write(value.sourceLine, into: &buf)
         FfiConverterOptionUInt64.write(value.snapshotId, into: &buf)
+        FfiConverterOptionUInt64.write(value.memorySnapshotId, into: &buf)
     }
 }
 
