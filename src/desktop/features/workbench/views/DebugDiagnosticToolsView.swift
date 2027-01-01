@@ -648,7 +648,8 @@ public struct DebugDiagnosticToolsView: View {
 
         return Canvas { context, size in
             let midY = size.height / 2
-            for event in events {
+            // A failed capture is logged in Events but marks no snapshot.
+            for event in events where event.category != .memorySnapshot || event.memorySnapshotId != nil {
                 let x = xPosition(for: event.relativeMs, domain: domain, width: size.width)
                 switch event.category {
                 case .breakpoint:
@@ -1209,6 +1210,63 @@ public struct DebugDiagnosticToolsView: View {
 
     // MARK: - Memory Usage Tab (#252)
 
+    /// The failed request sits beside the history, or above it when there is no room.
+    @ViewBuilder
+    private var memorySnapshotRow: some View {
+        if let failure = controller.memorySnapshotFailure {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .top, spacing: 8) {
+                    ForEach(controller.memorySnapshots) { snapshot in
+                        memorySnapshotCard(snapshot).fixedSize(horizontal: true, vertical: false)
+                    }
+                    memoryFailureCard(failure)
+                        .frame(minWidth: 260, idealWidth: 300, maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                VStack(alignment: .leading, spacing: 0) {
+                    memoryFailureCard(failure)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 10)
+                        .padding(.top, 8)
+                    memorySnapshotCards
+                }
+            }
+        } else {
+            memorySnapshotCards
+        }
+    }
+
+    private var memorySnapshotCards: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(controller.memorySnapshots) { memorySnapshotCard($0) }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+        }
+        .accessibilityIdentifier("debug.diagnostics.memory.snapshots")
+    }
+
+    private func memoryFailureCard(_ failure: MemorySnapshotFailure) -> some View {
+        let tint = failure.requiresRunningApp ? MinkPalette.warn.color : MinkPalette.fail.color
+        return VStack(alignment: .leading, spacing: 3) {
+            Text(failure.title)
+                .font(MinkTypography.font(for: .label))
+                .foregroundStyle(tint)
+            Text(failure.detail)
+                .font(MinkTypography.font(for: .meta))
+                .foregroundStyle(MinkPalette.sub.color)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 6).fill(tint.opacity(0.08)))
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(tint, lineWidth: 1))
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("debug.diagnostics.memory.captureFailure")
+    }
+
     private var memoryUsageTabView: some View {
         VStack(alignment: .leading, spacing: 0) {
             // Controls bar
@@ -1268,6 +1326,10 @@ public struct DebugDiagnosticToolsView: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
             .background(MinkPalette.rail.color)
+            .onChange(of: controller.memorySnapshotFailure) { _, failure in
+                guard let failure else { return }
+                AccessibilityNotification.Announcement("\(failure.title). \(failure.detail)").post()
+            }
             .onChange(of: controller.removedMemorySnapshotID) { _, removed in
                 guard let removed else { return }
                 AccessibilityNotification.Announcement(DiagnosticFormatting.removedSnapshotNotice(removed)).post()
@@ -1298,19 +1360,10 @@ public struct DebugDiagnosticToolsView: View {
                     .accessibilityIdentifier("debug.diagnostics.memory.removedNotice")
             }
 
-            if !controller.memorySnapshots.isEmpty {
+            if !controller.memorySnapshots.isEmpty || controller.memorySnapshotFailure != nil {
                 MinkHairlineDivider()
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(controller.memorySnapshots) { snapshot in
-                            memorySnapshotCard(snapshot)
-                        }
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
-                }
-                .background(MinkPalette.console.color)
-                .accessibilityIdentifier("debug.diagnostics.memory.snapshots")
+                memorySnapshotRow
+                    .background(MinkPalette.console.color)
             }
 
             MinkHairlineDivider()

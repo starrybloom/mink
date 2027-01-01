@@ -1153,6 +1153,28 @@ public struct ClearedDebugSession: Sendable, Equatable {
     }
 }
 
+/// A capture request that produced no snapshot. Kept apart from the history.
+public struct MemorySnapshotFailure: Sendable, Equatable {
+    public var status: String
+    public var message: String
+
+    public var requiresRunningApp: Bool {
+        status == "blocked" && message.contains("need a running app")
+    }
+
+    public var title: String {
+        if requiresRunningApp { return "Heap capture requires a running app" }
+        if message.hasPrefix("Timed out") { return "Snapshot timed out · no snapshot created" }
+        return "Snapshot failed · no snapshot created"
+    }
+
+    public var detail: String {
+        message + (requiresRunningApp
+            ? " The current stop and previous snapshots are preserved."
+            : " Previous snapshots are preserved.")
+    }
+}
+
 public struct MemorySnapshotSummary: Identifiable, Sendable, Equatable, Hashable {
     public var snapshotID: UInt64
     public var sessionID: UInt64
@@ -1169,6 +1191,17 @@ public struct MemorySnapshotSummary: Identifiable, Sendable, Equatable, Hashable
     public var removedSnapshotID: UInt64?
 
     public var id: UInt64 { snapshotID }
+
+    /// Rust also stores failed and timed out captures; they hold no heap data.
+    public var failure: MemorySnapshotFailure? {
+        let normalized = status.lowercased()
+        guard snapshotID == 0 || !["complete", "ok", "ready"].contains(normalized) else { return nil }
+        let message = errorMessage?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return MemorySnapshotFailure(
+            status: normalized,
+            message: message.isEmpty ? "The capture returned status \(status)." : message
+        )
+    }
 
     public init(
         snapshotID: UInt64,

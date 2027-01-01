@@ -403,6 +403,8 @@ public final class DebugController {
     public var baselineMemorySnapshotID: UInt64?
     /// Named in the Memory tab until the next capture or a session change.
     public private(set) var removedMemorySnapshotID: UInt64?
+    /// The viewed session's latest capture request, when it produced no snapshot.
+    public private(set) var memorySnapshotFailure: MemorySnapshotFailure?
     public private(set) var memoryComparison: MemorySnapshotComparison?
     public var memorySearchQuery: String = "" {
         didSet {
@@ -470,6 +472,7 @@ public final class DebugController {
         var isRecordingTelemetry = false
         var isRecordingCPU = false
         var hotReload: HotReloadApplyResult?
+        var memoryFailure: MemorySnapshotFailure?
         var exceptionHelper: ExceptionHelperInfo?
         var immediateHistory: [String] = []
     }
@@ -690,6 +693,7 @@ public final class DebugController {
         selectedMemorySnapshotID = nil
         baselineMemorySnapshotID = nil
         removedMemorySnapshotID = nil
+        memorySnapshotFailure = nil
         memoryComparison = nil
         lastHotReloadResult = nil
         pendingRudeEditResult = nil
@@ -996,6 +1000,7 @@ public final class DebugController {
             if snapshot.stage.isTerminal { expandedRoots = nil } else { rememberExpandedRoots() }
             clearLiveInspectionState()
             loadedInspectionStop = nil
+            if snapshot.stage == .running { clearRunningAppRequirement(for: snapshot.sessionId) }
         }
     }
 
@@ -1130,6 +1135,8 @@ public final class DebugController {
 
         restoreConsoleAndHistory(for: sessionID, queryConsoleFromBackend: queryConsoleFromBackend)
         restoreHotReloadState(for: sessionID)
+        memorySnapshotFailure = sessionCaches[sessionID]?.memoryFailure
+        if snapshot.stage == .running { clearRunningAppRequirement(for: sessionID) }
         isTelemetryRecording = (sessionCaches[sessionID]?.isRecordingTelemetry ?? false)
         isCPUProfilingRecording = (sessionCaches[sessionID]?.isRecordingCPU ?? false)
         memoryComparison = nil
@@ -3254,19 +3261,35 @@ public final class DebugController {
 
     public func takeMemorySnapshot() {
         guard let sessionID = activeSessionID else { return }
+        setMemorySnapshotFailure(nil, for: sessionID)
         perform(.inspection(sessionID), { $0.takeMemorySnapshot(sessionID: sessionID) }) { controller, summary in
+            controller.setMemorySnapshotFailure(summary.failure, for: sessionID)
             guard controller.activeSessionID == sessionID else { return }
             controller.applyMemorySnapshotSummary(summary)
         }
     }
 
+    private func setMemorySnapshotFailure(_ failure: MemorySnapshotFailure?, for sessionID: UInt64) {
+        updateCache(sessionID) { $0.memoryFailure = failure }
+        guard activeSessionID == sessionID else { return }
+        memorySnapshotFailure = failure
+    }
+
+    /// "Continue first" guidance is stale once the app runs.
+    private func clearRunningAppRequirement(for sessionID: UInt64) {
+        guard sessionCaches[sessionID]?.memoryFailure?.requiresRunningApp == true else { return }
+        setMemorySnapshotFailure(nil, for: sessionID)
+    }
+
     private func applyMemorySnapshotSummary(_ summary: MemorySnapshotSummary) {
+        // A refused request stored nothing, so it cannot have removed anything.
         guard summary.snapshotID != 0 else { return }
         removedMemorySnapshotID = summary.removedSnapshotID
         if let removed = summary.removedSnapshotID {
             memorySnapshots.removeAll { $0.snapshotID == removed }
             if baselineMemorySnapshotID == removed { baselineMemorySnapshotID = nil }
         }
+        guard summary.failure == nil else { return }
         if let range = selectedTimeRangeMs, !range.contains(summary.relativeMs) { return }
         if let index = memorySnapshots.firstIndex(where: { $0.snapshotID == summary.snapshotID }) {
             memorySnapshots[index] = summary
@@ -3322,7 +3345,8 @@ public final class DebugController {
 
     private func applyMemorySnapshotList(_ loaded: [MemorySnapshotSummary]) {
         memorySnapshots = loaded.filter { snapshot in
-            selectedTimeRangeMs.map { $0.contains(snapshot.relativeMs) } ?? true
+            guard snapshot.failure == nil else { return false }
+            return selectedTimeRangeMs.map { $0.contains(snapshot.relativeMs) } ?? true
         }.sorted { $0.snapshotID < $1.snapshotID }
         if let selected = selectedMemorySnapshotID, !memorySnapshots.contains(where: { $0.snapshotID == selected }) {
             selectedMemorySnapshotID = nil

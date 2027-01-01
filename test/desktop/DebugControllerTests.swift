@@ -4411,6 +4411,56 @@ struct DebugControllerAdvancedTests {
         #expect(controller.removedMemorySnapshotID == nil)
     }
 
+    @Test("failed memory captures stay out of the history and keep the selection (#834, #835)")
+    func memoryCaptureFailures() async {
+        let backend = MockDebugBackend()
+        let paused = makeSnapshot(stage: .paused, stopGeneration: 1)
+        backend.setSession(paused)
+        let stored = MemorySnapshotSummary(
+            snapshotID: 2, sessionID: 1, status: "failed",
+            errorMessage: "Timed out after 30s waiting for managed heap snapshot events."
+        )
+        backend.setMemorySnapshots([makeMemorySnapshot(snapshotID: 1), stored], for: 1)
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.emit(.sessionUpdated(paused))
+        await settleMainActor()
+
+        controller.refreshMemorySnapshots()
+        #expect(controller.memorySnapshots.map(\.snapshotID) == [1])
+        controller.selectedMemorySnapshotID = 1
+        controller.baselineMemorySnapshotID = 1
+
+        let guidance = "Heap snapshots need a running app. Continue, then choose Take Snapshot."
+        backend.setTakeMemorySnapshotHandler { session in
+            MemorySnapshotSummary(snapshotID: 0, sessionID: session, status: "blocked", errorMessage: guidance)
+        }
+        controller.takeMemorySnapshot()
+        #expect(controller.memorySnapshotFailure?.requiresRunningApp == true)
+        #expect(controller.memorySnapshotFailure?.title == "Heap capture requires a running app")
+
+        // The guidance goes once the app runs again.
+        backend.emit(.sessionUpdated(makeSnapshot(
+            stage: .running, stopGeneration: 1, activeThreadID: nil, activeFrameID: nil
+        )))
+        await settleMainActor()
+        #expect(controller.memorySnapshotFailure == nil)
+
+        backend.setTakeMemorySnapshotHandler { _ in stored }
+        controller.takeMemorySnapshot()
+        #expect(controller.memorySnapshotFailure?.title == "Snapshot timed out · no snapshot created")
+        #expect(controller.memorySnapshots.map(\.snapshotID) == [1])
+        #expect(controller.selectedMemorySnapshotID == 1)
+        #expect(controller.baselineMemorySnapshotID == 1)
+
+        backend.setTakeMemorySnapshotHandler { session in
+            MemorySnapshotSummary(snapshotID: 3, sessionID: session, status: "complete")
+        }
+        controller.takeMemorySnapshot()
+        #expect(controller.memorySnapshotFailure == nil)
+        #expect(controller.memorySnapshots.map(\.snapshotID) == [1, 3])
+    }
+
     @Test("Hot Reload save handling, rude edit prompts and rebuild-and-restart")
     func hotReloadFlow() async {
         let backend = MockDebugBackend()
