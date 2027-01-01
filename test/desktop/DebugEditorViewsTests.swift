@@ -2197,6 +2197,151 @@ struct DebugEditorViewsTests {
         hosted.session.textView.mouseMoved(with: hover)
         #expect(hosted.geometry.hoveredEditorLine == 5)
     }
+
+    // MARK: - 11. Narrow editor overlays (#868)
+
+    @Test("Shared clamp-and-flip places measured overlays below or above the anchor line (#868)")
+    func clampedFlippedOverlayPlacement() {
+        let below = DebugEditorOverlayHostLayout.clampedFlippedOrigin(
+            anchorLineY: 100,
+            lineHeight: 20,
+            gap: 4,
+            proposedX: 80,
+            overlaySize: CGSize(width: 400, height: 100),
+            viewportSize: CGSize(width: 800, height: 400),
+            padding: 12
+        )
+        #expect(!below.flippedAbove)
+        #expect(below.origin == CGPoint(x: 80, y: 124))
+        #expect(below.size == CGSize(width: 400, height: 100))
+
+        let above = DebugEditorOverlayHostLayout.clampedFlippedOrigin(
+            anchorLineY: 360,
+            lineHeight: 20,
+            gap: 4,
+            proposedX: 80,
+            overlaySize: CGSize(width: 400, height: 100),
+            viewportSize: CGSize(width: 800, height: 400),
+            padding: 12
+        )
+        #expect(above.flippedAbove)
+        #expect(above.origin.y == 256)
+        #expect(above.origin.y + above.size.height <= 360)
+
+        let clampedHorizontally = DebugEditorOverlayHostLayout.clampedFlippedOrigin(
+            anchorLineY: 100,
+            lineHeight: 20,
+            gap: 4,
+            proposedX: 700,
+            overlaySize: CGSize(width: 400, height: 100),
+            viewportSize: CGSize(width: 800, height: 400),
+            padding: 12
+        )
+        #expect(clampedHorizontally.origin.x == 388)
+
+        let capped = DebugEditorOverlayHostLayout.clampedFlippedOrigin(
+            anchorLineY: 100,
+            lineHeight: 20,
+            gap: 4,
+            proposedX: 80,
+            overlaySize: CGSize(width: 900, height: 700),
+            viewportSize: CGSize(width: 800, height: 400),
+            padding: 12
+        )
+        #expect(capped.size == CGSize(width: 776, height: 376))
+    }
+
+    @Test("Long exception stack trace caps to viewport and keeps actions pinned (#868)")
+    func longStackTraceExceptionHelperCapsAndPinsActions() throws {
+        _ = NSApplication.shared
+        let file = "/workspace/OrderService.cs"
+        let longTrace = (1...40)
+            .map { "at OrderService.ProcessFrame\($0)() in OrderService.cs:line \($0)" }
+            .joined(separator: "\n")
+        let helper = Self.makeExceptionHelper(
+            failureDetail: longTrace,
+            sourceFile: file,
+            sourceLine: 8
+        )
+        let (controller, _) = makePausedController(exceptionHelper: helper)
+        let host = DebugEditorOverlayHostView(
+            controller: controller,
+            filePath: file,
+            lineYPosition: { line in CGFloat(line) * 21 },
+            lineHeight: 21
+        )
+        let viewport = CGSize(width: 900, height: 600)
+        let elements = AccessibilityAuditHelper.audit(host, size: viewport)
+        let hostElement = try #require(elements.first { $0.identifier == "debug.editorOverlayHost" })
+        let hostTop = hostElement.frame.maxY
+        func topInViewport(_ element: AccessibleElementSnapshot) -> CGFloat {
+            hostTop - element.frame.maxY
+        }
+        func bottomInViewport(_ element: AccessibleElementSnapshot) -> CGFloat {
+            hostTop - element.frame.minY
+        }
+
+        let stack = try #require(elements.first { $0.identifier == "debug.exceptionHelper.stackTrace" })
+        let detail = try #require(elements.first { $0.identifier == "debug.exceptionHelper.failureDetail" })
+        // The stack trace content is taller than its capped viewport and scrolls.
+        #expect(detail.frame.height > stack.frame.height)
+        #expect(stack.frame.height <= 336 + 1)
+        let copy = try #require(elements.first { $0.identifier == "debug.exceptionHelper.copyDetails" })
+        let ai = try #require(elements.first { $0.identifier == "debug.exceptionHelper.analyzeAI" })
+        let settings = try #require(elements.first { $0.identifier == "debug.exceptionHelper.settingsToggle" })
+        // Actions remain visible inside the capped card and viewport.
+        #expect(topInViewport(copy) >= 0)
+        #expect(bottomInViewport(copy) <= viewport.height - 12 + 1)
+        #expect(bottomInViewport(ai) <= viewport.height - 12 + 1)
+        #expect(bottomInViewport(settings) <= viewport.height + 1)
+        #expect(topInViewport(stack) >= 0)
+    }
+
+    @Test("Breakpoint peek with error near bottom edge flips above its line and pins footer (#868)")
+    func breakpointPeekFlipsAboveLineNearBottomEdge() throws {
+        _ = NSApplication.shared
+        let file = "/workspace/OrderService.cs"
+        let (controller, _) = makePausedController()
+        controller.openBreakpointSettingsPeek(filePath: file, line: 21)
+        controller.editingHitCountOperator = .equal
+        controller.editingHitCountValueText = "0"
+        controller.saveBreakpointSettings()
+        #expect(controller.editingBreakpointError != nil)
+
+        let lineHeight: CGFloat = 21
+        let lineY: CGFloat = 21 * lineHeight
+        let host = DebugEditorOverlayHostView(
+            controller: controller,
+            filePath: file,
+            lineYPosition: { line in line == 21 ? lineY : CGFloat(line) * lineHeight },
+            lineHeight: lineHeight
+        )
+        let viewport = CGSize(width: 900, height: 500)
+        let elements = AccessibilityAuditHelper.audit(host, size: viewport)
+        let hostElement = try #require(elements.first { $0.identifier == "debug.editorOverlayHost" })
+        let hostTop = hostElement.frame.maxY
+        func topInViewport(_ element: AccessibleElementSnapshot) -> CGFloat {
+            hostTop - element.frame.maxY
+        }
+        func bottomInViewport(_ element: AccessibleElementSnapshot) -> CGFloat {
+            hostTop - element.frame.minY
+        }
+
+        let close = try #require(elements.first { $0.identifier == "debug.bpPeek.close" })
+        let save = try #require(elements.first { $0.identifier == "debug.bpPeek.save" })
+        let cancel = try #require(elements.first { $0.identifier == "debug.bpPeek.cancel" })
+        let error = try #require(elements.first { $0.identifier == "debug.bpPeek.error" })
+        // With no room below the line, the whole card (footer included) sits above it.
+        #expect(bottomInViewport(error) < lineY)
+        #expect(bottomInViewport(save) < lineY)
+        #expect(bottomInViewport(cancel) < lineY)
+        #expect(topInViewport(close) >= 12 - 1)
+        // Content-sized card: shorter than the viewport max height and footer pinned.
+        #expect(bottomInViewport(save) <= 300)
+        #expect(topInViewport(save) >= topInViewport(error))
+        #expect(topInViewport(cancel) >= topInViewport(error))
+        #expect(bottomInViewport(save) >= topInViewport(save))
+    }
 }
 
 @Suite("Editor overlays leave the viewport with their line (#974)")
