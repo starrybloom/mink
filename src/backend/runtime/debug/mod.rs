@@ -15,6 +15,7 @@ use std::thread;
 use crate::tools::Inner;
 
 pub mod breakpoints;
+mod cpu_source;
 pub mod dap;
 pub mod diagnostics_ipc;
 pub mod events_timeline;
@@ -652,6 +653,46 @@ impl DebugState {
         self.profiler.is_recording(session_id)
     }
 
+    pub(crate) fn resolve_cpu_frame_source(
+        &self,
+        session_id: u64,
+        identity: Option<CpuFrameSourceIdentity>,
+        is_external_code: bool,
+        is_unresolved: bool,
+    ) -> CpuFrameSourceResolution {
+        let session_current = || {
+            if lock(&self.finished_sessions).contains(&session_id) {
+                return false;
+            }
+            self.sessions.get_session(session_id).is_some_and(|session| {
+                !matches!(
+                    session.stage(),
+                    DebugSessionStage::Exited | DebugSessionStage::Failed
+                )
+            })
+        };
+        let unavailable = || CpuFrameSourceResolution {
+            session_id,
+            resolved: false,
+            location: None,
+            unavailable_reason: Some(CpuFrameSourceUnavailableReason::SessionUnavailable),
+            message: "The debug session changed before the CPU frame source resolved. Select the frame again from the current session.".to_string(),
+        };
+        if !session_current() {
+            return unavailable();
+        }
+        let result = self.profiler.resolve_cpu_frame_source(
+            session_id,
+            identity,
+            is_external_code,
+            is_unresolved,
+        );
+        if !session_current() {
+            return unavailable();
+        }
+        result
+    }
+
 }
 
 fn blocked_memory_summary(session_id: u64, message: &str) -> MemorySnapshotSummary {
@@ -1277,6 +1318,7 @@ impl DebugEventSink {
     fn stop_session_services(&self, session_id: u64) {
         self.telemetry.stop_collector(session_id);
         self.profiler.stop_recording(session_id);
+        self.profiler.clear_source_state(session_id);
         self.hot_reload.cleanup_session(session_id);
         lock(&self.perftip_tracker).end_session(session_id);
         self.virtual_variables.clear_session(session_id);
