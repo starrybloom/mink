@@ -193,6 +193,66 @@ extension DesktopAppKitTestSuite {
             }
         }
 
+        @Test("Paused debug toolbar remains visible and reachable below 1216 pt (#868)")
+        func pausedDebugToolbarStaysVisibleBelow1216() async throws {
+            let backend = MockDebugBackend()
+            let model = SampleHarborWorkspace.makeViewModel(for: .debug)
+            model.attachDebugBackend(backend, workspaceRoot: "/ws")
+            defer { model.detachDebugBackend() }
+            let session = DebugSessionSnapshot(
+                workspacePath: "/ws", sessionId: 1, projectName: "Harbor.Api",
+                processName: "Harbor.Api.dll", pid: 48214, ownership: .launched,
+                stage: .paused, stopGeneration: 1, stopReason: .breakpoint,
+                activeThreadId: 10, activeFrameId: 100,
+                currentFile: "/ws/OrderService.cs", currentLine: 25, currentColumn: 9,
+                elapsedSinceResumeMs: 42, inFlightCommand: nil, hotReloadSupported: true,
+                functionBreakpointsSupported: true, exceptionFiltersSupported: true,
+                setVariableSupported: true, summaryMessage: "Paused", errorMessage: nil,
+                hasUnseenBackgroundStop: false
+            )
+            backend.setThreads([
+                DebugThreadInfo(id: 10, name: "Main Thread", topFrameLocation: nil, isActive: true),
+            ])
+            backend.setSession(session)
+            backend.emit(.sessionUpdated(session))
+            for _ in 0..<8 { await Task.yield() }
+            model.debugController.selectSession(sessionID: 1)
+            for _ in 0..<8 { await Task.yield() }
+
+            let view = WorkbenchView(viewModel: model, usesLiveResponsiveLayout: true)
+            for width in [1440.0, 1280.0, 1216.0, 1215.0, 1200.0, 1100.0, 900.0] {
+                let result = auditRelative(view, size: CGSize(width: width, height: 600))
+                let elements = byIdentifier(result.elements)
+                let ids = Set(result.elements.compactMap(\.identifier))
+                #expect(ids.contains("debug.toolbar.cluster"), "debug toolbar missing at width \(width)")
+                #expect(ids.contains("debug.toolbar.statusPill"), "status missing at width \(width)")
+                #expect(ids.contains("debug.toolbar.continue") || ids.contains("debug.toolbar.pause"), "continue/pause missing at width \(width)")
+                #expect(ids.contains("debug.toolbar.stop"), "stop missing at width \(width)")
+                #expect(ids.contains("debug.toolbar.stepInto"), "step into missing at width \(width)")
+                #expect(ids.contains("debug.toolbar.stepOver"), "step over missing at width \(width)")
+                #expect(ids.contains("debug.toolbar.stepOut"), "step out missing at width \(width)")
+                #expect(!ids.contains("workbench.compactToolbar.build"), "compact build toolbar replaced debug toolbar at width \(width)")
+
+                let requiredIDs = [
+                    "debug.toolbar.cluster", "debug.toolbar.statusPill", "debug.toolbar.stop",
+                    "debug.toolbar.stepInto", "debug.toolbar.stepOver", "debug.toolbar.stepOut",
+                ]
+                for id in requiredIDs {
+                    let element = try #require(elements[id], "missing \(id) at width \(width)")
+                    let frame = relativeFrame(element, in: result.windowFrame)
+                    #expect(frame.minX >= -1, "\(id) clipped left at width \(width)")
+                    #expect(frame.maxX <= width + 1, "\(id) clipped right at width \(width)")
+                    #expect(frame.minY >= -1, "\(id) clipped bottom at width \(width)")
+                    #expect(frame.maxY <= 600 + 1, "\(id) clipped top at width \(width)")
+                }
+                if width <= 920 {
+                    #expect(ids.contains("debug.toolbar.overflow"), "overflow missing at width \(width)")
+                    #expect(!ids.contains("debug.toolbar.restart"), "restart should be in overflow at width \(width)")
+                    #expect(!ids.contains("debug.toolbar.hotReload"), "hot reload should be in overflow at width \(width)")
+                }
+            }
+        }
+
         // MARK: - #775 / #778: compact toolbar 40pt and targetless state
 
         @Test("Compact live 40pt toolbar disables targetless Build and Run and centers its controls (#775, #778)")
