@@ -3765,6 +3765,29 @@ public final class DebugController {
         timelineEvents.first { $0.id == selectedTimelineEventID }
     }
 
+    /// Process memory at the selected event, with the change since the previous stop (#849).
+    /// `nil` hides the row.
+    public var selectedTimelineEventMemory: String? {
+        guard let event = selectedTimelineEvent else { return nil }
+        // The sampler ticks once a second; anything older than two ticks is not "at" the event.
+        func memory(at time: UInt64) -> Double? {
+            telemetrySamples.last { !$0.isGap && $0.relativeMs <= time }
+                .flatMap { time - $0.relativeMs <= 2_000 ? $0.processMemoryMB : nil }
+        }
+        guard let current = memory(at: event.relativeMs) else { return nil }
+        let locale = Locale(identifier: "en_US_POSIX")
+        let text = String(format: "%.1f MB", locale: locale, current)
+        let previousStop = sessionTimelineEvents.last {
+            $0.id < event.id && $0.relativeMs <= event.relativeMs && Self.isStopEvent($0)
+        }
+        guard let previous = previousStop.flatMap({ memory(at: $0.relativeMs) }) else { return text }
+        return text + String(format: " (%+.1f MB)", locale: locale, current - previous)
+    }
+
+    public func clearTimelineSelection() {
+        selectedTimelineEventID = nil
+    }
+
     public func selectTimelineEvent(id: UInt64) {
         selectedTimelineEventID = timelineEvents.contains(where: { $0.id == id }) ? id : nil
     }

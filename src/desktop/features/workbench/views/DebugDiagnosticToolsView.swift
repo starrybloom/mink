@@ -1189,6 +1189,11 @@ public struct DebugDiagnosticToolsView: View {
                                 .frame(width: paneWidth)
                         }
                     }
+                    .onKeyPress(.escape) {
+                        guard controller.selectedTimelineEventID != nil else { return .ignored }
+                        controller.clearTimelineSelection()
+                        return .handled
+                    }
                 }
             }
         }
@@ -1258,6 +1263,9 @@ public struct DebugDiagnosticToolsView: View {
                         selectedEventField("Elapsed", "≤ \(elapsed) ms wall-clock")
                     }
                     selectedEventField("Category", event.category.displayName)
+                    if let memory = controller.selectedTimelineEventMemory {
+                        selectedEventField("Memory", memory)
+                    }
                     if let file = event.sourceFile {
                         let name = (file as NSString).lastPathComponent
                         selectedEventField("Location", event.sourceLine.map { "\(name):\($0)" } ?? name)
@@ -1328,6 +1336,7 @@ public struct DebugDiagnosticToolsView: View {
                 Circle()
                     .fill(eventCategoryColor(event.category))
                     .frame(width: 6, height: 6)
+                    .help(event.category.displayName)
                     .accessibilityLabel(event.category.displayName)
             } else {
             HStack(spacing: 4) {
@@ -1354,6 +1363,8 @@ public struct DebugDiagnosticToolsView: View {
                     .font(MinkTypography.font(for: .label))
                     .foregroundStyle(DiagnosticContrastStyle.primaryText(isSelected: isSelected))
                     .lineLimit(1)
+                    .truncationMode(.tail)
+                    .help(event.title)
                 let isMissingSnapshot = controller.isMissingHistoricalSnapshot(event)
                 if !event.detail.isEmpty || isMissingSnapshot {
                     HStack(spacing: 0) {

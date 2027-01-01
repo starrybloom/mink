@@ -4862,6 +4862,33 @@ struct DebugControllerAdvancedTests {
         #expect(controller.activePerfTipElapsedMs == nil)
     }
 
+    @Test("Selected Event memory skips gaps, compares with the previous stop and hides stale samples (#849)")
+    func selectedEventMemory() async {
+        let backend = MockDebugBackend()
+        backend.setSession(makeSnapshot(stage: .paused, stopGeneration: 1, activeFrameID: 100))
+        func event(_ id: UInt64, _ time: UInt64, _ category: DiagnosticEventCategory) -> DiagnosticTimelineEvent {
+            DiagnosticTimelineEvent(id: id, sessionId: 1, timestampMs: time, relativeMs: time, elapsedMs: nil, category: category, title: "e\(id)", detail: "", sourceFile: nil, sourceLine: nil, snapshotId: nil, stopGeneration: 1)
+        }
+        func sample(_ time: UInt64, _ megabytes: UInt64, gap: Bool = false) -> DiagnosticTelemetrySample {
+            DiagnosticTelemetrySample(sessionId: 1, timestampMs: time, relativeMs: time, processMemoryBytes: megabytes * 1_048_576, gcHeapBytes: 0, cpuPercentHundredths: 0, isGap: gap, gcGeneration: nil)
+        }
+        backend.setTimelineEvents([event(1, 1_000, .breakpoint), event(2, 3_500, .step), event(3, 9_000, .output)], for: 1)
+        backend.setTelemetrySamples([sample(900, 100), sample(3_000, 103), sample(3_400, 0, gap: true)], for: 1)
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.emit(.sessionUpdated(makeSnapshot(stage: .paused, stopGeneration: 1, activeFrameID: 100)))
+        await settleMainActor()
+        controller.refreshTimeline()
+        controller.refreshTelemetry()
+
+        controller.selectTimelineEvent(id: 1)
+        #expect(controller.selectedTimelineEventMemory == "100.0 MB")
+        controller.selectTimelineEvent(id: 2)
+        #expect(controller.selectedTimelineEventMemory == "103.0 MB (+3.0 MB)")
+        controller.selectTimelineEvent(id: 3)
+        #expect(controller.selectedTimelineEventMemory == nil)
+    }
+
     @Test("Diagnostic Tools events timeline filters, selects and merges live events")
     func diagnosticEventsTimeline() async {
         let backend = MockDebugBackend()
