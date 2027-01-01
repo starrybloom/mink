@@ -600,6 +600,19 @@ impl DebugOutputBatcher {
         event
     }
 
+    /// Records the "Debug session started" event at the session origin, so its
+    /// relative time is zero.
+    pub(crate) fn record_session_start(&self, session_id: u64, origin_ms: u64, detail: String) {
+        let event = lock(&self.inner.timeline_store).record_event(
+            session_id,
+            origin_ms,
+            DiagnosticEventCategory::Lifecycle,
+            "Debug session started",
+            detail,
+        );
+        self.inner.dispatch_immediate_timeline(event);
+    }
+
     /// Clears the console store and filters any queued batch. Returns the last
     /// cleared console sequence number so late batches can be ignored.
     pub(crate) fn clear_console(&self, session_id: u64) -> u64 {

@@ -48,6 +48,8 @@ pub type SessionLifecycleCallback =
 
 #[derive(Debug, Clone)]
 pub enum SessionLifecycleEvent {
+    /// The session was just added, before any adapter request (#849).
+    Registered,
     Running,
     Stopped,
     Continued,
@@ -1582,6 +1584,7 @@ impl DebugSessionManager {
         let lifecycle = lock(&self.lifecycle).clone();
         if let Some(listener) = &lifecycle {
             session.set_lifecycle_listener(Arc::clone(listener));
+            listener(&session, SessionLifecycleEvent::Registered);
         }
         let weak = Arc::downgrade(&session);
         session.bind_self(weak.clone());
