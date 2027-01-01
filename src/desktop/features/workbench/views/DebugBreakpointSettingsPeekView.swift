@@ -152,7 +152,9 @@ public struct DebugBreakpointSettingsPeekView: View {
             footerBar
         }
         .frame(width: panelWidth, alignment: .leading)
+        // As tall as its content up to maxHeight; only the body scrolls past that.
         .frame(maxHeight: maxHeight, alignment: .top)
+        .fixedSize(horizontal: false, vertical: true)
         .clipped()
         .background(MinkPalette.popoverSurface.color)
         .overlay {

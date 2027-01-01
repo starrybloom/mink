@@ -300,7 +300,7 @@ public struct WorkbenchToolbarView: View {
     /// Room kept at the trailing edge for the window's Search and More buttons.
     private static let windowButtonsWidth: CGFloat = 92
     /// The narrowest debug cluster; below this much room it starts over the title.
-    private static let minimumDebugClusterWidth: CGFloat = 620
+    private static let minimumDebugClusterWidth: CGFloat = 540
 
     /// Centred in the room after the workspace title and path (#881), never over
     /// Search and More. The cluster compacts to the width it is given (#868).
@@ -764,7 +764,11 @@ public struct WorkbenchToolbarView: View {
         let locationPath = trimmedWorkspaceLocationPath
         let showsLocationPath = !locationPath.isEmpty
         let showsSecondaryTitleLine = layout.showsBranch || showsLocationPath
-        let titleMaxWidth = max(24, layout.pillX - layout.titleX - 12)
+        // A debug session truncates the title before its toolbar would reach it (#868).
+        let debugTitleLimit = showsDebugToolbarCluster
+            ? width - Self.windowButtonsWidth - Self.minimumDebugClusterWidth - 12 - layout.titleX
+            : .greatestFiniteMagnitude
+        let titleMaxWidth = max(24, min(layout.pillX - layout.titleX - 12, debugTitleLimit))
 
         ZStack(alignment: .topLeading) {
             Rectangle()

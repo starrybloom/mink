@@ -175,16 +175,18 @@ public struct DebugToolbarClusterView: View {
             ViewThatFits(in: .horizontal) {
                 toolbarRow(width: proxy.size.width)
                 toolbarRow(width: min(proxy.size.width, DebugToolbarLayout.compactWidthThreshold))
-                toolbarRow(width: DebugToolbarLayout.inlineThreadSelectorMinWidth - 1)
+                // Narrow frames `XMmt9`/`baDkN`: the session shows by name alone.
+                toolbarRow(width: DebugToolbarLayout.compactWidthThreshold, shortSession: true)
+                toolbarRow(width: DebugToolbarLayout.inlineThreadSelectorMinWidth - 1, shortSession: true)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
         }
     }
 
-    private func toolbarRow(width: CGFloat) -> some View {
+    private func toolbarRow(width: CGFloat, shortSession: Bool = false) -> some View {
         let layout = DebugToolbarLayout(availableWidth: width, hasThreadSelector: showsThreadSelector)
         return HStack(spacing: 8) {
-            cluster(layout: layout)
+            cluster(layout: layout, shortSession: shortSession)
             if layout.showsInlineThreadSelector {
                 threadSelector(isCompact: layout.usesShortThreadLabel)
             }
@@ -194,9 +196,9 @@ public struct DebugToolbarClusterView: View {
         }
     }
 
-    private func cluster(layout: DebugToolbarLayout) -> some View {
+    private func cluster(layout: DebugToolbarLayout, shortSession: Bool) -> some View {
         HStack(spacing: 6) {
-            sessionSwitcherMenu
+            sessionSwitcherMenu(isShort: shortSession)
             toolbarDivider
             statusPill
             toolbarDivider
@@ -343,12 +345,12 @@ public struct DebugToolbarClusterView: View {
 
     // MARK: - Session Switcher (#126)
 
-    private var sessionSwitcherMenu: some View {
+    private func sessionSwitcherMenu(isShort: Bool) -> some View {
         HStack(spacing: 4) {
             Button {
                 isSessionSwitcherOpen.toggle()
             } label: {
-                sessionSwitcherLabel
+                sessionSwitcherLabel(isShort: isShort)
             }
             .buttonStyle(.plain)
             .help(sessionSwitcherHelpText)
@@ -522,7 +524,7 @@ public struct DebugToolbarClusterView: View {
         .accessibilityIdentifier("debug.toolbar.sessionSwitcher.unseenBadge")
     }
 
-    private var sessionSwitcherLabel: some View {
+    private func sessionSwitcherLabel(isShort: Bool) -> some View {
         HStack(spacing: 6) {
             if let session = activeSession {
                 MinkIcon(
@@ -540,7 +542,7 @@ public struct DebugToolbarClusterView: View {
                     .truncationMode(.tail)
                     .frame(maxWidth: 150, alignment: .leading)
 
-                if let pid = session.pid {
+                if !isShort, let pid = session.pid {
                     Text("PID \(String(pid))")
                         .font(MinkTypography.font(size: 11, weight: .regular, family: .monospaced))
                         .foregroundStyle(MinkPalette.sub.color)
@@ -548,7 +550,9 @@ public struct DebugToolbarClusterView: View {
                         .lineLimit(1)
                 }
 
-                ownershipPill(session.ownership)
+                if !isShort {
+                    ownershipPill(session.ownership)
+                }
             } else {
                 MinkIcon(.bug, size: 12, appliesBakedRotation: false, tint: MinkPalette.sub.color)
                     .accessibilityHidden(true)

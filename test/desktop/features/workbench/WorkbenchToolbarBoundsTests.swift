@@ -255,6 +255,11 @@ extension DesktopAppKitTestSuite {
                         #expect(!frame.intersects(button), "\(element.identifier ?? "") covers a window button at width \(width): \(frame) \(button)")
                     }
                 }
+                let title = try #require(elements["workbench.toolbar.title"], "missing title at width \(width)")
+                let cluster = try #require(elements["debug.toolbar.cluster"])
+                let titleFrame = relativeFrame(title, in: result.windowFrame)
+                let clusterFrame = relativeFrame(cluster, in: result.windowFrame)
+                #expect(!clusterFrame.intersects(titleFrame), "toolbar covers the title at width \(width): \(clusterFrame) \(titleFrame)")
                 if width <= 920 {
                     #expect(ids.contains("debug.toolbar.overflow"), "overflow missing at width \(width)")
                     #expect(!ids.contains("debug.toolbar.restart"), "restart should be in overflow at width \(width)")

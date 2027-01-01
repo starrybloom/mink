@@ -2494,8 +2494,10 @@ struct DebugEditorViewsTests {
         #expect(bottomInViewport(save) < lineY)
         #expect(bottomInViewport(cancel) < lineY)
         #expect(topInViewport(close) >= 12 - 1)
-        // Content-sized card: shorter than the viewport max height and footer pinned.
-        #expect(bottomInViewport(save) <= 300)
+        // Content-sized card: the footer ends just above the line, and the card does not
+        // stretch up to the viewport's top.
+        #expect(lineY - bottomInViewport(save) < 32)
+        #expect(topInViewport(close) > 100)
         #expect(topInViewport(save) >= topInViewport(error))
         #expect(topInViewport(cancel) >= topInViewport(error))
         #expect(bottomInViewport(save) >= topInViewport(save))

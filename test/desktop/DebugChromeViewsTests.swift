@@ -186,6 +186,14 @@ extension DesktopAppKitTestSuite {
             #expect(cleared == 1)
         }
 
+        @Test("Breakpoint Settings peek is only as tall as its content (#868)")
+        func breakpointPeekSizesToContent() throws {
+            let (controller, _) = makeControllerWithBackend()
+            let elements = audit(DebugBreakpointSettingsPeekView(controller: controller, maxHeight: 760), size: CGSize(width: 560, height: 800))
+            let container = try #require(elements.first { $0.identifier == "debug.bpPeek.container" })
+            #expect(container.frame.height < 400, "peek is \(container.frame.height) pt tall")
+        }
+
         @Test("A short Debug Console folds Application Input into one row (#542)")
         func shortConsoleCompactsApplicationInput() async {
             let (controller, backend) = makeControllerWithBackend()
