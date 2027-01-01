@@ -661,7 +661,7 @@ impl DebugState {
         is_unresolved: bool,
     ) -> CpuFrameSourceResolution {
         let session_current = || {
-            if lock(&self.finished_sessions).contains(&session_id) {
+            if lock(&self.ended_sessions).contains(&session_id) {
                 return false;
             }
             self.sessions.get_session(session_id).is_some_and(|session| {

@@ -279,6 +279,10 @@ impl ProfilerInner {
     fn record_module_load(&self, session_id: u64, parsed: ParsedModuleLoad) {
         let changed = {
             let mut state = self.state.lock().unwrap();
+            // A released session must not come back through a late event (#860).
+            if state.evicted.contains(&session_id) {
+                return;
+            }
             let symbols = session_symbols_mut(&mut state.symbols, session_id);
             let mut changed = true;
             if let Some(existing) = symbols.modules.get(&parsed.module_id).cloned() {
@@ -354,6 +358,9 @@ impl ProfilerInner {
             return;
         }
         let mut state = self.state.lock().unwrap();
+        if state.evicted.contains(&session_id) {
+            return;
+        }
         let symbols = session_symbols_mut(&mut state.symbols, session_id);
         let key = (identity.module_id, identity.method_token);
         let was_new = symbols
