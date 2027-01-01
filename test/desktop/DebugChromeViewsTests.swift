@@ -144,7 +144,7 @@ extension DesktopAppKitTestSuite {
             #expect(DiagnosticFormatting.formatTimelineTime(8378) == "00:08.378")
             #expect(DiagnosticFormatting.formatTimelineTime(8420) == "00:08.420")
             backend.setHistoricalSnapshots([DebugHistoricalSnapshot(snapshotID: 99, sessionID: 1, stopGeneration: 1, timestampMs: 8420, reason: .breakpoint)], for: 1)
-            backend.setTimelineEvents([DiagnosticTimelineEvent(id: 7, sessionId: 1, timestampMs: 8420, relativeMs: 8420, elapsedMs: 42, category: .breakpoint, title: "Breakpoint hit", detail: "OrderService.cs:25", sourceFile: "/ws/OrderService.cs", sourceLine: 25, snapshotId: 99)], for: 1)
+            backend.setTimelineEvents([DiagnosticTimelineEvent(id: 7, sessionId: 1, timestampMs: 8420, relativeMs: 8420, elapsedMs: 42, category: .breakpoint, title: "Breakpoint hit", detail: "OrderService.cs:25", sourceFile: "/ws/OrderService.cs", sourceLine: 25, snapshotId: 99, stopGeneration: 1)], for: 1)
             controller.focusDiagnosticToolsForPerfTip()
             let rendered = allText(in: audit(DebugDiagnosticToolsView(controller: controller), size: CGSize(width: 1080, height: 600)))
             #expect(rendered.contains("Events · CPU · Memory scoped to 42 ms interval"))
