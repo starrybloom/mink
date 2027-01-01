@@ -1238,6 +1238,12 @@ public protocol WorkspaceToolsProtocol: AnyObject, Sendable {
     func debugGetVariables(sessionId: UInt64, stopGeneration: UInt64, frameId: Int64, sourceFile: String?, pausedLine: UInt32?, sourceText: String?)  -> DebugVariablesSnapshot?
     
     /**
+     * Returns the current web-debugging browser/HTTPS readiness snapshot for
+     * a session (#825).
+     */
+    func debugGetWebLaunchState(sessionId: UInt64)  -> DebugWebLaunchSnapshot?
+    
+    /**
      * Returns historical snapshot navigation state for a session.
      */
     func debugHistoricalNavigationState(sessionId: UInt64)  -> HistoricalNavigationState
@@ -1306,6 +1312,12 @@ public protocol WorkspaceToolsProtocol: AnyObject, Sendable {
      * Queries one session's Diagnostic Tools timeline.
      */
     func debugQueryTimelineEvents(sessionId: UInt64, categories: [DiagnosticEventCategory], search: String?, rangeStartMs: UInt64?, rangeEndMs: UInt64?)  -> [DiagnosticTimelineEvent]
+    
+    /**
+     * Re-runs the bounded HTTPS development-certificate check for a session
+     * after manual recovery without modifying trust settings (#825).
+     */
+    func debugRecheckWebLaunchCertificate(sessionId: UInt64)  -> DebugWebLaunchSnapshot?
     
     /**
      * Removes a custom exception rule.
@@ -2121,6 +2133,20 @@ open func debugGetVariables(sessionId: UInt64, stopGeneration: UInt64, frameId: 
 }
     
     /**
+     * Returns the current web-debugging browser/HTTPS readiness snapshot for
+     * a session (#825).
+     */
+open func debugGetWebLaunchState(sessionId: UInt64) -> DebugWebLaunchSnapshot?  {
+    return try!  FfiConverterOptionTypeDebugWebLaunchSnapshot.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_get_web_launch_state(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(sessionId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Returns historical snapshot navigation state for a session.
      */
 open func debugHistoricalNavigationState(sessionId: UInt64) -> HistoricalNavigationState  {
@@ -2310,6 +2336,20 @@ open func debugQueryTimelineEvents(sessionId: UInt64, categories: [DiagnosticEve
         FfiConverterOptionString.lower(search),
         FfiConverterOptionUInt64.lower(rangeStartMs),
         FfiConverterOptionUInt64.lower(rangeEndMs),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Re-runs the bounded HTTPS development-certificate check for a session
+     * after manual recovery without modifying trust settings (#825).
+     */
+open func debugRecheckWebLaunchCertificate(sessionId: UInt64) -> DebugWebLaunchSnapshot?  {
+    return try!  FfiConverterOptionTypeDebugWebLaunchSnapshot.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_recheck_web_launch_certificate(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(sessionId),uniffiCallStatus
     )
 })
 }
@@ -4441,10 +4481,19 @@ public struct DebugLaunchRequest: Equatable, Hashable {
     public var diagnosticToolsEnabled: Bool
     public var bundledDebuggerDir: String?
     public var bundledHotReloadDir: String?
+    /**
+     * Immutable launch profile metadata used for web debugging (#825).
+     */
+    public var applicationUrl: String?
+    public var launchBrowser: Bool
+    public var launchUrl: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(projectPath: String, targetPath: String, programPath: String, workingDir: String, args: [String], env: [DebugEnvVar], configuration: String, framework: String?, profileName: String?, stopAtEntry: Bool, justMyCode: Bool, stepOverPropertiesAndOperators: Bool, hotReloadEnabled: Bool, diagnosticToolsEnabled: Bool, bundledDebuggerDir: String?, bundledHotReloadDir: String?) {
+    public init(projectPath: String, targetPath: String, programPath: String, workingDir: String, args: [String], env: [DebugEnvVar], configuration: String, framework: String?, profileName: String?, stopAtEntry: Bool, justMyCode: Bool, stepOverPropertiesAndOperators: Bool, hotReloadEnabled: Bool, diagnosticToolsEnabled: Bool, bundledDebuggerDir: String?, bundledHotReloadDir: String?, 
+        /**
+         * Immutable launch profile metadata used for web debugging (#825).
+         */applicationUrl: String? = nil, launchBrowser: Bool = false, launchUrl: String? = nil) {
         self.projectPath = projectPath
         self.targetPath = targetPath
         self.programPath = programPath
@@ -4461,6 +4510,9 @@ public struct DebugLaunchRequest: Equatable, Hashable {
         self.diagnosticToolsEnabled = diagnosticToolsEnabled
         self.bundledDebuggerDir = bundledDebuggerDir
         self.bundledHotReloadDir = bundledHotReloadDir
+        self.applicationUrl = applicationUrl
+        self.launchBrowser = launchBrowser
+        self.launchUrl = launchUrl
     }
 
     
@@ -4494,7 +4546,10 @@ public struct FfiConverterTypeDebugLaunchRequest: FfiConverterRustBuffer {
                 hotReloadEnabled: FfiConverterBool.read(from: &buf), 
                 diagnosticToolsEnabled: FfiConverterBool.read(from: &buf), 
                 bundledDebuggerDir: FfiConverterOptionString.read(from: &buf), 
-                bundledHotReloadDir: FfiConverterOptionString.read(from: &buf)
+                bundledHotReloadDir: FfiConverterOptionString.read(from: &buf), 
+                applicationUrl: FfiConverterOptionString.read(from: &buf), 
+                launchBrowser: FfiConverterBool.read(from: &buf), 
+                launchUrl: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -4515,6 +4570,9 @@ public struct FfiConverterTypeDebugLaunchRequest: FfiConverterRustBuffer {
         FfiConverterBool.write(value.diagnosticToolsEnabled, into: &buf)
         FfiConverterOptionString.write(value.bundledDebuggerDir, into: &buf)
         FfiConverterOptionString.write(value.bundledHotReloadDir, into: &buf)
+        FfiConverterOptionString.write(value.applicationUrl, into: &buf)
+        FfiConverterBool.write(value.launchBrowser, into: &buf)
+        FfiConverterOptionString.write(value.launchUrl, into: &buf)
     }
 }
 
@@ -5346,6 +5404,93 @@ public func FfiConverterTypeDebugWatchEntry_lift(_ buf: RustBuffer) throws -> De
 #endif
 @Sendable public func FfiConverterTypeDebugWatchEntry_lower(_ value: DebugWatchEntry) -> RustBuffer {
     return FfiConverterTypeDebugWatchEntry.lower(value)
+}
+
+
+/**
+ * One session-scoped web debugging readiness/HTTPS recovery snapshot (#825).
+ */
+public struct DebugWebLaunchSnapshot: Equatable, Hashable {
+    public var sessionId: UInt64
+    public var phase: DebugWebLaunchPhase
+    /**
+     * Resolved, validated HTTP(S) URL when one is selected.
+     */
+    public var url: String?
+    /**
+     * Clear non-blocking status/recovery text for inline display.
+     */
+    public var message: String
+    /**
+     * Manual recovery command for missing/untrusted certificates.
+     */
+    public var recoveryCommand: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(sessionId: UInt64, phase: DebugWebLaunchPhase, 
+        /**
+         * Resolved, validated HTTP(S) URL when one is selected.
+         */url: String?, 
+        /**
+         * Clear non-blocking status/recovery text for inline display.
+         */message: String, 
+        /**
+         * Manual recovery command for missing/untrusted certificates.
+         */recoveryCommand: String?) {
+        self.sessionId = sessionId
+        self.phase = phase
+        self.url = url
+        self.message = message
+        self.recoveryCommand = recoveryCommand
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension DebugWebLaunchSnapshot: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDebugWebLaunchSnapshot: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DebugWebLaunchSnapshot {
+        return
+            try DebugWebLaunchSnapshot(
+                sessionId: FfiConverterUInt64.read(from: &buf), 
+                phase: FfiConverterTypeDebugWebLaunchPhase.read(from: &buf), 
+                url: FfiConverterOptionString.read(from: &buf), 
+                message: FfiConverterString.read(from: &buf), 
+                recoveryCommand: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: DebugWebLaunchSnapshot, into buf: inout [UInt8]) {
+        FfiConverterUInt64.write(value.sessionId, into: &buf)
+        FfiConverterTypeDebugWebLaunchPhase.write(value.phase, into: &buf)
+        FfiConverterOptionString.write(value.url, into: &buf)
+        FfiConverterString.write(value.message, into: &buf)
+        FfiConverterOptionString.write(value.recoveryCommand, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDebugWebLaunchSnapshot_lift(_ buf: RustBuffer) throws -> DebugWebLaunchSnapshot {
+    return try FfiConverterTypeDebugWebLaunchSnapshot.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeDebugWebLaunchSnapshot_lower(_ value: DebugWebLaunchSnapshot) -> RustBuffer {
+    return FfiConverterTypeDebugWebLaunchSnapshot.lower(value)
 }
 
 
@@ -7252,6 +7397,8 @@ public struct LaunchProfileSummary: Equatable, Hashable {
     public var args: [String]
     public var argsDisplay: String
     public var applicationUrl: String?
+    public var launchBrowser: Bool
+    public var launchUrl: String?
     public var executablePath: String?
     public var environment: [LaunchEnvSummary]
     public var maskedEnvCount: UInt32
@@ -7259,7 +7406,7 @@ public struct LaunchProfileSummary: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(name: String, commandName: String, isDefault: Bool, detail: String, workingDirectory: String, workingDirectoryDisplay: String, rawCommandLineArgs: String, args: [String], argsDisplay: String, applicationUrl: String?, executablePath: String?, environment: [LaunchEnvSummary], maskedEnvCount: UInt32, validationError: LaunchProfileValidationError?) {
+    public init(name: String, commandName: String, isDefault: Bool, detail: String, workingDirectory: String, workingDirectoryDisplay: String, rawCommandLineArgs: String, args: [String], argsDisplay: String, applicationUrl: String?, launchBrowser: Bool, launchUrl: String?, executablePath: String?, environment: [LaunchEnvSummary], maskedEnvCount: UInt32, validationError: LaunchProfileValidationError?) {
         self.name = name
         self.commandName = commandName
         self.isDefault = isDefault
@@ -7270,6 +7417,8 @@ public struct LaunchProfileSummary: Equatable, Hashable {
         self.args = args
         self.argsDisplay = argsDisplay
         self.applicationUrl = applicationUrl
+        self.launchBrowser = launchBrowser
+        self.launchUrl = launchUrl
         self.executablePath = executablePath
         self.environment = environment
         self.maskedEnvCount = maskedEnvCount
@@ -7302,6 +7451,8 @@ public struct FfiConverterTypeLaunchProfileSummary: FfiConverterRustBuffer {
                 args: FfiConverterSequenceString.read(from: &buf), 
                 argsDisplay: FfiConverterString.read(from: &buf), 
                 applicationUrl: FfiConverterOptionString.read(from: &buf), 
+                launchBrowser: FfiConverterBool.read(from: &buf), 
+                launchUrl: FfiConverterOptionString.read(from: &buf), 
                 executablePath: FfiConverterOptionString.read(from: &buf), 
                 environment: FfiConverterSequenceTypeLaunchEnvSummary.read(from: &buf), 
                 maskedEnvCount: FfiConverterUInt32.read(from: &buf), 
@@ -7320,6 +7471,8 @@ public struct FfiConverterTypeLaunchProfileSummary: FfiConverterRustBuffer {
         FfiConverterSequenceString.write(value.args, into: &buf)
         FfiConverterString.write(value.argsDisplay, into: &buf)
         FfiConverterOptionString.write(value.applicationUrl, into: &buf)
+        FfiConverterBool.write(value.launchBrowser, into: &buf)
+        FfiConverterOptionString.write(value.launchUrl, into: &buf)
         FfiConverterOptionString.write(value.executablePath, into: &buf)
         FfiConverterSequenceTypeLaunchEnvSummary.write(value.environment, into: &buf)
         FfiConverterUInt32.write(value.maskedEnvCount, into: &buf)
@@ -12287,6 +12440,104 @@ public func FfiConverterTypeDebugStopReason_lift(_ buf: RustBuffer) throws -> De
 
 
 /**
+ * Phase of browser launch and HTTPS certificate recovery for a web debug
+ * session (#825).
+ */
+
+public enum DebugWebLaunchPhase: Equatable, Hashable {
+    
+    case waiting
+    case opened
+    case disabled
+    case failed
+    case untrustedCertificate
+    case missingCertificate
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension DebugWebLaunchPhase: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDebugWebLaunchPhase: FfiConverterRustBuffer {
+    typealias SwiftType = DebugWebLaunchPhase
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DebugWebLaunchPhase {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .waiting
+        
+        case 2: return .opened
+        
+        case 3: return .disabled
+        
+        case 4: return .failed
+        
+        case 5: return .untrustedCertificate
+        
+        case 6: return .missingCertificate
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: DebugWebLaunchPhase, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .waiting:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .opened:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .disabled:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .failed:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .untrustedCertificate:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .missingCertificate:
+            writeInt(&buf, Int32(6))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDebugWebLaunchPhase_lift(_ buf: RustBuffer) throws -> DebugWebLaunchPhase {
+    return try FfiConverterTypeDebugWebLaunchPhase.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeDebugWebLaunchPhase_lower(_ value: DebugWebLaunchPhase) -> RustBuffer {
+    return FfiConverterTypeDebugWebLaunchPhase.lower(value)
+}
+
+
+
+/**
  * Category of one Diagnostic Tools timeline event.
  */
 
@@ -12767,6 +13018,8 @@ public enum Event: Equatable, Hashable {
     )
     case debugHotReloadUpdated(HotReloadApplyResult
     )
+    case debugWebLaunchUpdated(DebugWebLaunchSnapshot
+    )
 
 
 
@@ -12864,6 +13117,9 @@ public struct FfiConverterTypeEvent: FfiConverterRustBuffer {
         )
         
         case 26: return .debugHotReloadUpdated(try FfiConverterTypeHotReloadApplyResult.read(from: &buf)
+        )
+        
+        case 27: return .debugWebLaunchUpdated(try FfiConverterTypeDebugWebLaunchSnapshot.read(from: &buf)
         )
         
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -13002,6 +13258,11 @@ public struct FfiConverterTypeEvent: FfiConverterRustBuffer {
         case let .debugHotReloadUpdated(v1):
             writeInt(&buf, Int32(26))
             FfiConverterTypeHotReloadApplyResult.write(v1, into: &buf)
+            
+        
+        case let .debugWebLaunchUpdated(v1):
+            writeInt(&buf, Int32(27))
+            FfiConverterTypeDebugWebLaunchSnapshot.write(v1, into: &buf)
             
         }
     }
@@ -14978,6 +15239,30 @@ fileprivate struct FfiConverterOptionTypeDebugVariablesSnapshot: FfiConverterRus
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeDebugVariablesSnapshot.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeDebugWebLaunchSnapshot: FfiConverterRustBuffer {
+    typealias SwiftType = DebugWebLaunchSnapshot?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeDebugWebLaunchSnapshot.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeDebugWebLaunchSnapshot.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }

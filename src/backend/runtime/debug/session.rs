@@ -37,6 +37,7 @@ type AttachLauncher =
     Arc<dyn Fn(&DebugAttachRequest, Option<&Path>) -> Result<DapClient, String> + Send + Sync>;
 type LaunchPreparer =
     Arc<dyn Fn(&DebugLaunchRequest, u64) -> Option<Vec<DebugEnvVar>> + Send + Sync>;
+type LaunchObserver = Arc<dyn Fn(&DebugLaunchRequest, u64) + Send + Sync>;
 
 /// Lifecycle notifications emitted by a session for runtime side effects.
 pub type SessionLifecycleCallback =
@@ -1383,6 +1384,7 @@ pub struct DebugSessionManager {
     launch_launcher: Mutex<Option<LaunchLauncher>>,
     attach_launcher: Mutex<Option<AttachLauncher>>,
     launch_preparer: Mutex<Option<LaunchPreparer>>,
+    launch_observer: Mutex<Option<LaunchObserver>>,
     lifecycle: Mutex<Option<SessionLifecycleCallback>>,
 }
 
@@ -1403,6 +1405,7 @@ impl DebugSessionManager {
             launch_launcher: Mutex::new(None),
             attach_launcher: Mutex::new(None),
             launch_preparer: Mutex::new(None),
+            launch_observer: Mutex::new(None),
             lifecycle: Mutex::new(None),
         }
     }
@@ -1453,6 +1456,13 @@ impl DebugSessionManager {
         + 'static,
     ) {
         *lock(&self.launch_preparer) = Some(Arc::new(preparer));
+    }
+
+    pub fn set_launch_observer(
+        &self,
+        observer: impl Fn(&DebugLaunchRequest, u64) + Send + Sync + 'static,
+    ) {
+        *lock(&self.launch_observer) = Some(Arc::new(observer));
     }
 
     pub fn set_lifecycle_listener(
@@ -1860,7 +1870,7 @@ impl DebugSessionManager {
             None,
             DebugSessionOwnership::Launched,
             Arc::new(client),
-            Some(request),
+            Some(request.clone()),
             None,
             hot_reload_supported,
             "Starting debug session...".to_string(),
@@ -1869,6 +1879,9 @@ impl DebugSessionManager {
             self.exceptions.clone(),
         ));
         self.insert_session(session.clone());
+        if let Some(observer) = lock(&self.launch_observer).clone() {
+            observer(&request, session_id);
+        }
 
         let init_result = session.client.initialize("coreclr");
         let capabilities = match init_result {
@@ -2688,6 +2701,20 @@ fn build_launch_arguments(request: &DebugLaunchRequest, hot_reload_dir: Option<&
         env.insert(
             "MINK_HOT_RELOAD_DIR".to_string(),
             json!(dir.to_string_lossy()),
+        );
+    }
+    if !env
+        .keys()
+        .any(|key| key.eq_ignore_ascii_case("ASPNETCORE_URLS"))
+        && let Some(application_url) = request
+            .application_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    {
+        env.insert(
+            "ASPNETCORE_URLS".to_string(),
+            json!(application_url),
         );
     }
     let mut arguments = Map::new();

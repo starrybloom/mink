@@ -610,6 +610,7 @@ pub(crate) fn flush_before_control_event(event: &crate::events::Event) {
         crate::events::Event::DebugSessionUpdated(_)
             | crate::events::Event::DebugExceptionPaused(_)
             | crate::events::Event::DebugBreakpointsUpdated(_)
+            | crate::events::Event::DebugWebLaunchUpdated(_)
     );
     if !control {
         return;
