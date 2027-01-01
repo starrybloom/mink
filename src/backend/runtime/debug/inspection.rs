@@ -355,37 +355,27 @@ fn into_stack_frame(
     }
 }
 
-/// Fetches the call stack for `thread_id`, classifying user frames versus
-/// framework/external code and optionally collapsing consecutive external
-/// frames into `[External Code]` rows.
+/// Classifies raw DAP frames and folds consecutive external frames into
+/// `[External Code]` rows when Just My Code hides them.
 #[allow(clippy::too_many_arguments)]
-pub fn fetch_call_stack(
-    session_id: u64,
+fn fold_call_stack(
+    raw_frames: Vec<RawDapStackFrame>,
     stop_generation: u64,
     thread_id: i64,
     workspace_root: &Path,
     just_my_code: bool,
     show_external_code: bool,
-    inspector: &dyn DapInspector,
-) -> Result<Vec<DebugStackFrame>, String> {
-    if inspector.current_stop_generation() != stop_generation {
-        return Err(stale_error(session_id, stop_generation));
-    }
-    let raw_frames = inspector.stack_trace(thread_id, 0, 0)?;
-    if inspector.current_stop_generation() != stop_generation {
-        return Err(stale_error(session_id, stop_generation));
-    }
-
+) -> Vec<DebugStackFrame> {
     let classified: Vec<ClassifiedFrame> = raw_frames
         .into_iter()
         .map(|frame| classify_frame(frame, workspace_root))
         .collect();
 
     if !just_my_code || show_external_code {
-        return Ok(classified
+        return classified
             .into_iter()
             .map(|frame| into_stack_frame(frame, stop_generation, thread_id))
-            .collect());
+            .collect();
     }
 
     let mut used_ids: HashSet<i64> = classified.iter().map(|frame| frame.raw.id).collect();
@@ -429,7 +419,98 @@ pub fn fetch_call_stack(
     if pending_external {
         push_external_row(&mut frames, &mut used_ids);
     }
-    Ok(frames)
+    frames
+}
+
+/// Fetches the call stack for `thread_id`, classifying user frames versus
+/// framework/external code and optionally collapsing consecutive external
+/// frames into `[External Code]` rows.
+#[allow(clippy::too_many_arguments)]
+pub fn fetch_call_stack(
+    session_id: u64,
+    stop_generation: u64,
+    thread_id: i64,
+    workspace_root: &Path,
+    just_my_code: bool,
+    show_external_code: bool,
+    inspector: &dyn DapInspector,
+) -> Result<Vec<DebugStackFrame>, String> {
+    if inspector.current_stop_generation() != stop_generation {
+        return Err(stale_error(session_id, stop_generation));
+    }
+    let raw_frames = inspector.stack_trace(thread_id, 0, 0)?;
+    if inspector.current_stop_generation() != stop_generation {
+        return Err(stale_error(session_id, stop_generation));
+    }
+    Ok(fold_call_stack(
+        raw_frames,
+        stop_generation,
+        thread_id,
+        workspace_root,
+        just_my_code,
+        show_external_code,
+    ))
+}
+
+fn stable_frame_key(raw_frames: &[RawDapStackFrame], thread_id: i64, frame_id: i64) -> String {
+    if let Some(index) = raw_frames.iter().position(|frame| frame.id == frame_id) {
+        let frame = &raw_frames[index];
+        let depth = raw_frames.len().saturating_sub(index + 1);
+        let module = derive_module_name(frame);
+        format!("frame:{thread_id}:{depth}:{module}:{}", frame.name.trim())
+    } else {
+        format!("frame:{thread_id}:missing:{frame_id}")
+    }
+}
+
+fn current_stack_frame_keys(raw_frames: &[RawDapStackFrame], thread_id: i64) -> HashSet<String> {
+    raw_frames
+        .iter()
+        .enumerate()
+        .map(|(index, frame)| {
+            let depth = raw_frames.len().saturating_sub(index + 1);
+            let module = derive_module_name(frame);
+            format!("frame:{thread_id}:{depth}:{module}:{}", frame.name.trim())
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone)]
+struct RawFrameVariables {
+    supports_set: bool,
+    scopes: Vec<(ScopeKind, Vec<RawDapVariable>)>,
+}
+
+fn load_raw_frame_variables(
+    session_id: u64,
+    stop_generation: u64,
+    frame_id: i64,
+    inspector: &dyn DapInspector,
+) -> Result<RawFrameVariables, String> {
+    if inspector.current_stop_generation() != stop_generation {
+        return Err(stale_error(session_id, stop_generation));
+    }
+    let scopes = inspector.scopes(frame_id)?;
+    if inspector.current_stop_generation() != stop_generation {
+        return Err(stale_error(session_id, stop_generation));
+    }
+    let supports_set = inspector.supports_set_variable();
+    let mut loaded = Vec::new();
+    for scope in scopes {
+        let kind = classify_scope(&scope.name);
+        if kind == ScopeKind::Other || scope.variables_reference == 0 {
+            continue;
+        }
+        let raw_variables = inspector.variables(scope.variables_reference, None, None)?;
+        if inspector.current_stop_generation() != stop_generation {
+            return Err(stale_error(session_id, stop_generation));
+        }
+        loaded.push((kind, raw_variables));
+    }
+    Ok(RawFrameVariables {
+        supports_set,
+        scopes: loaded,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -815,10 +896,18 @@ pub fn extract_autos_expressions(source_text: &str, paused_line: u32) -> Vec<Str
 }
 
 /// Tracks previous variable values across stops so changed values can be
-/// highlighted.
+/// highlighted. The last value from an earlier stop is stored separately from
+/// the current stop's value so repeated reads of one stop are stable.
 #[derive(Debug, Default)]
 pub struct VariableChangeTracker {
-    previous: Mutex<HashMap<(u64, String, String), String>>,
+    values: Mutex<HashMap<(u64, String, String), TrackedVariableValue>>,
+}
+
+#[derive(Debug)]
+struct TrackedVariableValue {
+    last_stop_generation: u64,
+    previous_stop_value: Option<String>,
+    current_value: String,
 }
 
 impl VariableChangeTracker {
@@ -826,11 +915,13 @@ impl VariableChangeTracker {
         Self::default()
     }
 
-    /// Records `value` for `(session_id, frame_scope_key, variable_path)` and
-    /// returns `true` when a previously seen value changed.
+    /// Records `value` for `(session_id, frame_scope_key, variable_path)` at
+    /// `stop_generation` and returns `true` when it differs from the value seen
+    /// at an earlier stop. Reading the same stop again returns the same result.
     pub fn record_value(
         &self,
         session_id: u64,
+        stop_generation: u64,
         frame_scope_key: &str,
         variable_path: &str,
         value: &str,
@@ -840,17 +931,51 @@ impl VariableChangeTracker {
             frame_scope_key.to_string(),
             variable_path.to_string(),
         );
-        super::lock(&self.previous)
-            .insert(key, value.to_string())
+        let mut values = super::lock(&self.values);
+        let entry = values.entry(key).or_insert_with(|| TrackedVariableValue {
+            last_stop_generation: stop_generation,
+            previous_stop_value: None,
+            current_value: value.to_string(),
+        });
+        if entry.last_stop_generation == stop_generation {
+            entry.current_value = value.to_string();
+        } else {
+            entry.previous_stop_value =
+                Some(std::mem::replace(&mut entry.current_value, value.to_string()));
+            entry.last_stop_generation = stop_generation;
+        }
+        entry
+            .previous_stop_value
+            .as_deref()
             .is_some_and(|old| old != value)
     }
 
+    /// Drops tracked frame values for `thread_id` whose stable frame key is no
+    /// longer present on the current raw stack. Watch/expand scopes are kept.
+    pub fn retain_frames(&self, session_id: u64, thread_id: i64, frame_keys: &HashSet<String>) {
+        let thread_prefix = format!("frame:{thread_id}:");
+        super::lock(&self.values).retain(|(id, scope_key, _), _| {
+            if *id != session_id {
+                return true;
+            }
+            let frame_key = scope_key
+                .strip_prefix("locals:")
+                .or_else(|| scope_key.strip_prefix("autos:"));
+            match frame_key {
+                Some(frame_key) if frame_key.starts_with(&thread_prefix) => {
+                    frame_keys.contains(frame_key)
+                }
+                _ => true,
+            }
+        });
+    }
+
     pub fn clear_session(&self, session_id: u64) {
-        super::lock(&self.previous).retain(|(id, _, _), _| *id != session_id);
+        super::lock(&self.values).retain(|(id, _, _), _| *id != session_id);
     }
 
     pub fn clear(&self) {
-        super::lock(&self.previous).clear();
+        super::lock(&self.values).clear();
     }
 }
 
@@ -884,88 +1009,83 @@ fn scope_slug(kind: ScopeKind) -> &'static str {
     }
 }
 
-/// Fetches Locals/Arguments/Return Value variables and builds Autos from
-/// source references while tracking value changes across stops. `source_text`
-/// is the live editor buffer when the file is open; `None` falls back to disk.
-#[allow(clippy::too_many_arguments)]
-pub fn fetch_variables(
-    session_id: u64,
-    stop_generation: u64,
-    frame_id: i64,
+fn autos_expressions_for(
     source_file: Option<&str>,
     paused_line: u32,
     source_text: Option<&str>,
+) -> Vec<String> {
+    let source = match source_text {
+        // Any live buffer, including an empty one, supersedes the disk copy.
+        Some(text) => Some(text.to_string()),
+        None => source_file.and_then(|path| fs::read_to_string(path).ok()),
+    };
+    source
+        .map(|text| extract_autos_expressions(&text, paused_line))
+        .unwrap_or_default()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_variables_snapshot(
+    session_id: u64,
+    stop_generation: u64,
+    frame_id: i64,
+    frame_key: &str,
+    raw: &RawFrameVariables,
+    extracted: &[String],
     tracker: &VariableChangeTracker,
     inspector: &dyn DapInspector,
 ) -> Result<DebugVariablesSnapshot, String> {
     if inspector.current_stop_generation() != stop_generation {
         return Err(stale_error(session_id, stop_generation));
     }
-    let scopes = inspector.scopes(frame_id)?;
-    if inspector.current_stop_generation() != stop_generation {
-        return Err(stale_error(session_id, stop_generation));
-    }
-
-    let supports_set = inspector.supports_set_variable();
-    let frame_scope_key = format!("locals:{frame_id}");
+    let supports_set = raw.supports_set;
+    let frame_scope_key = format!("locals:{frame_key}");
     let mut locals_nodes = Vec::new();
     let mut candidates: Vec<(DebugVariableNode, bool)> = Vec::new();
     let mut variable_index = 0usize;
 
-    for scope in scopes {
-        let kind = classify_scope(&scope.name);
-        if kind == ScopeKind::Other || scope.variables_reference == 0 {
-            continue;
-        }
-        let raw_variables = inspector.variables(scope.variables_reference, None, None)?;
-        if inspector.current_stop_generation() != stop_generation {
-            return Err(stale_error(session_id, stop_generation));
-        }
-        let slug = scope_slug(kind);
-        for raw in raw_variables {
-            let variable_path = format!("{slug}:{}", raw.name);
+    for (kind, raw_variables) in &raw.scopes {
+        let slug = scope_slug(*kind);
+        for variable in raw_variables {
+            let variable_path = format!("{slug}:{}", variable.name);
             let changed = tracker.record_value(
                 session_id,
+                stop_generation,
                 &frame_scope_key,
                 &variable_path,
-                &raw.value,
+                &variable.value,
             );
             let node = DebugVariableNode {
                 id: format!(
                     "local:{frame_id}:{slug}:{variable_index}:{}",
-                    raw.name
+                    variable.name
                 ),
-                name: raw.name.clone(),
-                value: raw.value,
-                type_name: raw.type_name.unwrap_or_default(),
-                evaluate_name: raw.evaluate_name.or(Some(raw.name.clone())),
-                variables_reference: raw.variables_reference,
-                has_children: raw.variables_reference != 0,
+                name: variable.name.clone(),
+                value: variable.value.clone(),
+                type_name: variable.type_name.clone().unwrap_or_default(),
+                evaluate_name: variable
+                    .evaluate_name
+                    .clone()
+                    .or_else(|| Some(variable.name.clone())),
+                variables_reference: variable.variables_reference,
+                has_children: variable.variables_reference != 0,
                 changed,
                 error_message: None,
-                can_set_value: supports_set && !raw.name.starts_with('$'),
+                can_set_value: supports_set && !variable.name.starts_with('$'),
             };
             variable_index += 1;
             locals_nodes.push(node.clone());
-            candidates.push((node, kind == ScopeKind::ReturnValue));
+            candidates.push((node, *kind == ScopeKind::ReturnValue));
         }
     }
 
-    let extracted = match source_text {
-        // Any live buffer, including an empty one, supersedes the disk copy.
-        Some(text) => extract_autos_expressions(text, paused_line),
-        None => source_file
-            .and_then(|path| fs::read_to_string(path).ok())
-            .map(|text| extract_autos_expressions(&text, paused_line))
-            .unwrap_or_default(),
-    };
     let extracted_set: HashSet<&str> = extracted.iter().map(String::as_str).collect();
     let in_scope_roots: HashSet<String> = candidates
         .iter()
         .filter(|(_, is_return)| !*is_return)
         .map(|(node, _)| node.name.clone())
         .collect();
-    let autos_scope_key = format!("autos:{frame_id}");
+    let autos_scope_key = format!("autos:{frame_key}");
     let mut autos_nodes = Vec::new();
     let mut seen_autos: HashSet<String> = HashSet::new();
 
@@ -982,6 +1102,7 @@ pub fn fetch_variables(
         }
         let changed = tracker.record_value(
             session_id,
+                stop_generation,
             &autos_scope_key,
             &candidate.name,
             &candidate.value,
@@ -992,13 +1113,12 @@ pub fn fetch_variables(
         autos_nodes.push(node);
     }
 
-    for expression in &extracted {
+    for expression in extracted {
         let root = expression.split('.').next().unwrap_or("");
-        if expression == "this" {
-            // Always safe to evaluate the implicit `this` receiver.
-        } else if !expression.contains('.') {
-            continue;
-        } else if root != "this" && !in_scope_roots.contains(root) {
+        if expression != "this"
+            && (!expression.contains('.')
+                || (root != "this" && !in_scope_roots.contains(root)))
+        {
             continue;
         }
         if seen_autos.contains(expression) {
@@ -1014,6 +1134,7 @@ pub fn fetch_variables(
         if let Ok(raw) = evaluated {
             let changed = tracker.record_value(
                 session_id,
+                stop_generation,
                 &autos_scope_key,
                 expression,
                 &raw.result,
@@ -1044,6 +1165,256 @@ pub fn fetch_variables(
         locals: locals_nodes,
         autos: autos_nodes,
     })
+}
+
+/// Fetches Locals/Arguments/Return Value variables and builds Autos from
+/// source references while tracking value changes across stops. `source_text`
+/// is the live editor buffer when the file is open; `None` falls back to disk.
+#[allow(clippy::too_many_arguments)]
+pub fn fetch_variables(
+    session_id: u64,
+    stop_generation: u64,
+    frame_id: i64,
+    source_file: Option<&str>,
+    paused_line: u32,
+    source_text: Option<&str>,
+    tracker: &VariableChangeTracker,
+    inspector: &dyn DapInspector,
+) -> Result<DebugVariablesSnapshot, String> {
+    let raw = load_raw_frame_variables(session_id, stop_generation, frame_id, inspector)?;
+    let frame_key = format!("legacy:{frame_id}");
+    let extracted = autos_expressions_for(source_file, paused_line, source_text);
+    build_variables_snapshot(
+        session_id,
+        stop_generation,
+        frame_id,
+        &frame_key,
+        &raw,
+        &extracted,
+        tracker,
+        inspector,
+    )
+}
+
+#[derive(Debug, Clone)]
+struct CachedFrameVariables {
+    raw: RawFrameVariables,
+    frame_key: String,
+    source_text: Option<String>,
+    paused_line: u32,
+    extracted: Vec<String>,
+    snapshot: DebugVariablesSnapshot,
+}
+
+#[derive(Debug, Default)]
+struct StopInspectionState {
+    raw_stacks: HashMap<(u64, u64, i64), Vec<RawDapStackFrame>>,
+    frame_variables: HashMap<(u64, u64, i64, i64), CachedFrameVariables>,
+}
+
+/// Per-stop adapter read cache shared by live inspection and historical
+/// snapshot capture. Holds the raw call stack per `(session, stop, thread)` and
+/// the variable load per `(session, stop, thread, frame)` so both readers get
+/// one adapter load and one result.
+#[derive(Debug, Default)]
+pub struct StopInspectionCache {
+    state: Mutex<StopInspectionState>,
+}
+
+impl StopInspectionCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn raw_stack_locked(
+        state: &mut StopInspectionState,
+        session_id: u64,
+        stop_generation: u64,
+        thread_id: i64,
+        inspector: &dyn DapInspector,
+    ) -> Result<Vec<RawDapStackFrame>, String> {
+        let key = (session_id, stop_generation, thread_id);
+        if let Some(cached) = state.raw_stacks.get(&key) {
+            return Ok(cached.clone());
+        }
+        if inspector.current_stop_generation() != stop_generation {
+            return Err(stale_error(session_id, stop_generation));
+        }
+        let frames = match inspector.stack_trace(thread_id, 0, 0) {
+            Ok(frames) => frames,
+            Err(error) => {
+                if inspector.current_stop_generation() != stop_generation {
+                    return Err(stale_error(session_id, stop_generation));
+                }
+                return Err(error);
+            }
+        };
+        if inspector.current_stop_generation() != stop_generation {
+            return Err(stale_error(session_id, stop_generation));
+        }
+        state.raw_stacks.insert(key, frames.clone());
+        Ok(frames)
+    }
+
+    /// Fetches and classifies the call stack using the cached raw stack.
+    #[allow(clippy::too_many_arguments)]
+    pub fn fetch_call_stack(
+        &self,
+        session_id: u64,
+        stop_generation: u64,
+        thread_id: i64,
+        workspace_root: &Path,
+        just_my_code: bool,
+        show_external_code: bool,
+        inspector: &dyn DapInspector,
+    ) -> Result<Vec<DebugStackFrame>, String> {
+        let mut state = self.state.lock().unwrap();
+        let raw = Self::raw_stack_locked(
+            &mut state,
+            session_id,
+            stop_generation,
+            thread_id,
+            inspector,
+        )?;
+        drop(state);
+        if inspector.current_stop_generation() != stop_generation {
+            return Err(stale_error(session_id, stop_generation));
+        }
+        Ok(fold_call_stack(
+            raw,
+            stop_generation,
+            thread_id,
+            workspace_root,
+            just_my_code,
+            show_external_code,
+        ))
+    }
+
+    /// Loads or reuses the variables snapshot for one session/stop/thread/frame.
+    /// A live buffer (`source_text: Some`) always wins over a disk-derived
+    /// cached snapshot; history reads (`None`) reuse a cached live result so
+    /// both views show identical Autos.
+    #[allow(clippy::too_many_arguments)]
+    pub fn load_variables(
+        &self,
+        session_id: u64,
+        stop_generation: u64,
+        thread_id: i64,
+        frame_id: i64,
+        source_file: Option<&str>,
+        paused_line: u32,
+        source_text: Option<&str>,
+        tracker: &VariableChangeTracker,
+        inspector: &dyn DapInspector,
+    ) -> Result<DebugVariablesSnapshot, String> {
+        let mut state = self.state.lock().unwrap();
+        if inspector.current_stop_generation() != stop_generation {
+            return Err(stale_error(session_id, stop_generation));
+        }
+        state
+            .raw_stacks
+            .retain(|(id, generation, _), _| *id != session_id || *generation == stop_generation);
+        state
+            .frame_variables
+            .retain(|(id, generation, _, _), _| {
+                *id != session_id || *generation == stop_generation
+            });
+
+        let raw_stack = match Self::raw_stack_locked(
+            &mut state,
+            session_id,
+            stop_generation,
+            thread_id,
+            inspector,
+        ) {
+            Ok(frames) => Some(frames),
+            Err(error) => {
+                if inspector.current_stop_generation() != stop_generation {
+                    return Err(error);
+                }
+                None
+            }
+        };
+        let frame_key = match raw_stack.as_deref() {
+            Some(raw_frames) => {
+                let current_keys = current_stack_frame_keys(raw_frames, thread_id);
+                tracker.retain_frames(session_id, thread_id, &current_keys);
+                stable_frame_key(raw_frames, thread_id, frame_id)
+            }
+            None => format!("frame:{thread_id}:missing:{frame_id}"),
+        };
+        let extracted = autos_expressions_for(source_file, paused_line, source_text);
+        let key = (session_id, stop_generation, thread_id, frame_id);
+        if let Some(cached) = state.frame_variables.get(&key).cloned() {
+            let same_paused_line = cached.paused_line == paused_line;
+            let same_frame_key = cached.frame_key == frame_key;
+            if same_frame_key && same_paused_line {
+                let request_live = source_text.is_some();
+                // History reads reuse a cached live-buffer result; live reads
+                // reuse only when the same text (or same expressions) applies.
+                if !request_live
+                    || cached.source_text == source_text.map(str::to_string)
+                    || cached.extracted == extracted
+                {
+                    return Ok(cached.snapshot);
+                }
+            }
+            let snapshot = build_variables_snapshot(
+                session_id,
+                stop_generation,
+                frame_id,
+                &frame_key,
+                &cached.raw,
+                &extracted,
+                tracker,
+                inspector,
+            )?;
+            state.frame_variables.insert(
+                key,
+                CachedFrameVariables {
+                    raw: cached.raw,
+                    frame_key,
+                    source_text: source_text.map(str::to_string),
+                    paused_line,
+                    extracted,
+                    snapshot: snapshot.clone(),
+                },
+            );
+            return Ok(snapshot);
+        }
+
+        let raw = load_raw_frame_variables(session_id, stop_generation, frame_id, inspector)?;
+        let snapshot = build_variables_snapshot(
+            session_id,
+            stop_generation,
+            frame_id,
+            &frame_key,
+            &raw,
+            &extracted,
+            tracker,
+            inspector,
+        )?;
+        state.frame_variables.insert(
+            key,
+            CachedFrameVariables {
+                raw,
+                frame_key,
+                source_text: source_text.map(str::to_string),
+                paused_line,
+                extracted,
+                snapshot: snapshot.clone(),
+            },
+        );
+        Ok(snapshot)
+    }
+
+    pub fn clear_session(&self, session_id: u64) {
+        let mut state = self.state.lock().unwrap();
+        state.raw_stacks.retain(|(id, _, _), _| *id != session_id);
+        state
+            .frame_variables
+            .retain(|(id, _, _, _), _| *id != session_id);
+    }
 }
 
 fn cycle_detected_node(variables_reference: u64) -> DebugVariableNode {
@@ -1117,7 +1488,7 @@ pub fn expand_variable_children(
     for (index, raw) in raw_variables.into_iter().enumerate() {
         let changed = tracker.record_value(
             session_id,
-            &scope_key,
+            stop_generation, &scope_key,
             &raw.name,
             &raw.value,
         );
@@ -1496,7 +1867,7 @@ pub fn evaluate_watches(
         let entry = match evaluation {
             Ok(raw) => {
                 let changed =
-                    tracker.record_value(session_id, &scope_key, "value", &raw.result);
+                    tracker.record_value(session_id, stop_generation, &scope_key, "value", &raw.result);
                 DebugWatchEntry {
                     id: item.id.clone(),
                     expression: item.expression.clone(),
@@ -1967,7 +2338,7 @@ impl PinnedDataTipStore {
                 Ok(raw) => {
                     let changed = tracker.record_value(
                         session_id,
-                        &format!("pinned:{}", anchor.id),
+                        stop_generation, &format!("pinned:{}", anchor.id),
                         "value",
                         &raw.result,
                     );
@@ -3214,7 +3585,7 @@ pub fn expand_variable_children_enriched(
         for (index, raw) in elements.into_iter().enumerate() {
             let index = offset + index;
             let label = format!("[{index}]");
-            let changed = tracker.record_value(session_id, &scope_key, &label, &raw.value);
+            let changed = tracker.record_value(session_id, stop_generation, &scope_key, &label, &raw.value);
             let mut node = debug_node_from_raw(
                 parent_variables_ref,
                 index,
@@ -3335,7 +3706,7 @@ pub fn expand_variable_children_enriched(
                         },
                     );
                     let label = format!("[{emitted}]");
-                    let changed = tracker.record_value(session_id, &scope_key, &label, &summary);
+                    let changed = tracker.record_value(session_id, stop_generation, &scope_key, &label, &summary);
                     nodes.push(DebugVariableNode {
                         id: format!("dict:{parent_variables_ref}:{emitted}"),
                         name: label,
@@ -3352,7 +3723,7 @@ pub fn expand_variable_children_enriched(
                 } else if let Some(val_raw) = value_field {
                     let label = format!("[{emitted}]");
                     let changed =
-                        tracker.record_value(session_id, &scope_key, &label, &val_raw.value);
+                        tracker.record_value(session_id, stop_generation, &scope_key, &label, &val_raw.value);
                     let mut node = debug_node_from_raw(
                         parent_variables_ref,
                         emitted,
@@ -3383,7 +3754,7 @@ pub fn expand_variable_children_enriched(
         let mut nodes = Vec::with_capacity(raw_variables.len());
         for (index, raw) in raw_variables.into_iter().enumerate() {
             let index = offset + index;
-            let changed = tracker.record_value(session_id, &scope_key, &raw.name, &raw.value);
+            let changed = tracker.record_value(session_id, stop_generation, &scope_key, &raw.name, &raw.value);
             let mut node = debug_node_from_raw(
                 parent_variables_ref,
                 index,
@@ -3418,7 +3789,7 @@ pub fn expand_variable_children_enriched(
             continue;
         }
         if raw.name == "Static members" {
-            let changed = tracker.record_value(session_id, &scope_key, &raw.name, &raw.value);
+            let changed = tracker.record_value(session_id, stop_generation, &scope_key, &raw.name, &raw.value);
             static_members.push(debug_node_from_raw(
                 parent_variables_ref,
                 index,
@@ -3428,7 +3799,7 @@ pub fn expand_variable_children_enriched(
                 None,
             ));
         } else if is_non_public_or_explicit_interface(&raw) {
-            let changed = tracker.record_value(session_id, &scope_key, &raw.name, &raw.value);
+            let changed = tracker.record_value(session_id, stop_generation, &scope_key, &raw.name, &raw.value);
             non_public_members.push(debug_node_from_raw(
                 parent_variables_ref,
                 index,
@@ -3438,7 +3809,7 @@ pub fn expand_variable_children_enriched(
                 None,
             ));
         } else {
-            let changed = tracker.record_value(session_id, &scope_key, &raw.name, &raw.value);
+            let changed = tracker.record_value(session_id, stop_generation, &scope_key, &raw.name, &raw.value);
             public_members.push(debug_node_from_raw(
                 parent_variables_ref,
                 index,

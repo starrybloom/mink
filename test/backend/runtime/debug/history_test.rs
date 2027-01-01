@@ -1,5 +1,5 @@
 use mink_runtime::debug::history::{HistoricalSnapshotStore, PerfTipTracker};
-use mink_runtime::debug::model::{DebugHistoricalSnapshot, DebugStopReason};
+use mink_runtime::debug::model::{DebugHistoricalSnapshot, DebugStopReason, DebugVariableNode};
 
 fn snapshot(
     session_id: u64,
@@ -152,13 +152,15 @@ fn historical_snapshots_evict_oldest_within_budget() {
 #[test]
 fn historical_snapshots_select_by_id_return_to_live_and_clear_session() {
     let mut store = HistoricalSnapshotStore::with_budget(4);
-    store.record_stop_snapshot(snapshot(1, 10, 1, 100, DebugStopReason::Breakpoint));
-    store.record_stop_snapshot(snapshot(1, 20, 2, 200, DebugStopReason::Step));
-    store.record_stop_snapshot(snapshot(1, 30, 3, 300, DebugStopReason::Pause));
-    store.record_stop_snapshot(snapshot(2, 99, 1, 400, DebugStopReason::Exception));
+    let first = store.record_stop_snapshot(snapshot(1, 0, 1, 100, DebugStopReason::Breakpoint));
+    let second = store.record_stop_snapshot(snapshot(1, 0, 2, 200, DebugStopReason::Step));
+    let third = store.record_stop_snapshot(snapshot(1, 0, 3, 300, DebugStopReason::Pause));
+    let other = store.record_stop_snapshot(snapshot(2, 0, 1, 400, DebugStopReason::Exception));
+    assert_eq!((first.snapshot_id, second.snapshot_id, third.snapshot_id), (1, 2, 3));
+    assert_eq!(other.snapshot_id, 1);
 
-    let selected = store.select_snapshot_by_id(1, 20).unwrap();
-    assert_eq!(selected.snapshot_id, 20);
+    let selected = store.select_snapshot_by_id(1, 2).unwrap();
+    assert_eq!(selected.snapshot_id, 2);
     assert_eq!(store.navigation_state(1).active_snapshot_index, Some(1));
     assert!(store.select_snapshot_by_id(1, 999).is_none());
     assert_eq!(store.navigation_state(1).active_snapshot_index, Some(1));
@@ -167,37 +169,42 @@ fn historical_snapshots_select_by_id_return_to_live_and_clear_session() {
     assert_eq!(live_state.active_snapshot_index, None);
     assert_eq!(store.navigation_state(1).active_snapshot_index, None);
 
-    assert_eq!(store.select_snapshot_by_id(1, 10).unwrap().snapshot_id, 10);
+    assert_eq!(store.select_snapshot_by_id(1, 1).unwrap().snapshot_id, 1);
     assert_eq!(store.navigation_state(1).active_snapshot_index, Some(0));
 
     // Recording a new stop evicts the oldest snapshot; if the evicted snapshot
     // was selected, navigation returns to live instead of pointing at a stale index.
-    store.record_stop_snapshot(snapshot(1, 40, 4, 400, DebugStopReason::Step));
+    let fourth = store.record_stop_snapshot(snapshot(1, 0, 4, 400, DebugStopReason::Step));
+    assert_eq!(fourth.snapshot_id, 4);
+    assert!(fourth.evicted_snapshot_ids.is_empty());
     assert_eq!(store.navigation_state(1).total_snapshots, 4);
     assert_eq!(store.navigation_state(1).active_snapshot_index, Some(0));
-    store.record_stop_snapshot(snapshot(1, 50, 5, 500, DebugStopReason::Step));
+    let fifth = store.record_stop_snapshot(snapshot(1, 0, 5, 500, DebugStopReason::Step));
+    assert_eq!(fifth.snapshot_id, 5);
+    assert_eq!(fifth.evicted_snapshot_ids, vec![1]);
     let after_eviction = store.navigation_state(1);
     assert_eq!(after_eviction.total_snapshots, 4);
     assert_eq!(after_eviction.evicted_count, 1);
     assert_eq!(after_eviction.active_snapshot_index, None);
 
-    assert_eq!(store.select_snapshot_by_id(1, 30).unwrap().snapshot_id, 30);
+    assert_eq!(store.select_snapshot_by_id(1, 3).unwrap().snapshot_id, 3);
     assert_eq!(store.navigation_state(1).active_snapshot_index, Some(1));
     let (_, next) = store.step_forward(1);
-    assert_eq!(next.unwrap().snapshot_id, 40);
+    assert_eq!(next.unwrap().snapshot_id, 4);
     let (_, next2) = store.step_forward(1);
-    assert_eq!(next2.unwrap().snapshot_id, 50);
+    assert_eq!(next2.unwrap().snapshot_id, 5);
     let (live, done) = store.step_forward(1);
     assert_eq!(live.active_snapshot_index, None);
     assert!(done.is_none());
 
     // A single snapshot cannot step backward from live; selecting it and
     // stepping forward returns to live.
-    store.record_stop_snapshot(snapshot(3, 100, 1, 100, DebugStopReason::Entry));
+    let single = store.record_stop_snapshot(snapshot(3, 0, 1, 100, DebugStopReason::Entry));
+    assert_eq!(single.snapshot_id, 1);
     let (single_state, single_prev) = store.step_backward(3);
     assert_eq!(single_state.active_snapshot_index, None);
     assert!(single_prev.is_none());
-    assert_eq!(store.select_snapshot_by_id(3, 100).unwrap().snapshot_id, 100);
+    assert_eq!(store.select_snapshot_by_id(3, single.snapshot_id).unwrap().snapshot_id, single.snapshot_id);
     assert_eq!(store.navigation_state(3).active_snapshot_index, Some(0));
     let (single_live, single_done) = store.step_forward(3);
     assert_eq!(single_live.active_snapshot_index, None);
@@ -209,7 +216,7 @@ fn historical_snapshots_select_by_id_return_to_live_and_clear_session() {
     assert_eq!(cleared.evicted_count, 0);
     assert_eq!(cleared.active_snapshot_index, None);
     assert_eq!(store.navigation_state(2).total_snapshots, 1);
-    assert_eq!(store.select_snapshot_by_id(2, 99).unwrap().snapshot_id, 99);
+    assert_eq!(store.select_snapshot_by_id(2, other.snapshot_id).unwrap().snapshot_id, other.snapshot_id);
 
     let unknown = store.navigation_state(42);
     assert_eq!(unknown.active_snapshot_index, None);
@@ -220,4 +227,38 @@ fn historical_snapshots_select_by_id_return_to_live_and_clear_session() {
         unknown.live_reverse_explanation,
         "Read-only historical snapshots captured at previous stops. True reverse execution is disabled because the active .NET debug adapter does not support runtime rewind."
     );
+}
+
+#[test]
+fn historical_snapshot_budget_trim_reports_evicted_ids_and_updates_variables() {
+    let mut store = HistoricalSnapshotStore::with_budget(4);
+    for generation in 1..=3u64 {
+        store.record_stop_snapshot(snapshot(1, 0, generation, generation * 100, DebugStopReason::Step));
+    }
+    let evicted = store.set_budget(1);
+    assert_eq!(evicted, vec![(1, 1), (1, 2)]);
+    let retained = store.list_snapshots(1);
+    assert_eq!(retained.len(), 1);
+    assert_eq!(retained[0].snapshot_id, 3);
+    assert_eq!(retained[0].stop_generation, 3);
+
+    let locals = vec![DebugVariableNode {
+        id: "local:1".to_string(),
+        name: "x".to_string(),
+        value: "130".to_string(),
+        type_name: "int".to_string(),
+        evaluate_name: Some("x".to_string()),
+        variables_reference: 0,
+        has_children: false,
+        changed: true,
+        error_message: None,
+        can_set_value: true,
+    }];
+    assert!(store.update_snapshot_variables(1, 3, &locals, &[]));
+    assert!(!store.update_snapshot_variables(1, 1, &locals, &[]));
+    let updated = store.select_snapshot_by_id(1, 3).unwrap();
+    assert_eq!(updated.locals.len(), 1);
+    assert_eq!(updated.locals[0].value, "130");
+    assert!(updated.locals[0].changed);
+    assert!(updated.autos.is_empty());
 }

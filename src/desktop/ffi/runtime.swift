@@ -4293,6 +4293,71 @@ public func FfiConverterTypeDebugHistoricalSnapshot_lift(_ buf: RustBuffer) thro
 
 
 /**
+ * Payload for [`crate::events::Event::DebugHistoricalSnapshotRecorded`] (#850).
+ */
+public struct DebugHistoricalSnapshotRecorded: Equatable, Hashable {
+    public var sessionId: UInt64
+    public var snapshotId: UInt64
+    public var timelineEventId: UInt64
+    public var navigationState: HistoricalNavigationState
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(sessionId: UInt64, snapshotId: UInt64, timelineEventId: UInt64, navigationState: HistoricalNavigationState) {
+        self.sessionId = sessionId
+        self.snapshotId = snapshotId
+        self.timelineEventId = timelineEventId
+        self.navigationState = navigationState
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension DebugHistoricalSnapshotRecorded: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDebugHistoricalSnapshotRecorded: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DebugHistoricalSnapshotRecorded {
+        return
+            try DebugHistoricalSnapshotRecorded(
+                sessionId: FfiConverterUInt64.read(from: &buf), 
+                snapshotId: FfiConverterUInt64.read(from: &buf), 
+                timelineEventId: FfiConverterUInt64.read(from: &buf), 
+                navigationState: FfiConverterTypeHistoricalNavigationState.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: DebugHistoricalSnapshotRecorded, into buf: inout [UInt8]) {
+        FfiConverterUInt64.write(value.sessionId, into: &buf)
+        FfiConverterUInt64.write(value.snapshotId, into: &buf)
+        FfiConverterUInt64.write(value.timelineEventId, into: &buf)
+        FfiConverterTypeHistoricalNavigationState.write(value.navigationState, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDebugHistoricalSnapshotRecorded_lift(_ buf: RustBuffer) throws -> DebugHistoricalSnapshotRecorded {
+    return try FfiConverterTypeDebugHistoricalSnapshotRecorded.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeDebugHistoricalSnapshotRecorded_lower(_ value: DebugHistoricalSnapshotRecorded) -> RustBuffer {
+    return FfiConverterTypeDebugHistoricalSnapshotRecorded.lower(value)
+}
+
+
+/**
  * Request to launch a .NET project under the debugger.
  */
 public struct DebugLaunchRequest: Equatable, Hashable {
@@ -12469,6 +12534,8 @@ public enum Event: Equatable, Hashable {
     )
     case debugTimelineEventAppended(DiagnosticTimelineEvent
     )
+    case debugHistoricalSnapshotRecorded(DebugHistoricalSnapshotRecorded
+    )
     case debugTelemetrySampled(DiagnosticTelemetrySample
     )
     case debugHotReloadUpdated(HotReloadApplyResult
@@ -12560,10 +12627,13 @@ public struct FfiConverterTypeEvent: FfiConverterRustBuffer {
         case 22: return .debugTimelineEventAppended(try FfiConverterTypeDiagnosticTimelineEvent.read(from: &buf)
         )
         
-        case 23: return .debugTelemetrySampled(try FfiConverterTypeDiagnosticTelemetrySample.read(from: &buf)
+        case 23: return .debugHistoricalSnapshotRecorded(try FfiConverterTypeDebugHistoricalSnapshotRecorded.read(from: &buf)
         )
         
-        case 24: return .debugHotReloadUpdated(try FfiConverterTypeHotReloadApplyResult.read(from: &buf)
+        case 24: return .debugTelemetrySampled(try FfiConverterTypeDiagnosticTelemetrySample.read(from: &buf)
+        )
+        
+        case 25: return .debugHotReloadUpdated(try FfiConverterTypeHotReloadApplyResult.read(from: &buf)
         )
         
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -12684,13 +12754,18 @@ public struct FfiConverterTypeEvent: FfiConverterRustBuffer {
             FfiConverterTypeDiagnosticTimelineEvent.write(v1, into: &buf)
             
         
-        case let .debugTelemetrySampled(v1):
+        case let .debugHistoricalSnapshotRecorded(v1):
             writeInt(&buf, Int32(23))
+            FfiConverterTypeDebugHistoricalSnapshotRecorded.write(v1, into: &buf)
+            
+        
+        case let .debugTelemetrySampled(v1):
+            writeInt(&buf, Int32(24))
             FfiConverterTypeDiagnosticTelemetrySample.write(v1, into: &buf)
             
         
         case let .debugHotReloadUpdated(v1):
-            writeInt(&buf, Int32(24))
+            writeInt(&buf, Int32(25))
             FfiConverterTypeHotReloadApplyResult.write(v1, into: &buf)
             
         }
