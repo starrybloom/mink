@@ -1592,11 +1592,51 @@ impl ExceptionSettingsStore {
             }
         };
         ExceptionCapabilities {
+            is_known: true,
             supports_thrown,
             supports_user_unhandled,
             supports_per_type_filters,
             explanation,
         }
+    }
+
+    /// Sets both exception break flags on every rule in `category` (#846).
+    /// Categories are matched case-insensitively; an empty category name and
+    /// a missing rule category both map to the CLR category.
+    pub fn set_category(
+        &mut self,
+        category: &str,
+        break_when_thrown: bool,
+        break_on_user_unhandled: bool,
+    ) -> Vec<ExceptionRule> {
+        let target = category.trim();
+        let target = if target.is_empty() {
+            CLR_EXCEPTION_CATEGORY
+        } else {
+            target
+        };
+        let mut changed = false;
+        for rule in &mut self.rules {
+            let rule_category = rule.category.trim();
+            let rule_category = if rule_category.is_empty() {
+                CLR_EXCEPTION_CATEGORY
+            } else {
+                rule_category
+            };
+            if rule_category.eq_ignore_ascii_case(target) {
+                if rule.break_when_thrown != break_when_thrown
+                    || rule.break_on_user_unhandled != break_on_user_unhandled
+                {
+                    changed = true;
+                }
+                rule.break_when_thrown = break_when_thrown;
+                rule.break_on_user_unhandled = break_on_user_unhandled;
+            }
+        }
+        if changed {
+            self.persist();
+        }
+        self.all_rules()
     }
 
     pub fn build_dap_exception_filters(&self, caps: &DapCapabilities) -> DapExceptionBreakpoints {

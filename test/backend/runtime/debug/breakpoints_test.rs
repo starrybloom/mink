@@ -914,6 +914,53 @@ fn exception_settings_defaults_persistence_custom_and_restore() {
     assert!(reloaded.get_rule("MyApp.CustomError").is_none());
 }
 
+#[test]
+fn exception_category_update_sets_every_rule_in_category_and_persists() {
+    let temp = TempDir::new("exception-category");
+    let mut store = ExceptionSettingsStore::new(temp.storage());
+    let updated = store.set_category("Common Language Runtime Exceptions", true, false);
+    assert_eq!(updated.len(), REQUIRED_EXCEPTIONS.len());
+    assert!(updated
+        .iter()
+        .all(|rule| rule.break_when_thrown && !rule.break_on_user_unhandled));
+    // Category matching is case-insensitive and empty categories map to CLR.
+    let disabled = store.set_category("common language runtime exceptions", false, true);
+    assert!(disabled
+        .iter()
+        .all(|rule| !rule.break_when_thrown && rule.break_on_user_unhandled));
+    let missing = store.set_category("Some Other Category", true, true);
+    assert!(missing
+        .iter()
+        .all(|rule| !rule.break_when_thrown && rule.break_on_user_unhandled));
+    // Global-only adapter sends the global thrown filter once rules are enabled.
+    store.set_category("", true, false);
+    let caps = DapCapabilities {
+        supports_exception_filter_options: false,
+        exception_breakpoint_filters: netcoredbg_like_caps().exception_breakpoint_filters,
+        ..Default::default()
+    };
+    let filters = store.build_dap_exception_filters(&caps);
+    assert_eq!(filters.filters, vec!["all".to_string()]);
+    assert!(filters.filter_options.is_empty());
+    let reloaded = ExceptionSettingsStore::new(temp.storage());
+    assert!(reloaded
+        .list_rules("")
+        .iter()
+        .all(|rule| rule.break_when_thrown && !rule.break_on_user_unhandled));
+}
+
+#[test]
+fn exception_capability_unknown_is_not_reported_as_unsupported() {
+    // compute_capabilities is only called with known adapter capabilities; the
+    // unknown state is produced by the tools layer without a session.
+    let temp = TempDir::new("exception-unknown");
+    let store = ExceptionSettingsStore::new(temp.storage());
+    let caps = store.compute_capabilities(&DapCapabilities::default());
+    assert!(caps.is_known);
+    assert!(!caps.supports_thrown);
+    assert!(caps.explanation.to_lowercase().contains("not support"));
+}
+
 fn netcoredbg_like_caps() -> DapCapabilities {
     DapCapabilities {
         supports_configuration_done: true,
@@ -949,6 +996,7 @@ fn exception_capabilities_and_filters_reflect_adapter_support_honestly() {
     let caps = netcoredbg_like_caps();
 
     let capabilities = store.compute_capabilities(&caps);
+    assert!(capabilities.is_known);
     assert!(capabilities.supports_thrown);
     assert!(capabilities.supports_user_unhandled);
     assert!(capabilities.supports_per_type_filters);
@@ -995,6 +1043,7 @@ fn exception_capabilities_and_filters_reflect_adapter_support_honestly() {
         ..Default::default()
     };
     let basic = store.compute_capabilities(&basic_caps);
+    assert!(basic.is_known);
     assert!(basic.supports_thrown);
     assert!(basic.supports_user_unhandled);
     assert!(!basic.supports_per_type_filters);
@@ -1018,6 +1067,7 @@ fn exception_capabilities_and_filters_reflect_adapter_support_honestly() {
     // Adapter advertising no exception filters explains unsupported redacted policy.
     let no_exception_caps = DapCapabilities::default();
     let none = store.compute_capabilities(&no_exception_caps);
+    assert!(none.is_known);
     assert!(!none.supports_thrown);
     assert!(!none.supports_user_unhandled);
     assert!(!none.supports_per_type_filters);
