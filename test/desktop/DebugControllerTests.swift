@@ -856,6 +856,11 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
         locked { expandResultsStorage[reference] = nodes }
     }
 
+    private var expandHandlerStorage: ((UInt64, UInt64, UInt64, [UInt64]) -> [DebugVariableNode])?
+    func setExpandHandler(_ handler: @escaping (UInt64, UInt64, UInt64, [UInt64]) -> [DebugVariableNode]) {
+        locked { expandHandlerStorage = handler }
+    }
+
     func setSetVariableHandler(
         _ handler: @escaping (UInt64, UInt64, UInt64, String, String) -> DebugVariableNode
     ) {
@@ -925,7 +930,7 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
         variablesReference: UInt64,
         ancestorRefs: [UInt64]
     ) -> [DebugVariableNode] {
-        locked {
+        let handler = locked { () -> ((UInt64, UInt64, UInt64, [UInt64]) -> [DebugVariableNode])? in
             expandCallsStorage.append(
                 ExpandCall(
                     sessionID: sessionID,
@@ -934,6 +939,12 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
                     ancestors: ancestorRefs
                 )
             )
+            return expandHandlerStorage
+        }
+        if let handler {
+            return handler(sessionID, stopGeneration, variablesReference, ancestorRefs)
+        }
+        return locked {
             if ancestorRefs.contains(variablesReference) {
                 return [DebugVariableNode(id: "cycle", name: "<cycle>", value: "", errorMessage: "Cycle detected")]
             }

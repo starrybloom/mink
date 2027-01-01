@@ -152,6 +152,7 @@ private struct DebugVariablesWindowContainer: View {
                     expansionErrors: controller.variableExpansionErrors,
                     setVariableError: controller.setVariableError,
                     isReadOnly: controller.isHistoricalMode,
+                    allowsAddWatch: !controller.isHistoricalMode,
                     accessibilityPrefix: accessibilityPrefix,
                     filterQuery: filterQuery,
                     hexadecimalDisplay: controller.hexadecimalDisplay,
@@ -171,6 +172,12 @@ private struct DebugVariablesWindowContainer: View {
                     },
                     onAddWatch: { expression in
                         controller.addWatch(expression)
+                    },
+                    onQuickWatch: { expression in
+                        controller.openQuickWatch(expression: expression)
+                    },
+                    onQuickWatchTargetChange: { expression in
+                        controller.setVariableGridQuickWatchExpression(expression)
                     },
                     onInspectVisualizer: { node in
                         controller.openVisualizer(for: node)

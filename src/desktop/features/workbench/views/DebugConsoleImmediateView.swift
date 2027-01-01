@@ -458,13 +458,14 @@ public struct DebugConsoleImmediateView: View {
                 DebugVariableRowContextMenu(
                     row: row,
                     canEdit: false,
-                    isReadOnly: controller.isHistoricalMode,
+                    allowsAddWatch: !controller.isHistoricalMode,
                     hexadecimalDisplay: controller.hexadecimalDisplay,
                     onInspectVisualizer: { controller.openVisualizer(for: $0) },
                     onAddWatch: { controller.addWatch($0) },
                     onCopy: DebugVariableTreeSupport.copyToPasteboard,
                     onToggleHexadecimalDisplay: { controller.hexadecimalDisplay.toggle() },
-                    onSetValue: nil
+                    onSetValue: nil,
+                    onQuickWatch: { controller.openQuickWatch(expression: $0) }
                 )
             }
             .accessibilityElement(children: .combine)

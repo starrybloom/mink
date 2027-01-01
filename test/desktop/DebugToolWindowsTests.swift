@@ -134,6 +134,94 @@ struct DebugToolWindowsTests {
         #expect(!nav.searching && nav.matches.isEmpty)
     }
 
+    @Test("Nested variable search enforces expansion and node budgets and skips unexpanded metadata groups (#866)")
+    func nestedSearchBudgetsAndGroups() async {
+        let root = DebugVariableNode(id: "root", name: "root", value: "", variablesReference: 1, hasChildren: true)
+        let (controller, backend) = attachPausedController(locals: [root])
+        let children = (0..<210).map { i in
+            DebugVariableNode(id: "c\(i)", name: "child\(i)", value: "", variablesReference: UInt64(100 + i), hasChildren: true)
+        }
+        backend.setExpandResult(children, forReference: 1)
+        for i in 0..<210 {
+            backend.setExpandResult([DebugVariableNode(id: "leaf\(i)", name: "leaf\(i)", value: "x")], forReference: UInt64(100 + i))
+        }
+        let expansionNav = DebugVariableNavigation()
+        expansionNav.query = "nomatch"
+        expansionNav.depth = 3
+        await expansionNav.find(roots: [root], controller: controller, backwards: false)
+        #expect(backend.expandCalls.count == DebugController.variableSearchExpandBudget)
+        #expect(expansionNav.limitMessage?.contains("200") == true)
+
+        let bigRoot = DebugVariableNode(id: "big", name: "big", value: "", variablesReference: 1, hasChildren: true)
+        let (nodeController, nodeBackend) = attachPausedController(locals: [bigRoot])
+        let many = (0..<100).map { i in
+            DebugVariableNode(id: "b\(i)", name: "b\(i)", value: "", variablesReference: UInt64(200 + i), hasChildren: true)
+        }
+        nodeBackend.setExpandResult(many, forReference: 1)
+        for i in 0..<100 {
+            nodeBackend.setExpandResult(
+                (0..<100).map { j in DebugVariableNode(id: "n\(i)-\(j)", name: "n", value: "x") },
+                forReference: UInt64(200 + i)
+            )
+        }
+        let nodeNav = DebugVariableNavigation()
+        nodeNav.query = "none"
+        nodeNav.depth = 3
+        await nodeNav.find(roots: [bigRoot], controller: nodeController, backwards: false)
+        #expect(nodeNav.limitMessage?.contains("2,000") == true)
+        #expect(nodeBackend.expandCalls.count < DebugController.variableSearchExpandBudget)
+
+        let groupRoot = DebugVariableNode(id: "groupRoot", name: "groupRoot", value: "", variablesReference: 1, hasChildren: true)
+        let privateGroup = DebugVariableNode(id: "np", name: "Non-Public members", value: "", variablesReference: 2, hasChildren: true)
+        let (groupController, groupBackend) = attachPausedController(locals: [groupRoot])
+        groupBackend.setExpandResult([privateGroup], forReference: 1)
+        groupBackend.setExpandResult([DebugVariableNode(id: "secret", name: "secret", value: "x")], forReference: 2)
+        let groupNav = DebugVariableNavigation()
+        groupNav.query = "secret"
+        groupNav.depth = 3
+        await groupNav.find(roots: [groupRoot], controller: groupController, backwards: false)
+        #expect(groupBackend.expandCalls.map(\.reference) == [1])
+        #expect(groupNav.matches.isEmpty)
+
+        groupController.expandVariable(reference: 2, ancestors: [1])
+        for _ in 0..<8 { await Task.yield() }
+        #expect(groupController.expandedVariableChildren[2]?.count == 1)
+        let expandCallsBeforeExpandedSearch = groupBackend.expandCalls.count
+        await groupNav.find(roots: [groupRoot], controller: groupController, backwards: false)
+        #expect(groupNav.matches.count == 1)
+        #expect(groupBackend.expandCalls.dropFirst(expandCallsBeforeExpandedSearch).map(\.reference) == [1])
+    }
+
+    @Test("Cancelling nested search drops late results within one adapter call (#866)")
+    func cancelNestedSearchDropsLateResult() async {
+        let root = DebugVariableNode(id: "root", name: "root", value: "", variablesReference: 1, hasChildren: true)
+        let (controller, backend) = attachPausedController(locals: [root])
+        backend.useQueuedCallExecutor()
+        let release = DispatchSemaphore(value: 0)
+        backend.setExpandHandler { _, _, _, _ in
+            _ = release.wait(timeout: .now() + 2)
+            return [DebugVariableNode(id: "hit", name: "secret", value: "x")]
+        }
+        let nav = DebugVariableNavigation()
+        nav.query = "secret"
+        nav.depth = 3
+        nav.submit(roots: [root], controller: controller)
+        for _ in 0..<200 {
+            if !backend.expandCalls.isEmpty { break }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(!backend.expandCalls.isEmpty)
+        #expect(nav.searching)
+        nav.cancelSearch()
+        release.signal()
+        try? await Task.sleep(for: .milliseconds(60))
+        #expect(!nav.searching)
+        #expect(!nav.completed)
+        #expect(nav.matches.isEmpty)
+        #expect(nav.limitMessage == nil)
+        #expect(controller.expandedVariableChildren.isEmpty)
+    }
+
     @Test("Search finds expanded children, formatted numbers and errors without following cycles")
     func searchVisibleVariables() {
         let list = DebugVariableNode(id: "list", name: "dinosaurs", value: "Count = 1", variablesReference: 7, hasChildren: true)
@@ -1092,6 +1180,39 @@ struct DebugToolWindowsTests {
         controller.promoteQuickWatchToWatch()
         #expect(controller.isQuickWatchOpen == false)
         #expect(controller.watches.contains { $0.expression == "order.Total" })
+    }
+
+    @Test("QuickWatch keeps values read-only while child Add Watch and row quick watch are available (#866)")
+    func quickWatchChildAddWatchAndGridTarget() {
+        let child = DebugVariableNode(
+            id: "child",
+            name: "count",
+            value: "7",
+            typeName: "int",
+            evaluateName: "order.Count",
+            canSetValue: true
+        )
+        let quickWatchTree = DebugVariablesTreeView(
+            nodes: [child], expandedChildren: [:], expandingRefs: [], expansionErrors: [:],
+            isReadOnly: true, allowsAddWatch: true, accessibilityPrefix: "debug.quickWatch",
+            onExpand: { _, _ in }, onCollapse: { _ in }, onAddWatch: { _ in }
+        )
+        #expect(quickWatchTree.isReadOnly)
+        #expect(quickWatchTree.allowsAddWatch)
+        let readOnlyTree = DebugVariablesTreeView(
+            nodes: [child], expandedChildren: [:], expandingRefs: [], expansionErrors: [:],
+            isReadOnly: true, accessibilityPrefix: "debug.locals",
+            onExpand: { _, _ in }, onCollapse: { _ in }, onAddWatch: { _ in }
+        )
+        #expect(!readOnlyTree.allowsAddWatch)
+
+        let (controller, _) = attachPausedController()
+        controller.setVariableGridQuickWatchExpression("  order.Total  ")
+        #expect(controller.variableGridQuickWatchExpression == "order.Total")
+        controller.openQuickWatch(expression: "order.Total")
+        #expect(controller.isQuickWatchOpen)
+        controller.dismissQuickWatch()
+        #expect(controller.variableGridQuickWatchExpression == nil)
     }
 
     // MARK: - 7. DebugConsoleImmediateView & Support (#824)
