@@ -1122,7 +1122,8 @@ public final class LiveDebugBackend: DebugBackend, @unchecked Sendable {
             sourceLine: frame.sourceLine,
             sourceColumn: frame.sourceColumn,
             isExternalCode: frame.isExternalCode,
-            hasSource: frame.hasSource
+            hasSource: frame.hasSource,
+            collapsedFrameCount: frame.collapsedFrameCount
         )
     }
 

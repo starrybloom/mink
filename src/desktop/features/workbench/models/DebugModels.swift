@@ -697,6 +697,8 @@ public struct DebugStackFrame: Identifiable, Sendable, Equatable, Hashable {
     public var sourceColumn: UInt32?
     public var isExternalCode: Bool
     public var hasSource: Bool
+    /// Frames folded into this `[External Code]` row; 0 for a real frame.
+    public var collapsedFrameCount: UInt32
 
     public var id: String {
         "\(stopGeneration)|\(threadID)|\(frameID)"
@@ -712,7 +714,8 @@ public struct DebugStackFrame: Identifiable, Sendable, Equatable, Hashable {
         sourceLine: UInt32? = nil,
         sourceColumn: UInt32? = nil,
         isExternalCode: Bool = false,
-        hasSource: Bool = false
+        hasSource: Bool = false,
+        collapsedFrameCount: UInt32 = 0
     ) {
         self.stopGeneration = stopGeneration
         self.threadID = threadID
@@ -724,6 +727,7 @@ public struct DebugStackFrame: Identifiable, Sendable, Equatable, Hashable {
         self.sourceColumn = sourceColumn
         self.isExternalCode = isExternalCode
         self.hasSource = hasSource
+        self.collapsedFrameCount = collapsedFrameCount
     }
 }
 

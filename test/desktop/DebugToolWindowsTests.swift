@@ -564,6 +564,113 @@ struct DebugToolWindowsTests {
         #expect(MinkTypography.measuredTextWidth("≥ 999.9 MB", font: font) <= 70)
     }
 
+    @Test("Call Stack keyboard moves focus without selecting, and Return never selects an external row (#875)")
+    func callStackKeyboardFocusAndActivation() {
+        let frames = [(100, false), (101, true), (102, true), (103, false)].map { id, external in
+            DebugStackFrame(
+                stopGeneration: 1, threadID: 10, frameID: Int64(id), moduleName: "ShopApp.dll",
+                methodSignature: "Frame\(id)()", isExternalCode: external, hasSource: false
+            )
+        }
+        let (controller, _) = attachPausedController(frames: frames)
+        func items() -> [DebugCallStackSupport.CallStackDisplayItem] {
+            DebugCallStackSupport.buildDisplayItems(
+                frames: controller.callStack,
+                activeFrame: controller.activeExecutionFrame,
+                selectedCallerFrame: controller.selectedCallerFrame,
+                showExternalCode: controller.showExternalCode
+            )
+        }
+        let rows = items().map(\.id)
+        let selected = controller.selectedFrameID
+        let start = DebugCallStackSupport.focusedRowID(explicit: nil, selected: rows.first, rows: rows)
+        let external = DebugCallStackSupport.movedRowID(from: start, by: 1, rows: rows)
+
+        #expect(external == rows[1])
+        #expect(DebugCallStackSupport.movedRowID(from: rows.first, by: -1, rows: rows) == rows.first)
+        #expect(DebugCallStackSupport.movedRowID(from: rows.last, by: 1, rows: rows) == rows.last)
+        #expect(controller.selectedFrameID == selected)
+        #expect(DebugCallStackSupport.focusedRowID(explicit: "gone", selected: rows[1], rows: rows) == rows[1])
+        #expect(DebugCallStackSupport.copyText(for: items()[1]) == "[External Code]")
+
+        DebugCallStackSupport.activate(items()[1], controller: controller)
+        #expect(controller.showExternalCode)
+        #expect(controller.selectedFrameID == selected)
+
+        DebugCallStackSupport.activate(items()[3], controller: controller)
+        #expect(controller.selectedFrameID == 103)
+    }
+
+    @Test("Call Stack list takes arrow keys and Return from a real window (#875)")
+    func callStackListKeyEvents() async throws {
+        let frames = [100, 101].map { id in
+            DebugStackFrame(
+                stopGeneration: 1, threadID: 10, frameID: Int64(id), moduleName: "ShopApp.dll",
+                methodSignature: "Frame\(id)()", hasSource: false
+            )
+        }
+        let (controller, _) = attachPausedController(frames: frames)
+        controller.selectFrame(100, navigateToSource: false)
+        let hosting = NSHostingView(rootView: DebugCallStackView(controller: controller))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 600, height: 300),
+            styleMask: [.titled], backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = hosting
+        window.makeKeyAndOrderFront(nil)
+        defer { window.close() }
+
+        func press(_ characters: String, keyCode: UInt16) async throws {
+            let event = try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, characters: characters,
+                charactersIgnoringModifiers: characters, isARepeat: false, keyCode: keyCode
+            ))
+            window.sendEvent(event)
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        // Click the first row to put keyboard focus in the list.
+        try await Task.sleep(for: .milliseconds(200))
+        let point = hosting.convert(NSPoint(x: 100, y: 75), to: nil)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let click = try #require(NSEvent.mouseEvent(
+                with: type, location: point, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            ))
+            window.sendEvent(click)
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        let before = controller.selectedFrameID
+
+        try await press("\u{F701}", keyCode: 125)
+        #expect(controller.selectedFrameID == before)
+        try await press("\r", keyCode: 36)
+        #expect(controller.selectedFrameID == 101)
+    }
+
+    @Test("Call Stack header counts folded external frames from every source (#880)")
+    func callStackHiddenCounts() {
+        func frame(_ id: Int64, external: Bool = false, folded: UInt32 = 0) -> DebugStackFrame {
+            DebugStackFrame(
+                stopGeneration: 1, threadID: 10, frameID: id, moduleName: "", methodSignature: "F\(id)()",
+                isExternalCode: external, collapsedFrameCount: folded
+            )
+        }
+        func summary(_ frames: [DebugStackFrame], showExternalCode: Bool = false) -> String {
+            DebugCallStackSupport.frameCountSummary(DebugCallStackSupport.buildDisplayItems(
+                frames: frames, activeFrame: nil, selectedCallerFrame: nil, showExternalCode: showExternalCode
+            ))
+        }
+        let folded = [frame(1), frame(-1, external: true, folded: 14), frame(2), frame(-2, external: true, folded: 6)]
+        #expect(summary(folded) == "2 frames · 20 external hidden")
+        #expect(summary([frame(-1, external: true, folded: 9)]) == "0 frames · 9 external hidden")
+        let real = [frame(1), frame(2, external: true), frame(3, external: true)]
+        #expect(summary(real) == "1 frame · 2 external hidden")
+        #expect(summary(real, showExternalCode: true) == "3 frames")
+        #expect(summary([frame(1), frame(2)]) == "2 frames")
+    }
+
     @Test("Selecting caller frame and thread updates DebugController inspection")
     func callStackAndThreadSelectionBindings() {
         let topFrame = DebugStackFrame(
