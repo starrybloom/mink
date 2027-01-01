@@ -1088,6 +1088,7 @@ public struct MemoryHeapTypeRow: Identifiable, Sendable, Equatable, Hashable {
     public var count: UInt64
     public var shallowSizeBytes: UInt64
     public var inclusiveSizeBytes: UInt64
+    public var inclusiveIsPartial: Bool
     public var countDiff: Int64
     public var sizeDiff: Int64
     public var isNewType: Bool
@@ -1101,6 +1102,7 @@ public struct MemoryHeapTypeRow: Identifiable, Sendable, Equatable, Hashable {
         count: UInt64 = 0,
         shallowSizeBytes: UInt64 = 0,
         inclusiveSizeBytes: UInt64 = 0,
+        inclusiveIsPartial: Bool = false,
         countDiff: Int64 = 0,
         sizeDiff: Int64 = 0,
         isNewType: Bool = false,
@@ -1111,11 +1113,33 @@ public struct MemoryHeapTypeRow: Identifiable, Sendable, Equatable, Hashable {
         self.count = count
         self.shallowSizeBytes = shallowSizeBytes
         self.inclusiveSizeBytes = inclusiveSizeBytes
+        self.inclusiveIsPartial = inclusiveIsPartial
         self.countDiff = countDiff
         self.sizeDiff = sizeDiff
         self.isNewType = isNewType
         self.isSystemType = isSystemType
         self.pathsToRoot = pathsToRoot
+    }
+}
+
+/// The viewed ended session was evicted because another one ended (#860).
+public struct ClearedDebugSession: Sendable, Equatable {
+    public var cleared: DebugSessionSnapshot
+    /// The ended session Rust kept instead. Nil until Swift has seen it end.
+    public var kept: DebugSessionSnapshot?
+
+    public static let title = "Session data cleared"
+
+    public var message: String {
+        let reason = kept.map { "\(Self.name($0)) ended" } ?? "another session ended"
+        return "\(Self.name(cleared)) was cleared because \(reason). Mink keeps data for one ended session."
+    }
+
+    /// Includes the PID because a restart gives two sessions the same name.
+    public static func name(_ session: DebugSessionSnapshot) -> String {
+        let project = session.projectName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = project.isEmpty ? session.processName : project
+        return session.pid.map { "\(name) (PID \($0))" } ?? name
     }
 }
 
@@ -1130,6 +1154,9 @@ public struct MemorySnapshotSummary: Identifiable, Sendable, Equatable, Hashable
     public var heapBytesDiff: Int64
     public var status: String
     public var errorMessage: String?
+    /// The snapshot Rust dropped to stay at the per-session cap. Set only on the
+    /// result of the capture that dropped it.
+    public var removedSnapshotID: UInt64?
 
     public var id: UInt64 { snapshotID }
 
@@ -1143,7 +1170,8 @@ public struct MemorySnapshotSummary: Identifiable, Sendable, Equatable, Hashable
         objectsDiff: Int64 = 0,
         heapBytesDiff: Int64 = 0,
         status: String = "failed",
-        errorMessage: String? = nil
+        errorMessage: String? = nil,
+        removedSnapshotID: UInt64? = nil
     ) {
         self.snapshotID = snapshotID
         self.sessionID = sessionID
@@ -1155,6 +1183,7 @@ public struct MemorySnapshotSummary: Identifiable, Sendable, Equatable, Hashable
         self.heapBytesDiff = heapBytesDiff
         self.status = status
         self.errorMessage = errorMessage
+        self.removedSnapshotID = removedSnapshotID
     }
 }
 

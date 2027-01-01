@@ -1173,6 +1173,7 @@ public final class LiveDebugBackend: DebugBackend, @unchecked Sendable {
             count: row.count,
             shallowSizeBytes: row.shallowSizeBytes,
             inclusiveSizeBytes: row.inclusiveSizeBytes,
+            inclusiveIsPartial: row.inclusiveIsPartial,
             countDiff: row.countDiff,
             sizeDiff: row.sizeDiff,
             isNewType: row.isNewType,
@@ -1194,7 +1195,8 @@ public final class LiveDebugBackend: DebugBackend, @unchecked Sendable {
             objectsDiff: memorySummary.objectsDiff,
             heapBytesDiff: memorySummary.heapBytesDiff,
             status: memorySummary.status,
-            errorMessage: memorySummary.errorMessage
+            errorMessage: memorySummary.errorMessage,
+            removedSnapshotID: memorySummary.removedSnapshotId
         )
     }
 
