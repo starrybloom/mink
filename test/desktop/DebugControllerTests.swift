@@ -5146,6 +5146,54 @@ struct DebugSessionCacheTests {
         #expect(controller.consoleEntries.isEmpty)
     }
 
+    @Test("Clearing the viewed session says so and waits for the user")
+    func clearedViewedSessionDoesNotSwitch() async {
+        let backend = MockDebugBackend()
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.emit(.sessionUpdated(makeSnapshot(sessionID: 1, stage: .running)))
+        backend.emit(.sessionUpdated(makeSnapshot(sessionID: 1, stage: .exited)))
+        backend.emit(.sessionUpdated(makeSnapshot(sessionID: 2, stage: .running)))
+        await settle()
+        controller.selectSession(sessionID: 1)
+        backend.emit(.sessionUpdated(makeSnapshot(sessionID: 2, stage: .exited)))
+        backend.emit(.sessionEvicted(sessionID: 1))
+        await settle()
+
+        #expect(controller.activeSessionID == nil)
+        #expect(controller.sessions.map(\.sessionId) == [2])
+        #expect(controller.clearedSession?.cleared.sessionId == 1)
+        #expect(controller.clearedSession?.kept?.sessionId == 2)
+        #expect(controller.clearedSession?.message.hasSuffix("Mink keeps data for one ended session.") == true)
+
+        controller.selectSession(sessionID: 2)
+        #expect(controller.clearedSession == nil)
+        #expect(controller.activeSessionID == 2)
+    }
+
+    @Test("Stops without saved history say so once they can no longer be capturing")
+    func missingSnapshotMarksOnlyFinishedStops() async {
+        let backend = MockDebugBackend()
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.emit(.sessionUpdated(makeSnapshot(sessionID: 1, stage: .paused)))
+        let first = makeTimelineEvent(id: 1, relativeMs: 10, category: .breakpoint, title: "Breakpoint hit")
+        let latest = makeTimelineEvent(id: 2, relativeMs: 20, category: .step, title: "Step completed")
+        let output = makeTimelineEvent(id: 3, relativeMs: 30, category: .output, title: "Output")
+        for event in [first, latest, output] {
+            backend.emit(.timelineEventAppended(event))
+        }
+        await settle()
+
+        #expect(controller.isMissingHistoricalSnapshot(first))
+        #expect(!controller.isMissingHistoricalSnapshot(latest))
+        #expect(!controller.isMissingHistoricalSnapshot(output))
+
+        backend.emit(.sessionUpdated(makeSnapshot(sessionID: 1, stage: .running)))
+        await settle()
+        #expect(controller.isMissingHistoricalSnapshot(latest))
+    }
+
     @Test("A saved snapshot links its timeline event and updates history navigation")
     func recordedSnapshotLinksTimelineEvent() async {
         let backend = MockDebugBackend()

@@ -314,6 +314,7 @@ public struct DebugDiagnosticToolsView: View {
         .background(MinkPalette.canvas.color)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("debug.diagnostics.view")
+        .showsClearedSession(controller)
     }
 
     // MARK: - Header Toolbar
@@ -898,12 +899,20 @@ public struct DebugDiagnosticToolsView: View {
                     .font(MinkTypography.font(for: .label))
                     .foregroundStyle(isSelected ? MinkPalette.onSelected.color : MinkPalette.ink.color)
                     .lineLimit(1)
-                if !event.detail.isEmpty {
-                    Text(event.detail)
-                        .font(MinkTypography.font(size: 11, weight: .regular, family: .monospaced))
-                        .foregroundStyle(isSelected ? MinkPalette.onSelectedSecondary.color : MinkPalette.sub.color)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+                let isMissingSnapshot = controller.isMissingHistoricalSnapshot(event)
+                if !event.detail.isEmpty || isMissingSnapshot {
+                    HStack(spacing: 0) {
+                        Text(event.detail)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        // Keeps its width so the detail truncates first.
+                        if isMissingSnapshot {
+                            Text(event.detail.isEmpty ? "No snapshot available" : " · No snapshot available")
+                                .fixedSize()
+                        }
+                    }
+                    .font(MinkTypography.font(size: 11, weight: .regular, family: .monospaced))
+                    .foregroundStyle(isSelected ? MinkPalette.onSelectedSecondary.color : MinkPalette.sub.color)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
