@@ -2,6 +2,7 @@ import AppKit
 import CoreGraphics
 import Foundation
 import ImageIO
+import MinkDesignSystem
 import SnapshotMetrics
 import SwiftUI
 import Testing
@@ -163,6 +164,8 @@ struct VisualSnapshotHarness {
     ) throws -> CGImage {
         AccessibilityAuditHelper.drainMainRunLoopStop()
         _ = NSApplication.shared
+        // This host skips the app delegate, which registers the bundled fonts in the app.
+        MinkTypography.registerBundledFonts()
 
         let colorScheme: ColorScheme = appearance == .darkAqua ? .dark : .light
         let wrapped = view
