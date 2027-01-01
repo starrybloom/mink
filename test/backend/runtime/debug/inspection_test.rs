@@ -1766,7 +1766,9 @@ fn debug_console_store_bounds_ring_buffer_filters_and_tracks_history() {
     // Sessions have independent ring buffers and monotonic sequence numbers.
     let other = store.append(console_entry(2, DebugConsoleCategory::Stdout, "other"));
     assert_eq!(other.seq, 1);
-    store.clear(1);
+    assert_eq!(store.evicted_count(1), 2);
+    assert_eq!(store.clear(1), 5);
+    assert_eq!(store.evicted_count(1), 0);
     assert!(store.query(1, None, None).is_empty());
     assert_eq!(store.query(2, None, None).len(), 1);
     let after_clear = store.append(console_entry(1, DebugConsoleCategory::Stdout, "six"));

@@ -23,6 +23,7 @@ pub mod hot_reload;
 pub mod inspection;
 pub mod memory_snapshot;
 pub mod model;
+pub mod output;
 pub mod processes;
 pub mod profiler;
 pub mod resolver;
@@ -42,6 +43,7 @@ use inspection::{
     StopInspectionCache, VariableChangeTracker, VirtualVariableStore, WatchStore,
 };
 use memory_snapshot::MemorySnapshotManager;
+use output::DebugOutputBatcher;
 use profiler::CpuProfiler;
 use session::{DebugSession, DebugSessionManager, SessionLifecycleEvent};
 
@@ -325,6 +327,7 @@ pub(crate) struct DebugState {
     pub(crate) hot_reload: Arc<HotReloadSession>,
     pub(crate) exception_settings: Arc<Mutex<ExceptionSettingsStore>>,
     pub(crate) stop_cache: Arc<StopInspectionCache>,
+    pub(crate) output_batcher: DebugOutputBatcher,
     finished_sessions: Arc<Mutex<HashSet<u64>>>,
     telemetry_pids: Arc<Mutex<HashMap<u64, u32>>>,
 }
@@ -333,6 +336,10 @@ impl DebugState {
     pub(crate) fn new(workspace_path: String, storage_dir: PathBuf) -> Self {
         let sessions = Arc::new(DebugSessionManager::new(&workspace_path, &storage_dir));
         let exception_settings = sessions.exception_settings();
+        let console_store = new_shared(DebugConsoleStore::new());
+        let timeline_store = new_shared(EventsTimelineStore::default());
+        let output_batcher =
+            DebugOutputBatcher::new(Arc::clone(&console_store), Arc::clone(&timeline_store));
         let state = Self {
             workspace_path,
             storage_dir: storage_dir.clone(),
@@ -341,16 +348,17 @@ impl DebugState {
             virtual_variables: Arc::new(VirtualVariableStore::new()),
             watch_store: WatchStore::new(&storage_dir),
             pinned_datatips: PinnedDataTipStore::new(&storage_dir),
-            console_store: new_shared(DebugConsoleStore::new()),
+            console_store,
             perftip_tracker: new_shared(PerfTipTracker::new()),
             history_store: new_shared(HistoricalSnapshotStore::new()),
-            timeline_store: new_shared(EventsTimelineStore::default()),
+            timeline_store,
             telemetry: Arc::new(TelemetryCollector::new()),
             profiler: Arc::new(CpuProfiler::new()),
             memory_snapshots: Arc::new(MemorySnapshotManager::new()),
             hot_reload: Arc::new(HotReloadSession::new()),
             exception_settings,
             stop_cache: Arc::new(StopInspectionCache::new()),
+            output_batcher,
             finished_sessions: new_shared(HashSet::new()),
             telemetry_pids: new_shared(HashMap::new()),
         };
@@ -372,7 +380,6 @@ impl DebugState {
             workspace_path: self.workspace_path.clone(),
             change_tracker: Arc::clone(&self.change_tracker),
             virtual_variables: Arc::clone(&self.virtual_variables),
-            console_store: Arc::clone(&self.console_store),
             perftip_tracker: Arc::clone(&self.perftip_tracker),
             history_store: Arc::clone(&self.history_store),
             timeline_store: Arc::clone(&self.timeline_store),
@@ -381,6 +388,7 @@ impl DebugState {
             hot_reload: Arc::clone(&self.hot_reload),
             exception_settings: Arc::clone(&self.exception_settings),
             stop_cache: Arc::clone(&self.stop_cache),
+            output_batcher: self.output_batcher.clone(),
             finished_sessions: Arc::clone(&self.finished_sessions),
             telemetry_pids: Arc::clone(&self.telemetry_pids),
         }
@@ -689,7 +697,6 @@ struct DebugEventSink {
     workspace_path: String,
     change_tracker: Arc<VariableChangeTracker>,
     virtual_variables: Arc<VirtualVariableStore>,
-    console_store: Arc<Mutex<DebugConsoleStore>>,
     perftip_tracker: Arc<Mutex<PerfTipTracker>>,
     history_store: Arc<Mutex<HistoricalSnapshotStore>>,
     timeline_store: Arc<Mutex<EventsTimelineStore>>,
@@ -698,6 +705,7 @@ struct DebugEventSink {
     hot_reload: Arc<HotReloadSession>,
     exception_settings: Arc<Mutex<ExceptionSettingsStore>>,
     stop_cache: Arc<StopInspectionCache>,
+    output_batcher: DebugOutputBatcher,
     finished_sessions: Arc<Mutex<HashSet<u64>>>,
     telemetry_pids: Arc<Mutex<HashMap<u64, u32>>>,
 }
@@ -1097,6 +1105,7 @@ impl DebugEventSink {
             None,
             snapshot.elapsed_since_resume_ms,
         );
+        self.output_batcher.flush_all();
     }
 
     fn stop_session_services(&self, session_id: u64) {
@@ -1119,7 +1128,7 @@ impl DebugEventSink {
         has_children: bool,
         type_name: Option<String>,
     ) {
-        let entry = lock(&self.console_store).append(DebugConsoleEntry {
+        let _ = self.output_batcher.append_console(DebugConsoleEntry {
             session_id,
             seq: 0,
             timestamp_ms: now_ms(),
@@ -1129,7 +1138,6 @@ impl DebugEventSink {
             has_children,
             type_name,
         });
-        crate::events::dispatch(entry);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1144,9 +1152,8 @@ impl DebugEventSink {
         snapshot_id: Option<u64>,
         elapsed_ms: Option<u64>,
     ) -> DiagnosticTimelineEvent {
-        let event = lock(&self.timeline_store).record_event_with_context(
+        self.output_batcher.record_timeline_event(
             session_id,
-            now_ms(),
             category,
             title,
             detail,
@@ -1154,9 +1161,7 @@ impl DebugEventSink {
             source_line,
             snapshot_id,
             elapsed_ms,
-        );
-        crate::events::dispatch(event.clone());
-        event
+        )
     }
 }
 

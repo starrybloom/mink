@@ -418,7 +418,7 @@ pub enum DebugConsoleCategory {
     ReplError,
 }
 
-/// Payload for [`crate::events::Event::DebugConsoleAppended`] (#824).
+/// One Debug Console row carried in a batch (#824, #858).
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct DebugConsoleEntry {
     pub session_id: u64,
@@ -429,6 +429,14 @@ pub struct DebugConsoleEntry {
     pub variables_reference: u64,
     pub has_children: bool,
     pub type_name: Option<String>,
+}
+
+/// Payload for [`crate::events::Event::DebugConsoleBatchAppended`] (#858).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DebugConsoleBatchAppended {
+    pub session_id: u64,
+    pub entries: Vec<DebugConsoleEntry>,
+    pub evicted_count: u64,
 }
 
 // ---------------------------------------------------------------------------
@@ -502,6 +510,14 @@ pub struct DiagnosticTimelineEvent {
     pub source_file: Option<String>,
     pub source_line: Option<u32>,
     pub snapshot_id: Option<u64>,
+}
+
+/// Payload for [`crate::events::Event::DebugTimelineBatchAppended`] (#858).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DebugTimelineBatchAppended {
+    pub session_id: u64,
+    pub entries: Vec<DiagnosticTimelineEvent>,
+    pub evicted_count: u64,
 }
 
 /// Eviction metadata for one session's retained Diagnostic Tools timeline.
