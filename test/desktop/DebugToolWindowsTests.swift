@@ -1421,13 +1421,33 @@ struct DebugToolWindowsTests {
         #expect(gaps[1] == DiagnosticGapInterval(startMs: 300, endMs: 400))
     }
 
+    @Test("Selected interval band stays visible and inside the plot, and round-trips with the drag (#878)")
+    func intervalBandGeometry() {
+        let domain: ClosedRange<UInt64> = 0...18_000
+        let short = DiagnosticFormatting.intervalBand(8_378...8_420, domain: domain, width: 810)
+        #expect(short.width == 2)
+        let centre = DiagnosticFormatting.timelineX(for: 8_399, domain: domain, width: 810)
+        #expect(abs(short.x + 1 - centre) < 0.01)
+
+        let first = DiagnosticFormatting.intervalBand(0...1, domain: domain, width: 810)
+        let last = DiagnosticFormatting.intervalBand(17_999...18_000, domain: domain, width: 810)
+        #expect(first.x >= 0)
+        #expect(last.x + last.width <= 810)
+        #expect(DiagnosticFormatting.timelineX(for: 18_000, domain: domain, width: 810) == 805)
+
+        let start = DiagnosticFormatting.timelineX(for: 4_500, domain: domain, width: 810)
+        let end = DiagnosticFormatting.timelineX(for: 13_500, domain: domain, width: 810)
+        #expect(DiagnosticFormatting.timeRangeForBrush(startX: start, endX: end, width: 810, domain: domain) == 4_500...13_500)
+    }
+
     @Test("Diagnostic brush range, eviction banner, CPU call tree flattening, and Memory diff formatting")
     func diagnosticHelpersFormattingAndCallTree() {
         let domain: ClosedRange<UInt64> = 0...10_000
-        let forward = DiagnosticFormatting.timeRangeForBrush(startX: 100, endX: 300, width: 400, domain: domain)
+        // 5 pt inset on each side, so a 410 pt track has a 400 pt plot.
+        let forward = DiagnosticFormatting.timeRangeForBrush(startX: 105, endX: 305, width: 410, domain: domain)
         #expect(forward == 2_500...7_500)
 
-        let reverse = DiagnosticFormatting.timeRangeForBrush(startX: 300, endX: 100, width: 400, domain: domain)
+        let reverse = DiagnosticFormatting.timeRangeForBrush(startX: 305, endX: 105, width: 410, domain: domain)
         #expect(reverse == 2_500...7_500)
 
         let tiny = DiagnosticFormatting.timeRangeForBrush(startX: 100, endX: 101, width: 400, domain: domain)
@@ -1503,6 +1523,28 @@ struct DebugToolWindowsTests {
         #expect(DiagnosticFormatting.formatSignedCountDiff(0) == "0")
         #expect(DiagnosticFormatting.formatMilliseconds(250) == "250 ms")
         #expect(DiagnosticFormatting.formatMilliseconds(1_500) == "1.50 s")
+        #expect(DiagnosticFormatting.formatTimelineTime(8_378) == "00:08.378")
+        #expect(DiagnosticFormatting.formatTimelineTime(8_420) == "00:08.420")
+        #expect(
+            DiagnosticFormatting.scopedIntervalLabel(for: 8_378...8_420)
+                == "Events · CPU · Memory scoped to 42 ms interval"
+        )
+        #expect(
+            DiagnosticFormatting.memorySnapshotOutsideIntervalNotice(
+                snapshotID: 3,
+                relativeMs: 9_000,
+                range: 8_378...8_420
+            ).contains("Snapshot #3")
+        )
+
+        let emptyStates: [DiagnosticEmptyState] = [.notCollecting, .nothingCollectedYet, .nothingInInterval]
+        for tab in DebugController.DiagnosticToolsTab.allCases {
+            let copies = emptyStates.map { DiagnosticFormatting.emptyStateCopy(tab: tab, state: $0) }
+            #expect(Set(copies.map(\.title)).count == 3)
+            #expect(copies.allSatisfy { !$0.title.isEmpty && !$0.detail.isEmpty })
+            #expect(DiagnosticFormatting.emptyStateCopy(tab: tab, state: .nothingInInterval).title.contains("in this interval"))
+        }
+        #expect(DiagnosticFormatting.emptyStateCopy(tab: .cpuUsage, state: .notCollecting).title == "CPU Profiling is off")
 
         let failedSnap = MemorySnapshotSummary(
             snapshotID: 2,

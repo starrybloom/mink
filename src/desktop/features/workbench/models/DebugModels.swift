@@ -1098,6 +1098,8 @@ public struct CpuProfileSnapshot: Sendable, Equatable, Hashable {
     public var rangeStartMs: UInt64
     public var rangeEndMs: UInt64
     public var totalSamples: UInt64
+    /// All samples the session holds, ignoring the selected interval (#879).
+    public var sessionSampleCount: UInt64
     public var hotPaths: [CpuProfileNode]
     public var callTree: [CpuProfileNode]
 
@@ -1107,6 +1109,7 @@ public struct CpuProfileSnapshot: Sendable, Equatable, Hashable {
         rangeStartMs: UInt64 = 0,
         rangeEndMs: UInt64 = 0,
         totalSamples: UInt64 = 0,
+        sessionSampleCount: UInt64 = 0,
         hotPaths: [CpuProfileNode] = [],
         callTree: [CpuProfileNode] = []
     ) {
@@ -1115,6 +1118,7 @@ public struct CpuProfileSnapshot: Sendable, Equatable, Hashable {
         self.rangeStartMs = rangeStartMs
         self.rangeEndMs = rangeEndMs
         self.totalSamples = totalSamples
+        self.sessionSampleCount = sessionSampleCount
         self.hotPaths = hotPaths
         self.callTree = callTree
     }
