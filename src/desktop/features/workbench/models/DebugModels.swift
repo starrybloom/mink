@@ -493,6 +493,82 @@ public struct LocalProcessInfo: Identifiable, Sendable, Equatable, Hashable {
 
 // MARK: - Breakpoints
 
+/// A saved breakpoint as the active debug session sees it.
+public struct SessionBreakpoint: Identifiable, Sendable, Hashable {
+    public var id: String
+    public var kind: BreakpointKind
+    public var canonicalPath: String?
+    public var requestedLine: UInt32?
+    public var boundLine: UInt32?
+    public var functionName: String?
+    public var enabled: Bool
+    public var condition: String?
+    public var hitCountOperator: DebugHitCountOperator?
+    public var hitCountValue: UInt32?
+    public var verificationState: DebugBreakpointVerificationState
+    public var verificationMessage: String?
+    public var sessionId: UInt64?
+
+    public init(
+        id: String,
+        kind: BreakpointKind,
+        canonicalPath: String?,
+        requestedLine: UInt32?,
+        boundLine: UInt32?,
+        functionName: String?,
+        enabled: Bool,
+        condition: String?,
+        hitCountOperator: DebugHitCountOperator?,
+        hitCountValue: UInt32?,
+        verificationState: DebugBreakpointVerificationState,
+        verificationMessage: String?,
+        sessionId: UInt64?
+    ) {
+        self.id = id
+        self.kind = kind
+        self.canonicalPath = canonicalPath
+        self.requestedLine = requestedLine
+        self.boundLine = boundLine
+        self.functionName = functionName
+        self.enabled = enabled
+        self.condition = condition
+        self.hitCountOperator = hitCountOperator
+        self.hitCountValue = hitCountValue
+        self.verificationState = verificationState
+        self.verificationMessage = verificationMessage
+        self.sessionId = sessionId
+    }
+
+    /// `sessionID` is the live session being shown, if any. Without its binding
+    /// the breakpoint is disabled, rejected, unbound in that session, or
+    /// pending when nothing is being debugged.
+    public init(definition: BreakpointRecord, binding: BreakpointBinding?, sessionID: UInt64?) {
+        let fallback: DebugBreakpointVerificationState
+        if !definition.enabled {
+            fallback = .disabled
+        } else if definition.validationError != nil {
+            fallback = .rejected
+        } else {
+            fallback = sessionID == nil ? .pending : .unbound
+        }
+        self.init(
+            id: definition.id,
+            kind: definition.kind,
+            canonicalPath: definition.canonicalPath,
+            requestedLine: definition.requestedLine,
+            boundLine: binding?.boundLine,
+            functionName: definition.functionName,
+            enabled: definition.enabled,
+            condition: definition.condition,
+            hitCountOperator: definition.hitCountOperator,
+            hitCountValue: definition.hitCountValue,
+            verificationState: binding?.state ?? fallback,
+            verificationMessage: binding?.message ?? definition.validationError,
+            sessionId: binding?.sessionId
+        )
+    }
+}
+
 public struct SourceBreakpointSpec: Sendable, Equatable, Hashable {
     public var id: String?
     public var canonicalPath: String
@@ -1113,6 +1189,13 @@ public struct MemorySnapshotComparison: Sendable, Equatable, Hashable {
 public enum DebugBackendEvent: Sendable, Equatable {
     case sessionUpdated(DebugSessionSnapshot)
     case breakpointsUpdated(BreakpointUpdateEvent)
+    case sessionEvicted(sessionID: UInt64)
+    case historicalSnapshotRecorded(
+        sessionID: UInt64,
+        snapshotID: UInt64,
+        timelineEventID: UInt64,
+        navigation: HistoricalNavigationState
+    )
     case consoleAppended(DebugConsoleEntry)
     case exceptionPaused(ExceptionHelperInfo)
     case timelineEventAppended(DiagnosticTimelineEvent)

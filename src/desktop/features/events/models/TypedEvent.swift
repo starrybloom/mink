@@ -26,7 +26,10 @@ public typealias ExceptionHelperInfo = MinkRuntime.ExceptionHelperInfo
 public typealias DiagnosticTimelineEvent = MinkRuntime.DiagnosticTimelineEvent
 public typealias DiagnosticTelemetrySample = MinkRuntime.DiagnosticTelemetrySample
 public typealias HotReloadApplyResult = MinkRuntime.HotReloadApplyResult
+public typealias DebugSessionEvicted = MinkRuntime.DebugSessionEvicted
+public typealias DebugHistoricalSnapshotRecorded = MinkRuntime.DebugHistoricalSnapshotRecorded
 public typealias BreakpointRecord = MinkRuntime.BreakpointRecord
+public typealias BreakpointBinding = MinkRuntime.BreakpointBinding
 public typealias InnerExceptionSummary = MinkRuntime.InnerExceptionSummary
 public typealias HotReloadRudeEdit = MinkRuntime.HotReloadRudeEdit
 public typealias BreakpointKind = MinkRuntime.BreakpointKind
@@ -216,6 +219,24 @@ extension MinkRuntime.DiagnosticTelemetrySample: TypedEventPayload {
     }
 
     public var event: BackendEvent { .debugTelemetrySampled(self) }
+}
+
+extension MinkRuntime.DebugSessionEvicted: TypedEventPayload {
+    public init?(_ event: BackendEvent) {
+        guard case .debugSessionEvicted(let payload) = event else { return nil }
+        self = payload
+    }
+
+    public var event: BackendEvent { .debugSessionEvicted(self) }
+}
+
+extension MinkRuntime.DebugHistoricalSnapshotRecorded: TypedEventPayload {
+    public init?(_ event: BackendEvent) {
+        guard case .debugHistoricalSnapshotRecorded(let payload) = event else { return nil }
+        self = payload
+    }
+
+    public var event: BackendEvent { .debugHistoricalSnapshotRecorded(self) }
 }
 
 extension MinkRuntime.HotReloadApplyResult: TypedEventPayload {

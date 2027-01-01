@@ -312,7 +312,7 @@ public struct DebugEditorOverlayHostView: View {
         controller.pinnedDataTipsForFile(filePath)
     }
 
-    private var hoveredBreakpointRecord: BreakpointRecord? {
+    private var hoveredBreakpointRecord: SessionBreakpoint? {
         guard let line = hoveredGutterLine else { return nil }
         return controller.breakpointsForFile(filePath).first {
             $0.boundLine == line || $0.requestedLine == line

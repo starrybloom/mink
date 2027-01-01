@@ -299,7 +299,7 @@ struct DebugToolWindowsTests {
 
     @Test("Breakpoint formatting covers source, bound shift, function, conditions, and glyphs")
     func breakpointFormattingAndGlyphs() {
-        let sourceCond = BreakpointRecord(
+        let sourceCond = SessionBreakpoint(
             id: "bp-1",
             kind: .source,
             canonicalPath: "/work/src/OrderService.cs",
@@ -314,7 +314,7 @@ struct DebugToolWindowsTests {
             verificationMessage: "Bound at line 42",
             sessionId: 1
         )
-        let disabledBp = BreakpointRecord(
+        let disabledBp = SessionBreakpoint(
             id: "bp-2",
             kind: .source,
             canonicalPath: "/work/src/Program.cs",
@@ -329,7 +329,7 @@ struct DebugToolWindowsTests {
             verificationMessage: nil,
             sessionId: 1
         )
-        let funcWarning = BreakpointRecord(
+        let funcWarning = SessionBreakpoint(
             id: "bp-3",
             kind: .function,
             canonicalPath: nil,
@@ -369,7 +369,7 @@ struct DebugToolWindowsTests {
     @Test("Breakpoints controller search, toggle all, navigation, and conditions peek")
     func breakpointsControllerBindings() {
         let backend = MockDebugBackend()
-        let bp1 = BreakpointRecord(
+        let bp1 = SessionBreakpoint(
             id: "bp-1",
             kind: .source,
             canonicalPath: "/work/OrderService.cs",
@@ -384,7 +384,7 @@ struct DebugToolWindowsTests {
             verificationMessage: nil,
             sessionId: nil
         )
-        let bp2 = BreakpointRecord(
+        let bp2 = SessionBreakpoint(
             id: "bp-2",
             kind: .function,
             canonicalPath: nil,
