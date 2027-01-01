@@ -1638,6 +1638,7 @@ public final class DebugController {
     public func openAttachProcessDialog() {
         isAttachDialogOpen = true
         attachErrorMessage = nil
+        processSearchQuery = ""
         refreshProcesses()
     }
 

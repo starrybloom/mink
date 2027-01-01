@@ -2806,6 +2806,8 @@ struct DebugControllerLifecycleTests {
         controller.refreshProcesses()
         #expect(backend.listProcessCalls[2].searchQuery == nil, "search filters the scanned list locally")
         #expect(controller.filteredProcesses.map(\.pid) == [12])
+        controller.processSearchQuery = ""
+        #expect(controller.filteredProcesses.map(\.pid) == [10, 11, 12], "clearing search shows the full cached list")
 
         backend.setAttachResult(DebugStartResult(started: false, sessionID: nil, errorState: "failed", message: "Cannot attach to process."))
         controller.attachToProcess(pid: 12, processName: "Worker")
@@ -2827,8 +2829,11 @@ struct DebugControllerLifecycleTests {
         #expect(controller.activeSessionID == 20)
         #expect(controller.activeSession?.ownership == .attached)
 
+        controller.processSearchQuery = "WORKER"
         controller.openAttachProcessDialog()
         #expect(controller.isAttachDialogOpen)
+        #expect(controller.processSearchQuery.isEmpty, "reopening resets search")
+        #expect(controller.filteredProcesses.map(\.pid) == [10, 11, 12])
         controller.dismissAttachProcessDialog()
         #expect(!controller.isAttachDialogOpen)
         #expect(controller.attachErrorMessage == nil)
