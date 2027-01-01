@@ -32,6 +32,7 @@ pub mod processes;
 pub mod profiler;
 pub mod resolver;
 pub mod session;
+mod thread_cpu;
 mod web_launch;
 
 pub use app_input::{ApplicationInputResult, ApplicationInputState, ApplicationInputStatus};

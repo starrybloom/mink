@@ -714,6 +714,22 @@ fn build_synthetic_nettrace() -> Vec<u8> {
     out
 }
 
+fn first_thread_id(pid: u32) -> u64 {
+    let mut ids = [0u64; 8];
+    // SAFETY: the kernel writes at most the size of `ids` into it.
+    let written = unsafe {
+        libc::proc_pidinfo(
+            pid as i32,
+            28, // PROC_PIDLISTTHREADIDS, absent from `libc`.
+            0,
+            ids.as_mut_ptr().cast(),
+            std::mem::size_of_val(&ids) as libc::c_int,
+        )
+    };
+    assert!(written > 0, "no thread ids for {pid}");
+    ids[0]
+}
+
 struct TelemetrySocketFixture {
     child: Child,
     path: PathBuf,
@@ -723,7 +739,11 @@ struct TelemetrySocketFixture {
 
 impl TelemetrySocketFixture {
     fn new() -> Self {
-        let child = Command::new("sleep").arg("30").spawn().unwrap();
+        Self::running(Command::new("sleep").arg("30"))
+    }
+
+    fn running(command: &mut Command) -> Self {
+        let child = command.spawn().unwrap();
         let path =
             std::env::temp_dir().join(format!("dotnet-diagnostic-{}-m19-socket", child.id()));
         Self {
@@ -1320,7 +1340,7 @@ fn telemetry_attaching_late_uses_the_shared_session_origin() {
 
 #[test]
 fn cpu_recording_started_late_offsets_samples_to_the_session_origin() {
-    let mut fixture = TelemetrySocketFixture::new();
+    let mut fixture = TelemetrySocketFixture::running(Command::new("yes").stdout(Stdio::null()));
     fixture.publish();
     let profiler = CpuProfiler::with_capacity(16);
     let session_age_ms = 60_000;
@@ -1348,11 +1368,15 @@ fn cpu_recording_started_late_offsets_samples_to_the_session_origin() {
     let payload = metadata_payload(1, provider, 0, "ThreadSample", 0, 0, 0);
     write_compressed_event(&mut metadata_block, &mut 0, 0, 0, 0, 0, &payload);
     write_block_object(&mut trace, 2, "MetadataBlock", &metadata_block);
-    // One sample 100 ms after the trace's sync point.
+    // One sample 400 ms after the trace's sync point, from a thread that is using
+    // CPU: samples of idle or unknown threads are not counted (#998).
     let mut event_block = block_header;
-    write_compressed_event(&mut event_block, &mut 0, 1, 77, 0, 1_100_000_000, &[]);
+    let thread_id = first_thread_id(pid);
+    write_compressed_event(&mut event_block, &mut 0, 1, thread_id, 0, 1_400_000_000, &[]);
     write_block_object(&mut trace, 2, "EventBlock", &event_block);
     trace.push(1);
+    // The profiler needs readings of the thread around the sample to weigh it.
+    thread::sleep(Duration::from_millis(600));
     stream.write_all(&trace).unwrap();
     drop(stream);
     fixture.assert_stop(77);
@@ -1368,7 +1392,7 @@ fn cpu_recording_started_late_offsets_samples_to_the_session_origin() {
         thread::sleep(Duration::from_millis(5));
     }
     profiler.stop_recording(1);
-    // Without the recording offset the sample would sit at 100 ms.
+    // Without the recording offset the sample would sit at 400 ms.
     assert_eq!(samples_in(0, session_age_ms - 1), 0);
     assert_eq!(samples_in(session_age_ms, u64::MAX), 1);
 }
@@ -2084,6 +2108,8 @@ class Program {
         for (int i = 0; i < 20000; i++) { acc += (x ^ i) * 3; }
         return acc;
     }
+    static void Idle() { while (true) Thread.Sleep(5000); }
+    static void Spin() { while (true) HotPath(1); }
     static void Main() {
         using var listener = new ProbeListener();
         using var source = new ProbeSource();
@@ -2096,6 +2122,8 @@ class Program {
             if (i > 0) keep[i - 1].Next = node;
             keep.Add(node);
         }
+        new Thread(Idle) { IsBackground = true }.Start();
+        new Thread(Spin) { IsBackground = true }.Start();
         Console.WriteLine("READY");
         Console.Out.Flush();
         int x = 1;
@@ -2411,6 +2439,42 @@ fn live_dotnet_process_socket_telemetry_profiler_and_memory_snapshot() {
         assert!(path.exists(), "stale socket must not be deleted");
     }
     fixture.stop();
+}
+
+// #998: the sampler reports a sleeping thread like a running one.
+#[test]
+fn live_cpu_profile_counts_cpu_time_and_not_sleep() {
+    let mut fixture = DotnetFixture::build_and_start("cputime");
+    let pid = fixture.pid();
+    wait_for_socket(pid, Duration::from_secs(10));
+    let profiler = CpuProfiler::with_capacity(100_000);
+    profiler.start_recording(8, pid).unwrap();
+    thread::sleep(Duration::from_millis(3_000));
+    profiler.stop_recording(8);
+    let snapshot = profiler.build_snapshot(8, 0, u64::MAX, false, true, &|_, _| None);
+    fixture.stop();
+
+    let total_ms = |name: &str| {
+        fn find(nodes: &[mink_runtime::debug::model::CpuProfileNode], name: &str) -> f64 {
+            nodes
+                .iter()
+                .map(|node| {
+                    if node.function_name.ends_with(name) {
+                        node.total_cpu_ms
+                    } else {
+                        find(&node.children, name)
+                    }
+                })
+                .sum()
+        }
+        find(&snapshot.call_tree, name)
+    };
+    let (busy, idle) = (total_ms("Program.Spin"), total_ms("Program.Idle"));
+    eprintln!("busy {busy} ms, sleeping {idle} ms");
+    // One spinning thread for 3 s. Beside the rest of the suite it can get far
+    // less than a whole core, so the floor only has to stand clear of sleeping.
+    assert!((300.0..=3_300.0).contains(&busy), "busy thread: {busy} ms");
+    assert!(idle < 100.0, "sleeping thread: {idle} ms");
 }
 
 // ---------------------------------------------------------------------------
