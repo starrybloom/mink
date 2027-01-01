@@ -1,6 +1,7 @@
 //! Threads, call stacks, variables, watch expressions, data tips, and Debug
 //! Console (#123–#125, #242, #819, #823, #824, Wave 1).
 
+use super::format::ValueFormat;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -1912,7 +1913,7 @@ pub fn evaluate_watches(
             stale_detected = true;
             break;
         }
-        let evaluation = inspector.evaluate(&item.expression, frame_argument(frame_id), "watch");
+        let evaluation = evaluate_formatted(inspector, &item.expression, frame_id, "watch");
         if !is_current() {
             stale_detected = true;
             break;
@@ -1975,6 +1976,19 @@ pub fn evaluate_watches(
     rows
 }
 
+/// Evaluates an expression that may carry format specifiers (#826).
+fn evaluate_formatted(
+    inspector: &dyn DapInspector,
+    expression: &str,
+    frame_id: i64,
+    context: &str,
+) -> Result<RawDapEvaluateResult, String> {
+    let (base, format) = ValueFormat::parse(expression)?;
+    let mut raw = inspector.evaluate(base, frame_argument(frame_id), context)?;
+    raw.result = format.apply(raw.result, raw.type_name.as_deref().unwrap_or_default());
+    Ok(raw)
+}
+
 /// Evaluates a QuickWatch expression against the active frame. Errors from the
 /// expression itself are returned as `error_message` on the result; stale
 /// responses return `Err`.
@@ -1995,7 +2009,7 @@ pub fn evaluate_quick_watch(
     if !inspector.is_paused() {
         return Err("QuickWatch evaluation requires a paused debug session.".to_string());
     }
-    let evaluation = inspector.evaluate(expression, frame_argument(frame_id), "watch");
+    let evaluation = evaluate_formatted(inspector, expression, frame_id, "watch");
     if inspector.current_stop_generation() != stop_generation {
         return Err(stale_error(session_id, stop_generation));
     }
@@ -2049,7 +2063,7 @@ pub fn evaluate_hover_datatip(
     if !inspector.is_paused() {
         return Ok(None);
     }
-    let evaluation = inspector.evaluate(expression, frame_argument(frame_id), "hover");
+    let evaluation = evaluate_formatted(inspector, expression, frame_id, "hover");
     if inspector.current_stop_generation() != stop_generation {
         return Ok(None);
     }
@@ -2383,7 +2397,7 @@ impl PinnedDataTipStore {
                 .as_deref()
                 .is_some_and(|file| file == anchor.canonical_path);
             let evaluation =
-                inspector.evaluate(&anchor.expression, frame_argument(frame_id), "watch");
+                evaluate_formatted(inspector, &anchor.expression, frame_id, "watch");
             if inspector.current_stop_generation() != stop_generation {
                 return self
                     .snapshot_anchors()
@@ -3022,7 +3036,7 @@ pub fn evaluate_immediate(
     if inspector.current_stop_generation() != stop_generation {
         return Err(stale_error(session_id, stop_generation));
     }
-    let evaluation = inspector.evaluate(&expression, frame_argument(frame_id), "repl");
+    let evaluation = evaluate_formatted(inspector, &expression, frame_id, "repl");
     if inspector.current_stop_generation() != stop_generation {
         return Err(stale_error(session_id, stop_generation));
     }
@@ -3099,6 +3113,7 @@ struct VariableCache {
     entries: HashMap<u64, (u64, u64, VirtualVariableEntry)>,
     raw_cache: HashMap<(u64, u64, u64), Vec<RawDapVariable>>,
     array_lengths: HashMap<(u64, u64, u64), usize>,
+    formats: HashMap<(u64, u64, u64), ValueFormat>,
     revision: u64,
 }
 
@@ -3138,7 +3153,44 @@ impl VirtualVariableStore {
         cache
             .array_lengths
             .retain(|(sid, _, _), _| *sid != session_id);
+        cache.formats.retain(|(sid, _, _), _| *sid != session_id);
         Self::invalidate(&mut cache, session_id);
+    }
+
+    /// Keeps a row's format for its expansion. Returns true for `,raw` rows,
+    /// which get no Mink summary.
+    pub(crate) fn remember_format(
+        &self,
+        session_id: u64,
+        stop_generation: u64,
+        expression: &str,
+        reference: u64,
+    ) -> bool {
+        let Ok((_, format)) = ValueFormat::parse(expression) else {
+            return false;
+        };
+        if reference != 0 && format != ValueFormat::default() {
+            let mut cache = super::lock(&self.inner);
+            cache
+                .formats
+                .retain(|(sid, stop, _), _| *sid != session_id || *stop == stop_generation);
+            cache
+                .formats
+                .insert((session_id, stop_generation, reference), format);
+        }
+        format.raw
+    }
+
+    fn format_of(
+        &self,
+        session_id: u64,
+        stop_generation: u64,
+        reference: u64,
+    ) -> Option<ValueFormat> {
+        super::lock(&self.inner)
+            .formats
+            .get(&(session_id, stop_generation, reference))
+            .copied()
     }
 
     pub fn edit_parent(&self, session: u64, stop: u64, reference: u64, name: &str) -> Option<u64> {
@@ -3425,7 +3477,14 @@ pub fn enrich_evaluate_result(
     virtual_store: &VirtualVariableStore,
     inspector: &dyn DapInspector,
 ) {
-    if result.error_message.is_some() {
+    if result.error_message.is_some()
+        || virtual_store.remember_format(
+            session_id,
+            stop_generation,
+            &result.expression,
+            result.variables_reference,
+        )
+    {
         return;
     }
     if let Some(summary) = compute_summary(
@@ -3544,6 +3603,68 @@ fn indexed_page(
 /// and `Raw View` fallback.
 #[allow(clippy::too_many_arguments)]
 pub fn expand_variable_children_enriched(
+    session_id: u64,
+    stop_generation: u64,
+    parent_variables_ref: u64,
+    ancestor_refs: &[u64],
+    tracker: &VariableChangeTracker,
+    virtual_store: &VirtualVariableStore,
+    inspector: &dyn DapInspector,
+) -> Result<Vec<DebugVariableNode>, String> {
+    let format = virtual_store.format_of(session_id, stop_generation, parent_variables_ref);
+    let expand = match format {
+        Some(format) if format.raw => expand_variable_children,
+        _ => {
+            let mut children = expand_children_proxied(
+                session_id,
+                stop_generation,
+                parent_variables_ref,
+                ancestor_refs,
+                tracker,
+                virtual_store,
+                inspector,
+            )?;
+            if let Some(format) = format {
+                inherit_format(session_id, stop_generation, format, &mut children, virtual_store);
+            }
+            return Ok(children);
+        }
+    };
+    let mut children = expand(
+        session_id,
+        stop_generation,
+        parent_variables_ref,
+        ancestor_refs,
+        tracker,
+        inspector,
+    )?;
+    if let Some(format) = format {
+        inherit_format(session_id, stop_generation, format, &mut children, virtual_store);
+    }
+    Ok(children)
+}
+
+fn inherit_format(
+    session_id: u64,
+    stop_generation: u64,
+    format: ValueFormat,
+    children: &mut [DebugVariableNode],
+    virtual_store: &VirtualVariableStore,
+) {
+    let mut cache = super::lock(&virtual_store.inner);
+    for child in children {
+        child.value = format.apply(std::mem::take(&mut child.value), &child.type_name);
+        if child.variables_reference != 0 {
+            cache.formats.insert(
+                (session_id, stop_generation, child.variables_reference),
+                format,
+            );
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn expand_children_proxied(
     session_id: u64,
     stop_generation: u64,
     parent_variables_ref: u64,
