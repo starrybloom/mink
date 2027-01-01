@@ -3606,10 +3606,19 @@ public struct CpuProfileSnapshot: Equatable, Hashable {
     public var totalSamples: UInt64
     public var hotPaths: [CpuProfileNode]
     public var callTree: [CpuProfileNode]
+    /**
+     * Samples held for the session regardless of the range, so that an empty
+     * interval can be told apart from no data (#879).
+     */
+    public var sessionSampleCount: UInt64
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(sessionId: UInt64, isRecording: Bool, rangeStartMs: UInt64, rangeEndMs: UInt64, totalSamples: UInt64, hotPaths: [CpuProfileNode], callTree: [CpuProfileNode]) {
+    public init(sessionId: UInt64, isRecording: Bool, rangeStartMs: UInt64, rangeEndMs: UInt64, totalSamples: UInt64, hotPaths: [CpuProfileNode], callTree: [CpuProfileNode], 
+        /**
+         * Samples held for the session regardless of the range, so that an empty
+         * interval can be told apart from no data (#879).
+         */sessionSampleCount: UInt64 = UInt64(0)) {
         self.sessionId = sessionId
         self.isRecording = isRecording
         self.rangeStartMs = rangeStartMs
@@ -3617,6 +3626,7 @@ public struct CpuProfileSnapshot: Equatable, Hashable {
         self.totalSamples = totalSamples
         self.hotPaths = hotPaths
         self.callTree = callTree
+        self.sessionSampleCount = sessionSampleCount
     }
 
     
@@ -3641,7 +3651,8 @@ public struct FfiConverterTypeCpuProfileSnapshot: FfiConverterRustBuffer {
                 rangeEndMs: FfiConverterUInt64.read(from: &buf), 
                 totalSamples: FfiConverterUInt64.read(from: &buf), 
                 hotPaths: FfiConverterSequenceTypeCpuProfileNode.read(from: &buf), 
-                callTree: FfiConverterSequenceTypeCpuProfileNode.read(from: &buf)
+                callTree: FfiConverterSequenceTypeCpuProfileNode.read(from: &buf), 
+                sessionSampleCount: FfiConverterUInt64.read(from: &buf)
         )
     }
 
@@ -3653,6 +3664,7 @@ public struct FfiConverterTypeCpuProfileSnapshot: FfiConverterRustBuffer {
         FfiConverterUInt64.write(value.totalSamples, into: &buf)
         FfiConverterSequenceTypeCpuProfileNode.write(value.hotPaths, into: &buf)
         FfiConverterSequenceTypeCpuProfileNode.write(value.callTree, into: &buf)
+        FfiConverterUInt64.write(value.sessionSampleCount, into: &buf)
     }
 }
 
