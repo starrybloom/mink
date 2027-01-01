@@ -1824,6 +1824,9 @@ fn sample_launch_request(workspace: &Path) -> DebugLaunchRequest {
         bundled_debugger_dir: None,
         bundled_hot_reload_dir: None,
         application_input: false,
+        application_url: None,
+        launch_browser: false,
+        launch_url: None,
     }
 }
 
@@ -3282,6 +3285,9 @@ Console.WriteLine("done");
         bundled_debugger_dir: bundled_dir.map(|dir| dir.to_string_lossy().into_owned()),
         bundled_hot_reload_dir: None,
         application_input: false,
+        application_url: None,
+        launch_browser: false,
+        launch_url: None,
     };
     let result = manager.launch_session(launch_request.clone());
     assert!(result.started, "launch failed: {}", result.message);
@@ -3932,6 +3938,9 @@ System.IO.File.AppendAllText($"{args[0]}.txt", $" last[{last}]");
                 .map(|dir| dir.to_string_lossy().into_owned()),
             bundled_hot_reload_dir: None,
             application_input: true,
+            application_url: None,
+            launch_browser: false,
+            launch_url: None,
         });
         assert!(result.started, "launch failed: {}", result.message);
         manager
@@ -4108,6 +4117,9 @@ class BoxProxy { public BoxProxy(Box box) { } public int Projected => 99; }
             .map(|dir| dir.to_string_lossy().into_owned()),
         bundled_hot_reload_dir: None,
         application_input: false,
+        application_url: None,
+        launch_browser: false,
+        launch_url: None,
     });
     assert!(result.started, "launch failed: {}", result.message);
     let session_id = result.session_id.expect("session id");
@@ -4169,4 +4181,83 @@ class BoxProxy { public BoxProxy(Box box) { } public int Projected => 99; }
         "raw members: {members:?}"
     );
     manager.stop_session(session_id).expect("stop");
+}
+
+#[test]
+fn launch_arguments_apply_profile_application_url_as_aspnetcore_urls_unless_explicit() {
+    let temp = TempDir::new("web-application-url");
+    let workspace = temp.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let source_file = workspace.join("Program.cs");
+    std::fs::write(&source_file, "class Program {}\n").unwrap();
+
+    let manager = Arc::new(DebugSessionManager::new(
+        workspace.to_string_lossy().into_owned(),
+        temp.path().join("storage"),
+    ));
+    let (client, endpoint, behavior) = spawn_mock_bundle();
+    behavior.lock().unwrap().stack_file = source_file.to_string_lossy().into_owned();
+    set_launch_queue(&manager, vec![client]);
+    let mut request = sample_launch_request(&workspace);
+    request.application_url = Some("http://localhost:5080;https://localhost:7080".to_string());
+    request.launch_browser = true;
+    request.launch_url = Some("swagger".to_string());
+    let result = manager.launch_session(request);
+    assert!(result.started, "launch failed: {}", result.message);
+    let session_id = result.session_id.unwrap();
+    wait_for_session(
+        &manager,
+        session_id,
+        |snapshot| snapshot.stage == DebugSessionStage::Running,
+        Duration::from_secs(3),
+    );
+    let requests = endpoint.requests();
+    let launch_args = &find_request(&requests, "launch")["arguments"];
+    assert_eq!(
+        launch_args["env"]["ASPNETCORE_URLS"],
+        "http://localhost:5080;https://localhost:7080"
+    );
+    assert_eq!(launch_args["env"]["FOO"], "bar");
+    let _ = manager.stop_session(session_id);
+    wait_for_session(
+        &manager,
+        session_id,
+        |snapshot| {
+            matches!(
+                snapshot.stage,
+                DebugSessionStage::Exited | DebugSessionStage::Failed
+            )
+        },
+        Duration::from_secs(3),
+    );
+
+    let second_manager = Arc::new(DebugSessionManager::new(
+        workspace.to_string_lossy().into_owned(),
+        temp.path().join("storage-2"),
+    ));
+    let (second_client, second_endpoint, second_behavior) = spawn_mock_bundle();
+    second_behavior.lock().unwrap().stack_file = source_file.to_string_lossy().into_owned();
+    set_launch_queue(&second_manager, vec![second_client]);
+    let mut request = sample_launch_request(&workspace);
+    request.application_url = Some("http://localhost:5080".to_string());
+    request.env.push(DebugEnvVar {
+        key: "ASPNETCORE_URLS".to_string(),
+        value: "http://localhost:9999".to_string(),
+    });
+    let result = second_manager.launch_session(request);
+    assert!(result.started, "launch failed: {}", result.message);
+    let second_id = result.session_id.unwrap();
+    wait_for_session(
+        &second_manager,
+        second_id,
+        |snapshot| snapshot.stage == DebugSessionStage::Running,
+        Duration::from_secs(3),
+    );
+    let second_requests = second_endpoint.requests();
+    let second_launch_args = &find_request(&second_requests, "launch")["arguments"];
+    assert_eq!(
+        second_launch_args["env"]["ASPNETCORE_URLS"],
+        "http://localhost:9999"
+    );
+    let _ = second_manager.stop_session(second_id);
 }

@@ -2148,6 +2148,31 @@ impl WorkspaceTools {
         )
     }
 
+    /// Returns the current web-debugging browser/HTTPS readiness snapshot for
+    /// a session (#825).
+    pub fn debug_get_web_launch_state(
+        &self,
+        session_id: u64,
+    ) -> Option<DebugWebLaunchSnapshot> {
+        let state = lock(&self.inner).debug.clone();
+        state.web_launch_snapshot(session_id)
+    }
+
+    /// Re-runs the bounded HTTPS development-certificate check for a session
+    /// after manual recovery without modifying trust settings (#825).
+    pub fn debug_recheck_web_launch_certificate(
+        &self,
+        session_id: u64,
+    ) -> Option<DebugWebLaunchSnapshot> {
+        match self.trusted_debug_state("HTTPS certificate check") {
+            Ok(state) => state.recheck_web_launch_certificate(session_id),
+            Err(_) => {
+                let state = lock(&self.inner).debug.clone();
+                state.web_launch_snapshot(session_id)
+            }
+        }
+    }
+
     /// Captures an on-demand managed heap snapshot for a debug session.
     pub fn debug_take_memory_snapshot(&self, session_id: u64) -> MemorySnapshotSummary {
         match self.trusted_debug_state("memory snapshot") {

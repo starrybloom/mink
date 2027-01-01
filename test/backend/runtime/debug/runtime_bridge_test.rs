@@ -62,6 +62,9 @@ fn launch_request(program: &str) -> DebugLaunchRequest {
         bundled_debugger_dir: None,
         bundled_hot_reload_dir: None,
         application_input: false,
+        application_url: None,
+        launch_browser: false,
+        launch_url: None,
     }
 }
 
@@ -113,6 +116,8 @@ fn restricted_workspace_blocks_process_launching_debug_methods_without_spawning(
     assert!(snapshot.error_message.as_deref().is_some_and(|m| m.contains("restricted")));
 
     assert!(!tools.debug_set_cpu_profiling(99, true));
+    assert!(tools.debug_get_web_launch_state(99).is_none());
+    assert!(tools.debug_recheck_web_launch_certificate(99).is_none());
     assert!(tools.debug_list_sessions().is_empty());
 }
 
@@ -682,4 +687,156 @@ class Program {
             .iter()
             .any(|event| matches!(event, Event::DebugTimelineBatchAppended(_)))
     );
+}
+
+#[test]
+fn live_web_debug_launch_listens_on_profile_url_and_stop_frees_port_for_immediate_restart() {
+    use std::net::{SocketAddr, TcpListener, TcpStream};
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+    use mink_runtime::debug::model::DebugWebLaunchPhase;
+
+    fn wait_until(timeout: Duration, mut predicate: impl FnMut() -> bool) -> bool {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            if predicate() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        predicate()
+    }
+
+    let temp = TempDir::new("web-live");
+    let workspace = temp.path().join("web");
+    fs::create_dir_all(&workspace).unwrap();
+    fs::write(
+        workspace.join("Web.csproj"),
+        r#"<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+</Project>
+"#,
+    )
+    .unwrap();
+    fs::write(
+        workspace.join("NuGet.config"),
+        "<configuration><packageSources><clear /></packageSources></configuration>",
+    )
+    .unwrap();
+    fs::write(
+        workspace.join("Program.cs"),
+        r#"var builder = WebApplication.CreateBuilder(args);
+var app = builder.Build();
+app.MapGet("/", () => "ok");
+app.Run();
+"#,
+    )
+    .unwrap();
+    let build = Command::new("dotnet")
+        .args([
+            "build",
+            "-c",
+            "Debug",
+            "--nologo",
+            "-v:q",
+            "-p:RestoreIgnoreFailedSources=true",
+        ])
+        .current_dir(&workspace)
+        .env("DOTNET_CLI_TELEMETRY_OPTOUT", "1")
+        .env("DOTNET_NOLOGO", "1")
+        .env("DOTNET_SKIP_FIRST_TIME_EXPERIENCE", "1")
+        .output()
+        .expect("dotnet build");
+    assert!(
+        build.status.success(),
+        "dotnet build failed: {} {}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let program_path = workspace.join("bin/Debug/net9.0/Web.dll");
+    assert!(program_path.is_file());
+    let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = probe.local_addr().unwrap().port();
+    drop(probe);
+    let address: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+    let application_url = format!("http://127.0.0.1:{port}");
+
+    let storage = temp.path().join("storage");
+    let tools = WorkspaceTools::new(
+        workspace.to_string_lossy().into_owned(),
+        storage.to_string_lossy().into_owned(),
+    );
+    assert!(tools.grant());
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let bundled_debugger = repo_root.join("src/desktop/features/Resources/netcoredbg");
+    let make_request = |profile_name: &str| {
+        let mut request = launch_request(&program_path.to_string_lossy());
+        request.project_path = workspace.join("Web.csproj").to_string_lossy().into_owned();
+        request.target_path = workspace.join("Web.csproj").to_string_lossy().into_owned();
+        request.working_dir = workspace.to_string_lossy().into_owned();
+        request.configuration = "Debug".to_string();
+        request.framework = Some("net9.0".to_string());
+        request.profile_name = Some(profile_name.to_string());
+        request.hot_reload_enabled = false;
+        request.diagnostic_tools_enabled = false;
+        request.bundled_debugger_dir = Some(bundled_debugger.to_string_lossy().into_owned());
+        request.bundled_hot_reload_dir = None;
+        request.application_url = Some(application_url.clone());
+        request.launch_browser = false;
+        request.launch_url = None;
+        request
+    };
+
+    let result = tools.debug_launch(make_request("http"));
+    assert!(result.started, "web launch failed: {}", result.message);
+    let session_id = result.session_id.expect("session id");
+    let state = tools
+        .debug_get_web_launch_state(session_id)
+        .expect("web launch state");
+    assert_eq!(state.phase, DebugWebLaunchPhase::Disabled);
+    assert!(
+        wait_until(Duration::from_secs(20), || {
+            TcpStream::connect_timeout(&address, Duration::from_millis(150)).is_ok()
+        }),
+        "Kestrel did not listen on profile applicationUrl {application_url}"
+    );
+    tools.debug_stop(session_id);
+    assert!(
+        wait_until(Duration::from_secs(10), || {
+            tools.debug_list_sessions().into_iter().all(|snapshot| {
+                snapshot.session_id != session_id
+                    || snapshot.stage == mink_runtime::debug::model::DebugSessionStage::Exited
+            })
+        }),
+        "web debug session did not stop"
+    );
+    let rebound = TcpListener::bind(address);
+    assert!(
+        rebound.is_ok(),
+        "port {port} was not freed after stopping Kestrel: {rebound:?}"
+    );
+    drop(rebound);
+
+    // Immediate F5 restart on the same port succeeds after teardown.
+    let second = tools.debug_launch(make_request("https"));
+    assert!(second.started, "restart web launch failed: {}", second.message);
+    let second_id = second.session_id.expect("second session id");
+    assert!(
+        wait_until(Duration::from_secs(20), || {
+            TcpStream::connect_timeout(&address, Duration::from_millis(150)).is_ok()
+        }),
+        "Kestrel did not rebind profile applicationUrl on immediate restart"
+    );
+    tools.debug_stop(second_id);
+    assert!(
+        wait_until(Duration::from_secs(10), || {
+            TcpListener::bind(address).is_ok()
+        }),
+        "port {port} was not freed after stopping restarted Kestrel"
+    );
+    tools.close();
 }
