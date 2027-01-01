@@ -2039,6 +2039,7 @@ impl WorkspaceTools {
             evicted_count: result.evicted_count,
             retained_from_ms: result.retained_from_ms,
             output_retained_from_ms: result.output_retained_from_ms,
+            output_evicted_count: result.output_evicted_count,
         }
     }
 

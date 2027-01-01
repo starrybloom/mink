@@ -4971,13 +4971,21 @@ public struct DebugTimelineBatchAppended: Equatable, Hashable {
     public var sessionId: UInt64
     public var entries: [DiagnosticTimelineEvent]
     public var evictedCount: UInt64
+    /**
+     * The output events included in `evicted_count`.
+     */
+    public var outputEvictedCount: UInt64
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(sessionId: UInt64, entries: [DiagnosticTimelineEvent], evictedCount: UInt64) {
+    public init(sessionId: UInt64, entries: [DiagnosticTimelineEvent], evictedCount: UInt64, 
+        /**
+         * The output events included in `evicted_count`.
+         */outputEvictedCount: UInt64 = UInt64(0)) {
         self.sessionId = sessionId
         self.entries = entries
         self.evictedCount = evictedCount
+        self.outputEvictedCount = outputEvictedCount
     }
 
     
@@ -4998,7 +5006,8 @@ public struct FfiConverterTypeDebugTimelineBatchAppended: FfiConverterRustBuffer
             try DebugTimelineBatchAppended(
                 sessionId: FfiConverterUInt64.read(from: &buf), 
                 entries: FfiConverterSequenceTypeDiagnosticTimelineEvent.read(from: &buf), 
-                evictedCount: FfiConverterUInt64.read(from: &buf)
+                evictedCount: FfiConverterUInt64.read(from: &buf), 
+                outputEvictedCount: FfiConverterUInt64.read(from: &buf)
         )
     }
 
@@ -5006,6 +5015,7 @@ public struct FfiConverterTypeDebugTimelineBatchAppended: FfiConverterRustBuffer
         FfiConverterUInt64.write(value.sessionId, into: &buf)
         FfiConverterSequenceTypeDiagnosticTimelineEvent.write(value.entries, into: &buf)
         FfiConverterUInt64.write(value.evictedCount, into: &buf)
+        FfiConverterUInt64.write(value.outputEvictedCount, into: &buf)
     }
 }
 
@@ -5032,13 +5042,21 @@ public struct DebugTimelineEvictionInfo: Equatable, Hashable {
     public var evictedCount: UInt64
     public var retainedFromMs: UInt64?
     public var outputRetainedFromMs: UInt64?
+    /**
+     * The output events included in `evicted_count`.
+     */
+    public var outputEvictedCount: UInt64
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(evictedCount: UInt64, retainedFromMs: UInt64?, outputRetainedFromMs: UInt64? = nil) {
+    public init(evictedCount: UInt64, retainedFromMs: UInt64?, outputRetainedFromMs: UInt64? = nil, 
+        /**
+         * The output events included in `evicted_count`.
+         */outputEvictedCount: UInt64 = UInt64(0)) {
         self.evictedCount = evictedCount
         self.retainedFromMs = retainedFromMs
         self.outputRetainedFromMs = outputRetainedFromMs
+        self.outputEvictedCount = outputEvictedCount
     }
 
     
@@ -5059,7 +5077,8 @@ public struct FfiConverterTypeDebugTimelineEvictionInfo: FfiConverterRustBuffer 
             try DebugTimelineEvictionInfo(
                 evictedCount: FfiConverterUInt64.read(from: &buf), 
                 retainedFromMs: FfiConverterOptionUInt64.read(from: &buf), 
-                outputRetainedFromMs: FfiConverterOptionUInt64.read(from: &buf)
+                outputRetainedFromMs: FfiConverterOptionUInt64.read(from: &buf), 
+                outputEvictedCount: FfiConverterUInt64.read(from: &buf)
         )
     }
 
@@ -5067,6 +5086,7 @@ public struct FfiConverterTypeDebugTimelineEvictionInfo: FfiConverterRustBuffer 
         FfiConverterUInt64.write(value.evictedCount, into: &buf)
         FfiConverterOptionUInt64.write(value.retainedFromMs, into: &buf)
         FfiConverterOptionUInt64.write(value.outputRetainedFromMs, into: &buf)
+        FfiConverterUInt64.write(value.outputEvictedCount, into: &buf)
     }
 }
 
