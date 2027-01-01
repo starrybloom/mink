@@ -5,11 +5,11 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::Read;
 use std::os::unix::fs::FileTypeExt;
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{LazyLock, Mutex};
 
+use crate::debug::diagnostics_ipc::probe_diagnostic_socket;
 use crate::debug::model::LocalProcessInfo;
 
 const DIAGNOSTIC_SOCKET_PREFIX: &str = "dotnet-diagnostic-";
@@ -181,7 +181,7 @@ pub fn diagnostic_socket_map_in(dirs: &[PathBuf]) -> BTreeMap<u32, PathBuf> {
         paths.sort();
         if let Some(path) = paths
             .into_iter()
-            .find(|path| UnixStream::connect(path).is_ok())
+            .find(|path| probe_diagnostic_socket(path).is_ok())
         {
             sockets.insert(pid, path);
         }

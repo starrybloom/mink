@@ -11,8 +11,8 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::debug::diagnostics_ipc::{
-    EventPipeProviderConfig, NettraceStreamParser, connect_and_start_eventpipe,
-    find_diagnostic_socket, send_stop_tracing,
+    EventPipeProviderConfig, NettraceStreamParser, connect_and_start_eventpipe_for_pid,
+    send_stop_tracing,
 };
 use crate::debug::model::{
     MemoryHeapTypeRow, MemorySnapshotComparison, MemorySnapshotSummary,
@@ -942,19 +942,14 @@ fn parse_static_roots(
 }
 
 fn capture_live_heap(pid: u32) -> Result<CapturedHeap, String> {
-    let socket_path = find_diagnostic_socket(pid).ok_or_else(|| {
-        format!(
-            "Diagnostic socket not found for process {pid}; the process may not be a .NET runtime or may have exited."
-        )
-    })?;
     let providers = vec![EventPipeProviderConfig::new(
         "Microsoft-Windows-DotNETRuntime",
         GC_HEAP_SNAPSHOT_KEYWORDS,
         5,
         "",
     )];
-    let (mut stream, session_id) = connect_and_start_eventpipe(
-        &socket_path,
+    let (mut stream, session_id, socket_path) = connect_and_start_eventpipe_for_pid(
+        pid,
         &providers,
         512,
         false,
