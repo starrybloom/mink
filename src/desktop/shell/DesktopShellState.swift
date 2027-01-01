@@ -608,8 +608,19 @@ public final class DesktopShellState {
             hotReloadEnabled: true,
             diagnosticToolsEnabled: workbenchViewModel.debugController.diagnosticToolsEnabled,
             bundledDebuggerDir: nil,
-            bundledHotReloadDir: nil
+            bundledHotReloadDir: nil,
+            applicationInput: Self.readsConsoleInput(target),
+            applicationUrl: profile?.applicationUrl,
+            launchBrowser: profile?.launchBrowser ?? false,
+            launchUrl: profile?.launchUrl
         )
+    }
+
+    /// Web and windowed projects do not read a console.
+    static func readsConsoleInput(_ target: BuildRunTarget) -> Bool {
+        target.outputType?.lowercased() != "winexe"
+            && target.sdk?.localizedCaseInsensitiveContains(".web") != true
+            && target.sdk?.localizedCaseInsensitiveContains("blazor") != true
     }
 
     private static func resolveDebugProgramPath(
@@ -3497,6 +3508,7 @@ public final class DesktopShellState {
     }
 
     public func openNewFunctionBreakpointSheet() {
+        openDebugToolWindow(.breakpoints)
         workbenchViewModel.debugController.openNewFunctionBreakpointSheet()
     }
 
@@ -3509,7 +3521,9 @@ public final class DesktopShellState {
     }
 
     public func openQuickWatchAtCaret() {
-        workbenchViewModel.debugController.openQuickWatch(expression: activeDebugExpression())
+        let debug = workbenchViewModel.debugController
+        let expression = debug.variableGridQuickWatchExpression ?? activeDebugExpression()
+        debug.openQuickWatch(expression: expression)
     }
 
     public func applyHotReloadChanges() {

@@ -78,6 +78,14 @@ public struct WorkbenchView: View {
         self.onFocusNavigator = onFocusNavigator
     }
 
+    /// Any debug session state that needs the shared debug toolbar cluster visible.
+    private var hasDebugToolbarChrome: Bool {
+        let controller = viewModel.debugController
+        return controller.hasLiveSession
+            || controller.isHistoricalMode
+            || controller.isUnavailableDiagnosticOpen
+    }
+
     private var activeTransition: WorkbenchTransitionState? {
         transitionActions == nil ? transition ?? viewModel.pendingTransition : transition
     }
@@ -224,6 +232,7 @@ public struct WorkbenchView: View {
                 let logicalHeight = usesLiveResponsiveLayout ? max(480, height / scale) : height
                 let compact = usesLiveResponsiveLayout && logicalWidth < Self.liveNarrowWidthThreshold
                 let compactToolbar = usesLiveResponsiveLayout
+                    && !hasDebugToolbarChrome
                     && logicalWidth < (viewModel.runState == .ready ? 1080 : 1216)
                 let workspace = fullWorkbenchBody(width: logicalWidth, height: logicalHeight, compact: compact)
                     .coordinateSpace(name: "workbench")
@@ -302,6 +311,7 @@ public struct WorkbenchView: View {
         let rightRailX = width - railWidth
         let centralWidth = max(0, rightRailX - centralX)
         let showsCompactToolbar = usesLiveResponsiveLayout
+            && !hasDebugToolbarChrome
             && width < (viewModel.runState == .ready ? 1080 : 1216)
         let liveToolbarHeight = showsCompactToolbar
             ? WorkbenchCheckpointCompactToolbarView.height
@@ -325,7 +335,17 @@ public struct WorkbenchView: View {
         let inspectorX = centralX + editorColumnWidth
         let showsFrameworkBanner = viewModel.buildRun?.frameworkResetNotice != nil
         let noDocumentBannerOffset: CGFloat = showsFrameworkBanner && !viewModel.hasOpenDocuments ? 31 : 0
-        let editorTop = contentTop + (viewModel.hasOpenDocuments ? tabHeight + breadcrumbHeight : noDocumentBannerOffset)
+        let bannerTop = contentTop + (viewModel.hasOpenDocuments ? tabHeight + breadcrumbHeight : noDocumentBannerOffset)
+        let hasDisplayedDocument = viewModel.hasOpenDocuments && viewModel.activeDocument != nil
+        let activeDebugSession = viewModel.debugController.activeSession
+        let attachedDebugSession = activeDebugSession.flatMap { session in
+            session.ownership == .attached && !session.stage.isTerminal ? session : nil
+        }
+        let bannerLayout = WorkbenchEditorBannerLayout(
+            showsHistoricalBanner: hasDisplayedDocument && viewModel.debugController.isHistoricalMode,
+            showsAttachedNotice: hasDisplayedDocument && attachedDebugSession != nil
+        )
+        let editorTop = bannerTop + bannerLayout.totalHeight
         let availableEditorAndPanelHeight = max(0, contentBottom - editorTop)
         let showsReferences = viewModel.referencesController.isPresented
         let showsCollapsedStrip = showsCollapsedBottomStrip && !showsReferences
@@ -545,21 +565,26 @@ public struct WorkbenchView: View {
                             .workbenchRegion(.editor)
                             .offset(x: centralX, y: editorTop)
                     }
-                    if viewModel.debugController.isHistoricalMode {
+                    if bannerLayout.showsHistoricalBanner {
                         DebugHistoricalBannerView(
                             controller: viewModel.debugController,
                             onOpenSourceLocation: { file, line in
                                 viewModel.debugController.onOpenLocation?(file, line, nil)
                             }
                         )
-                        .frame(width: editorColumnWidth, height: 46)
-                        .offset(x: centralX, y: editorTop)
-                    } else if let attachedSession = viewModel.debugController.activeSession,
-                              attachedSession.ownership == .attached,
-                              !attachedSession.stage.isTerminal {
+                        .frame(width: editorColumnWidth, height: WorkbenchEditorBannerLayout.historicalHeight)
+                        .offset(
+                            x: centralX,
+                            y: bannerTop + (bannerLayout.historicalOffsetY ?? 0)
+                        )
+                    }
+                    if bannerLayout.showsAttachedNotice, let attachedSession = attachedDebugSession {
                         attachedSessionNoticeStrip(attachedSession)
-                            .frame(width: editorColumnWidth, height: 32)
-                            .offset(x: centralX, y: editorTop)
+                            .frame(width: editorColumnWidth, height: WorkbenchEditorBannerLayout.attachedNoticeHeight)
+                            .offset(
+                                x: centralX,
+                                y: bannerTop + (bannerLayout.attachedNoticeOffsetY ?? 0)
+                            )
                     }
                 } else {
                     WorkbenchEmptyEditorView(
@@ -1146,10 +1171,6 @@ public struct WorkbenchView: View {
             .accessibilityAddTraits(.isModal)
             .accessibilityIdentifier("debug.attach.overlay")
         }
-        if controller.isNewFunctionBreakpointOpen {
-            DebugNewFunctionBreakpointSheetView(controller: controller, presentsBackdrop: true)
-                .frame(width: width, height: height)
-        }
         if let visualizerRequest = controller.activeVisualizerRequest {
             ZStack {
                 MinkPalette.dialogScrim.color
@@ -1175,6 +1196,11 @@ public struct WorkbenchView: View {
             .accessibilityElement(children: .contain)
             .accessibilityAddTraits(.isModal)
         }
+        if controller.showsPausedHotReloadNotice {
+            DebugHotReloadPausedNoticeView(controller: controller)
+                .padding(.top, 190)
+                .frame(width: width, height: height, alignment: .top)
+        }
         if controller.pendingRudeEditResult != nil {
             DebugHotReloadRudeEditSheetView(
                 controller: controller,
@@ -1183,29 +1209,6 @@ public struct WorkbenchView: View {
                 }
             )
             .frame(width: width, height: height)
-        }
-        if controller.isUnavailableDiagnosticOpen {
-            ZStack {
-                MinkPalette.dialogScrim.color
-                    .ignoresSafeArea()
-                    .accessibilityHidden(true)
-                DebugUnavailableDiagnosticView(
-                    controller: controller,
-                    onRetryCheck: { _ = controller.resolveAdapter() },
-                    onRunWithoutDebugger: { viewModel.run() },
-                    onOpenDebuggerSettings: {
-                        NotificationCenter.default.post(
-                            name: Notification.Name("MinkShowDebuggerSettings"),
-                            object: nil
-                        )
-                    }
-                )
-                .frame(maxWidth: 560)
-            }
-            .frame(width: width, height: height)
-            .onExitCommand { controller.dismissUnavailableDiagnostic() }
-            .accessibilityElement(children: .contain)
-            .accessibilityAddTraits(.isModal)
         }
         if let preview = controller.activeAIContextPreview {
             DebugAIContextPreviewView(
@@ -1289,10 +1292,7 @@ public struct WorkbenchView: View {
                 }
             )
         } else if tab == .agent {
-            DebugAgentContextHostView(
-                controller: viewModel.debugController,
-                onDismiss: { viewModel.debugController.dismissAIContextPreview() }
-            )
+            DebugAgentContextHostView(controller: viewModel.debugController)
         } else if tab == .outline {
             WorkbenchOutlinePanelView(viewModel: viewModel, isWindowActive: isWindowActive)
         } else if tab == .tests {

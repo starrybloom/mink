@@ -1,5 +1,17 @@
+import Accessibility
 import Foundation
 import Observation
+
+/// Outcome of a nested variable search, including whether a safety budget stopped it (#866).
+public struct DebugVariableSearchOutcome: Sendable, Equatable {
+    public let matches: [String]
+    public let limitMessage: String?
+
+    public init(matches: [String], limitMessage: String? = nil) {
+        self.matches = matches
+        self.limitMessage = limitMessage
+    }
+}
 
 /// Owns the native debugger workbench state for one workspace visit
 /// (Milestone #19): adapter/session lifecycle, multi-session isolation,
@@ -47,6 +59,16 @@ public final class DebugController {
     public var stepOverPropertiesAndOperators: Bool = true
     public var hotReloadOnFileSave: Bool = false
     public var diagnosticToolsEnabled: Bool = true
+    /// Automatic evaluation of pinned DataTips (#871); off asks for pins without a stop.
+    public var autoEvaluatePinnedValues: Bool = true
+    public var autoEvaluatePinnedDataTips: Bool {
+        get { autoEvaluatePinnedValues }
+        set { autoEvaluatePinnedValues = newValue }
+    }
+    public var evaluatePinnedValuesAutomatically: Bool {
+        get { autoEvaluatePinnedValues }
+        set { autoEvaluatePinnedValues = newValue }
+    }
     public var historicalSnapshotLimit: Int = DebugController.defaultHistoricalSnapshotLimit {
         didSet {
             guard oldValue != historicalSnapshotLimit else { return }
@@ -101,6 +123,22 @@ public final class DebugController {
         return sessions.first { $0.sessionId == activeSessionID }
     }
 
+    // MARK: - Editor context menu availability (#848)
+
+    public var canToggleBreakpoint: Bool { backend != nil }
+    public var canEditBreakpointConditions: Bool { backend != nil }
+    public var canRunToCursor: Bool {
+        guard backend != nil else { return false }
+        if let session = activeSession, !session.stage.isTerminal {
+            return session.stage == .paused
+        }
+        return lastLaunchRequest != nil || defaultLaunchRequest != nil
+    }
+    public var canAddWatch: Bool { backend != nil && !isHistoricalMode }
+    public var canUseQuickWatch: Bool { backend != nil && !isHistoricalMode && activeSession?.stage == .paused }
+    public var canPinDataTip: Bool { canUseQuickWatch }
+    public var canAskAIAboutFrame: Bool { isHistoricalMode || activeSession?.stage == .paused }
+
     public func canStopSession(sessionID: UInt64) -> Bool {
         guard let session = sessions.first(where: { $0.sessionId == sessionID }),
               session.ownership == .launched, !session.stage.isTerminal, session.stage != .stopping else { return false }
@@ -121,8 +159,33 @@ public final class DebugController {
     }
 
     public var canContinueDebugging: Bool {
-        !isLaunchingSession && !isLaunchHookPending && !isStoppingLaunch
-            && !isHistoricalMode && activeSession?.stage == .paused && toolbarDisplayState == .paused
+        !isLaunchingSession && !isLaunchHookPending && !isStoppingLaunch && canResumeFromStop
+    }
+
+    /// Continue and Step also work from a past stop: they return to live first (#851).
+    /// The toolbar, menu and shortcuts all read this.
+    public var canStepExecution: Bool {
+        canResumeFromStop
+    }
+
+    private var canResumeFromStop: Bool {
+        activeSession?.stage == .paused
+            && (toolbarDisplayState == .paused || toolbarDisplayState == .historical)
+    }
+
+    private var isToolbarTransitioning: Bool {
+        toolbarDisplayState == .starting || toolbarDisplayState == .stopping || toolbarDisplayState == .stepping
+    }
+
+    public var canStepBackward: Bool {
+        guard hasLiveSession, !isToolbarTransitioning else { return false }
+        guard let navigation = historicalNavigationState, navigation.totalSnapshots >= 2 else { return false }
+        if let activeIndex = navigation.activeSnapshotIndex { return activeIndex > 0 }
+        return true
+    }
+
+    public var canStepForward: Bool {
+        isHistoricalMode && !isToolbarTransitioning
     }
 
     public var toolbarDisplayState: DebugToolbarDisplayState {
@@ -146,7 +209,8 @@ public final class DebugController {
             if command != nil { return .running }
             return .paused
         case .running:
-            if let command, Self.isStepCommand(command) { return .stepping }
+            // `activeStep` outlives the request, until the next stop (#840).
+            if session.activeStep != nil || command.map(Self.isStepCommand) == true { return .stepping }
             if session.ownership == .attached { return .attached }
             return .running
         case .ready:
@@ -191,11 +255,23 @@ public final class DebugController {
 
     // MARK: - Breakpoints (#118–#120, #821, #822)
 
-    public private(set) var breakpoints: [BreakpointRecord] = []
+    /// Saved breakpoints with the active session's binding applied.
+    public var breakpoints: [SessionBreakpoint] {
+        let session = activeSession.flatMap { $0.stage.isTerminal ? nil : $0.sessionId }
+        var bindings: [String: BreakpointBinding] = [:]
+        for binding in breakpointBindings where binding.sessionId == session {
+            bindings[binding.breakpointId] = binding
+        }
+        return breakpointDefinitions.map {
+            SessionBreakpoint(definition: $0, binding: bindings[$0.id], sessionID: session)
+        }
+    }
+    private var breakpointDefinitions: [BreakpointRecord] = []
+    private var breakpointBindings: [BreakpointBinding] = []
     public var breakpointsSearchQuery: String = ""
     public private(set) var breakpointWarningMessage: String?
 
-    public var filteredBreakpoints: [BreakpointRecord] {
+    public var filteredBreakpoints: [SessionBreakpoint] {
         let query = breakpointsSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return breakpoints }
         return breakpoints.filter { record in
@@ -216,6 +292,8 @@ public final class DebugController {
     public private(set) var editingBreakpointError: String?
 
     public private(set) var isNewFunctionBreakpointOpen: Bool = false
+    public private(set) var editingFunctionBreakpointID: String?
+    public private(set) var newFunctionBreakpointFocusRequest: Int = 0
     public var newFunctionBreakpointName: String = ""
     public var newFunctionBreakpointCondition: String = ""
     public private(set) var newFunctionBreakpointError: String?
@@ -236,6 +314,10 @@ public final class DebugController {
     }
 
     public private(set) var activeExceptionHelper: ExceptionHelperInfo?
+    /// Why the last custom exception type was refused.
+    public var exceptionAddError: String?
+    /// The stop whose helper each session's user dismissed (#869).
+    @ObservationIgnored private var dismissedExceptionStops: [UInt64: UInt64] = [:]
     public var selectedInnerExceptionIndex: Int?
 
     // MARK: - Threads, call stack, variables, watches (#123–#125)
@@ -291,6 +373,13 @@ public final class DebugController {
 
     public var hexadecimalDisplay: Bool = false
     public private(set) var activeVisualizerRequest: DebugVisualizerRequest?
+    /// Expression of the focused variable-grid row for QuickWatch (`Shift+F9`).
+    @ObservationIgnored public private(set) var variableGridQuickWatchExpression: String?
+
+    public func setVariableGridQuickWatchExpression(_ expression: String?) {
+        let trimmed = expression?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        variableGridQuickWatchExpression = trimmed.isEmpty ? nil : trimmed
+    }
 
     public private(set) var watches: [DebugWatchEntry] = []
     public private(set) var isQuickWatchOpen: Bool = false
@@ -326,9 +415,19 @@ public final class DebugController {
     public private(set) var immediatePromptError: String?
     public private(set) var immediateHistory: [String] = []
 
+    /// Whether the prompt can be typed in. Unchanged while an evaluation runs, so the field keeps focus (#983).
+    public var isImmediatePromptAvailable: Bool {
+        !isHistoricalMode && activeSession?.stage == .paused
+    }
+
+    /// Whether an expression can be submitted: available and nothing pending.
     public var isImmediatePromptEnabled: Bool {
-        guard !isHistoricalMode, let session = activeSession else { return false }
-        return session.stage == .paused && !pendingImmediateSessionIDs.contains(session.sessionId)
+        guard isImmediatePromptAvailable, let session = activeSession else { return false }
+        return !pendingImmediateSessionIDs.contains(session.sessionId)
+    }
+
+    public var isImmediateEvaluationPending: Bool {
+        activeSessionID.map(pendingImmediateSessionIDs.contains) ?? false
     }
 
     // MARK: - PerfTips (#253)
@@ -341,8 +440,25 @@ public final class DebugController {
 
     public var activeDiagnosticTab: DiagnosticToolsTab = .events
     public private(set) var timelineEvents: [DiagnosticTimelineEvent] = []
+    /// Every retained event of the session. The graphs read this, so filters, search and
+    /// the selected interval never rescale or thin them.
+    public private(set) var sessionTimelineEvents: [DiagnosticTimelineEvent] = []
     public private(set) var timelineEvictedCount: UInt64 = 0
     public private(set) var timelineRetainedFromMs: UInt64?
+    public private(set) var timelineOutputEvictedCount: UInt64 = 0
+
+    /// What was trimmed, by kind. Reads the unfiltered cache, so filters do not change it.
+    public var timelineRetentionNotice: String? {
+        guard timelineEvictedCount > 0, let sessionID = activeSessionID else { return nil }
+        let events = sessionCaches[sessionID]?.timeline ?? timelineEvents
+        let fallback = timelineRetainedFromMs ?? 0
+        return DiagnosticFormatting.retentionNotice(
+            outputRemoved: timelineOutputEvictedCount,
+            outputFromMs: events.first { $0.category == .output }?.relativeMs ?? fallback,
+            otherRemoved: timelineEvictedCount - min(timelineOutputEvictedCount, timelineEvictedCount),
+            otherFromMs: events.first { $0.category != .output }?.relativeMs ?? fallback
+        )
+    }
     public var timelineCategoryFilters: Set<DiagnosticEventCategory> = [] {
         didSet {
             guard oldValue != timelineCategoryFilters, !suppressDiagnosticRefresh else { return }
@@ -361,8 +477,45 @@ public final class DebugController {
     public private(set) var isTelemetryRecording: Bool = false
     public private(set) var selectedTimeRangeMs: ClosedRange<UInt64>?
 
+    /// Why the last Record request did not start (#977).
+    public private(set) var cpuProfilingError: String?
     public private(set) var isCPUProfilingRecording: Bool = false
     public private(set) var cpuProfileSnapshot: CpuProfileSnapshot?
+    public private(set) var cpuFrameNotice: CpuFrameNotice?
+    public private(set) var applicationInputStatus: ApplicationInputStatus?
+    public private(set) var objectIDLimitation = ""
+    private var webLaunchStates: [UInt64: DebugWebLaunchSnapshot] = [:]
+    private var webLaunchRequests: [UInt64: DebugLaunchRequest] = [:]
+    public private(set) var isRecheckingWebCertificate = false
+
+    /// The viewed session's browser launch, absent for non-web launches.
+    public var webLaunch: DebugWebLaunchSnapshot? {
+        activeSessionID.flatMap { webLaunchStates[$0] }
+    }
+
+    /// The launch profile values the viewed session started with.
+    public var webLaunchRequest: DebugLaunchRequest? {
+        activeSessionID.flatMap { webLaunchRequests[$0] }
+    }
+    public private(set) var applicationInputError: String?
+    private var applicationInputDrafts: [UInt64: String] = [:]
+    private var sendingInputSessionIDs: Set<UInt64> = []
+    @ObservationIgnored private var applicationInputRevision: UInt64 = 0
+
+    /// The unsent line, kept per session.
+    public var applicationInputDraft: String {
+        get { activeSessionID.flatMap { applicationInputDrafts[$0] } ?? "" }
+        set {
+            guard let activeSessionID else { return }
+            applicationInputDrafts[activeSessionID] = newValue
+        }
+    }
+
+    public var canSendApplicationInput: Bool {
+        guard let sessionID = activeSessionID, !sendingInputSessionIDs.contains(sessionID) else { return false }
+        return applicationInputStatus?.sessionId == sessionID && applicationInputStatus?.state == .available
+    }
+    @ObservationIgnored private var cpuFrameRevision: UInt64 = 0
     public var cpuShowExternalCode: Bool = false {
         didSet {
             guard oldValue != cpuShowExternalCode, !suppressCPUProfileRefresh, backend != nil, activeSessionID != nil else { return }
@@ -371,8 +524,14 @@ public final class DebugController {
     }
 
     public private(set) var memorySnapshots: [MemorySnapshotSummary] = []
+    public private(set) var allMemorySnapshots: [MemorySnapshotSummary] = []
+    public private(set) var memorySnapshotNotice: String?
     public var selectedMemorySnapshotID: UInt64?
     public var baselineMemorySnapshotID: UInt64?
+    /// Named in the Memory tab until the next capture or a session change.
+    public private(set) var removedMemorySnapshotID: UInt64?
+    /// The viewed session's latest capture request, when it produced no snapshot.
+    public private(set) var memorySnapshotFailure: MemorySnapshotFailure?
     public private(set) var memoryComparison: MemorySnapshotComparison?
     public var memorySearchQuery: String = "" {
         didSet {
@@ -387,10 +546,81 @@ public final class DebugController {
         }
     }
 
+    /// Whether a live debug session is currently collecting diagnostics.
+    public var hasLiveDiagnosticSession: Bool {
+        guard let session = activeSession else { return false }
+        return !session.stage.isTerminal
+    }
+
+    /// Empty-state category for the Events tab derived from the cached session timeline (#879).
+    public var diagnosticEventsEmptyState: DiagnosticEmptyState {
+        let full = activeSessionID.flatMap { sessionCaches[$0]?.timeline } ?? []
+        if let range = selectedTimeRangeMs, !full.isEmpty,
+           !full.contains(where: { range.contains($0.relativeMs) }) {
+            return .nothingInInterval
+        }
+        if full.isEmpty {
+            return hasLiveDiagnosticSession ? .nothingCollectedYet : .notCollecting
+        }
+        return .nothingCollectedYet
+    }
+
+    /// Empty-state category for the CPU Usage tab.
+    public var cpuEmptyState: DiagnosticEmptyState {
+        if selectedTimeRangeMs != nil, let profile = cpuProfileSnapshot,
+           profile.totalSamples == 0, profile.sessionSampleCount > 0 {
+            return .nothingInInterval
+        }
+        if isCPUProfilingRecording || cpuProfileSnapshot?.isRecording == true {
+            return .nothingCollectedYet
+        }
+        return .notCollecting
+    }
+
+    /// Empty-state category for the Memory Usage tab derived from the full snapshot cache (#879).
+    public var memoryEmptyState: DiagnosticEmptyState {
+        if let range = selectedTimeRangeMs, !allMemorySnapshots.isEmpty,
+           !allMemorySnapshots.contains(where: { range.contains($0.relativeMs) }) {
+            return .nothingInInterval
+        }
+        if memorySnapshots.isEmpty {
+            if !allMemorySnapshots.isEmpty {
+                return .nothingInInterval
+            }
+            return hasLiveDiagnosticSession ? .nothingCollectedYet : .notCollecting
+        }
+        return .nothingCollectedYet
+    }
+
     // MARK: - Hot Reload (#259)
 
     public private(set) var lastHotReloadResult: HotReloadApplyResult?
     public private(set) var pendingRudeEditResult: HotReloadApplyResult?
+    /// A partial or unconfirmed update turns Hot Reload off until the process restarts.
+    private var hotReloadOffSessionIDs: Set<UInt64> = []
+
+    public var isHotReloadOff: Bool {
+        activeSessionID.map(hotReloadOffSessionIDs.contains) ?? false
+    }
+
+    /// Updates apply only to a running process.
+    public var canApplyHotReload: Bool {
+        guard let session = activeSession, !isHistoricalMode, !isHotReloadOff else { return false }
+        return session.hotReloadSupported && session.stage == .running
+    }
+
+    public var hotReloadBlockedReason: String? {
+        if isHotReloadOff { return "Hot Reload is off for this process. Rebuild and restart." }
+        if activeSession?.stage == .paused {
+            return "Hot Reload requires a running app. Continue debugging, then choose Apply Code Changes."
+        }
+        return nil
+    }
+
+    /// Set after a save while paused: nothing was applied or queued.
+    public var showsPausedHotReloadNotice: Bool {
+        activeSession?.stage == .paused && lastHotReloadResult?.outcome == .runningRequired && !isHotReloadOff
+    }
 
     // MARK: - Historical snapshots (#490)
 
@@ -426,24 +656,41 @@ public final class DebugController {
     @ObservationIgnored private var isResettingState = false
     @ObservationIgnored private var lastLaunchRequest: DebugLaunchRequest?
     private var isLaunchHookPending = false
-    @ObservationIgnored private var pendingTransientStop: (canonicalPath: String, line: UInt32)?
+    private struct PendingTransientStop {
+        var sessionID: UInt64?
+        let canonicalPath: String
+        let line: UInt32
+    }
+    @ObservationIgnored private var pendingTransientStop: PendingTransientStop?
     @ObservationIgnored private var localInFlightCommand: String?
     @ObservationIgnored private var localInFlightSessionID: UInt64?
 
-    @ObservationIgnored private var consoleBySession: [UInt64: [DebugConsoleEntry]] = [:]
-    @ObservationIgnored private var timelineBySession: [UInt64: [DiagnosticTimelineEvent]] = [:]
-    @ObservationIgnored private var telemetryBySession: [UInt64: [DiagnosticTelemetrySample]] = [:]
-    @ObservationIgnored private var telemetryRecordingBySession: [UInt64: Bool] = [:]
-    @ObservationIgnored private var cpuRecordingBySession: [UInt64: Bool] = [:]
-    @ObservationIgnored private var hotReloadResultsBySession: [UInt64: HotReloadApplyResult] = [:]
-    @ObservationIgnored private var exceptionHelperBySession: [UInt64: ExceptionHelperInfo] = [:]
-    @ObservationIgnored private var immediateHistoryBySession: [UInt64: [String]] = [:]
+    /// Everything cached for one session, dropped together when Rust evicts it.
+    private struct SessionCache {
+        var console: [DebugConsoleEntry] = []
+        /// Entries at or below this sequence were cleared and must not return.
+        var clearedConsoleSeq: UInt64 = 0
+        var timeline: [DiagnosticTimelineEvent] = []
+        var telemetry: [DiagnosticTelemetrySample] = []
+        var isRecordingTelemetry = false
+        var isRecordingCPU = false
+        var hotReload: HotReloadApplyResult?
+        var memoryFailure: MemorySnapshotFailure?
+        var exceptionHelper: ExceptionHelperInfo?
+        var immediateHistory: [String] = []
+    }
+    @ObservationIgnored private var sessionCaches: [UInt64: SessionCache] = [:]
+    @ObservationIgnored private var evictedSessionIDs: Set<UInt64> = []
+    /// Set while the viewed session's data is gone and the user has not moved on.
+    public private(set) var clearedSession: ClearedDebugSession?
     @ObservationIgnored private var stackRevision: UInt64 = 0
     @ObservationIgnored private var frameRevision: UInt64 = 0
     @ObservationIgnored private var expandedRoots: (session: UInt64, method: String, names: Set<String>)?
     @ObservationIgnored private var loadedInspectionStop: InspectionStop?
     @ObservationIgnored private var hoverDataTipGeneration: UInt64 = 0
     @ObservationIgnored private var watchRevision: UInt64 = 0
+    /// Separate from watches, so a watch edit does not discard a frame load's pins.
+    @ObservationIgnored private var pinRevision: UInt64 = 0
     @ObservationIgnored private var sessionSelectionRevision: UInt64 = 0
     @ObservationIgnored private var isScanningProcesses = false
     @ObservationIgnored private var needsProcessRescan = false
@@ -572,14 +819,20 @@ public final class DebugController {
         self.workspaceRoot = workspaceRoot
         attachGeneration &+= 1
         let generation = attachGeneration
+        let mailbox = DebugEventMailbox()
         subscriptionToken = backend.subscribe { [weak self] event in
+            guard mailbox.post(event) else { return }
             Task { @MainActor [weak self] in
-                guard let self, self.attachGeneration == generation else { return }
-                self.handleBackendEvent(event)
+                let events = mailbox.take()
+                for event in events {
+                    guard let self, self.attachGeneration == generation else { return }
+                    self.handleBackendEvent(event)
+                }
             }
         }
         self.breakpointWarningMessage = nil
         let budget = UInt32(Self.clampHistoricalSnapshotLimit(historicalSnapshotLimit))
+        perform(.immediate, { $0.objectIDLimitation() }) { $0.objectIDLimitation = $1 }
         perform(.workspace, { backend in
             backend.setHistoricalBudget(limit: budget)
             return (
@@ -587,14 +840,15 @@ public final class DebugController {
                 backend.listExceptionRules(search: nil),
                 backend.exceptionCapabilities(sessionID: nil),
                 backend.listWatches(sessionID: nil, stopGeneration: nil, frameID: nil),
-                backend.listPinnedDatatips(sessionID: nil, stopGeneration: nil, frameID: nil, currentFile: nil)
+                backend.listPinnedDatatips(sessionID: nil, stopGeneration: nil, frameID: nil, currentFile: nil, currentMethod: nil)
             )
         }) { controller, loaded in
-            controller.breakpoints = loaded.0
+            controller.breakpointDefinitions = loaded.0
             controller.exceptionRules = loaded.1
             if controller.exceptionCapabilities == nil { controller.exceptionCapabilities = loaded.2 }
             controller.watches = loaded.3
             controller.pinnedDataTips = loaded.4
+            if !controller.canShowLiveValues { controller.dimLiveValues() }
         }
         isResettingState = false
         notifyRunStateIfChanged()
@@ -614,13 +868,16 @@ public final class DebugController {
         activeSessionID = nil
         adapterResolution = nil
         lastErrorMessage = nil
-        breakpoints = []
+        breakpointDefinitions = []
+        breakpointBindings = []
         breakpointWarningMessage = nil
         dismissBreakpointSettingsPeek()
         dismissNewFunctionBreakpointSheet()
         exceptionRules = []
         exceptionCapabilities = nil
         activeExceptionHelper = nil
+        exceptionAddError = nil
+        dismissedExceptionStops.removeAll()
         selectedInnerExceptionIndex = nil
         watches = []
         pinnedDataTips = []
@@ -628,32 +885,42 @@ public final class DebugController {
         hoverDataTipAnchor = nil
         clearLiveInspectionState()
         consoleEntries = []
-        consoleBySession.removeAll()
+        sessionCaches.removeAll()
+        evictedSessionIDs.removeAll()
+        clearedSession = nil
         timelineEvents = []
-        timelineBySession.removeAll()
+        sessionTimelineEvents = []
         timelineEvictedCount = 0
         timelineRetainedFromMs = nil
+        timelineOutputEvictedCount = 0
         selectedTimelineEventID = nil
         telemetrySamples = []
-        telemetryBySession.removeAll()
-        telemetryRecordingBySession.removeAll()
         isTelemetryRecording = false
         selectedTimeRangeMs = nil
         isCPUProfilingRecording = false
-        cpuRecordingBySession.removeAll()
         cpuProfileSnapshot = nil
+        cpuFrameNotice = nil
+        cpuProfilingError = nil
+        applicationInputStatus = nil
+        applicationInputError = nil
+        applicationInputDrafts = [:]
+        sendingInputSessionIDs = []
+        webLaunchStates = [:]
+        webLaunchRequests = [:]
+        isRecheckingWebCertificate = false
         memorySnapshots = []
+        allMemorySnapshots = []
+        memorySnapshotNotice = nil
         selectedMemorySnapshotID = nil
         baselineMemorySnapshotID = nil
+        removedMemorySnapshotID = nil
+        memorySnapshotFailure = nil
         memoryComparison = nil
-        hotReloadResultsBySession.removeAll()
         lastHotReloadResult = nil
         pendingRudeEditResult = nil
         historicalNavigationState = nil
         activeHistoricalSnapshot = nil
-        exceptionHelperBySession.removeAll()
         immediateHistory = []
-        immediateHistoryBySession.removeAll()
         immediateHistoryIndex = nil
         immediatePromptError = nil
         immediateInput = ""
@@ -696,6 +963,20 @@ public final class DebugController {
         }
     }
 
+    public private(set) var isCheckingAdapter = false
+
+    public func retryAdapterCheck() async {
+        guard !isCheckingAdapter, let backend else { return }
+        isCheckingAdapter = true
+        defer { isCheckingAdapter = false }
+        // The synchronous UniFFI probe may wait for a process timeout.
+        let resolution = await Task.detached {
+            backend.resolveAdapter(bundledDebuggerDir: nil, bundledHotReloadDir: nil)
+        }.value
+        guard self.backend === backend else { return }
+        adapterResolution = resolution
+    }
+
     @discardableResult
     public func resolveAdapter() -> DebugAdapterResolution? {
         guard backend != nil else {
@@ -714,21 +995,38 @@ public final class DebugController {
         switch event {
         case .sessionUpdated(let snapshot):
             handleSessionUpdated(snapshot)
+        case .sessionEvicted(let sessionID):
+            handleSessionEvicted(sessionID)
+        case .historicalSnapshotRecorded(let sessionID, let snapshotID, let timelineEventID, let navigation):
+            handleHistoricalSnapshotRecorded(
+                sessionID: sessionID,
+                snapshotID: snapshotID,
+                timelineEventID: timelineEventID,
+                navigation: navigation
+            )
         case .breakpointsUpdated(let event):
             applyBreakpointUpdate(event)
             if let id = editingBreakpointID, !breakpoints.contains(where: { $0.id == id }) {
                 dismissBreakpointSettingsPeek()
             }
-        case .consoleAppended(let entry):
-            appendConsoleEntry(entry)
+        case .consoleBatchAppended(let sessionID, let entries, _):
+            appendConsoleEntries(entries, sessionID: sessionID)
         case .exceptionPaused(let info):
             handleExceptionPaused(info)
-        case .timelineEventAppended(let event):
-            handleTimelineEventAppended(event)
+        case .timelineBatchAppended(let sessionID, let entries, let evictedCount, let outputEvictedCount):
+            appendTimelineEvents(
+                entries,
+                sessionID: sessionID,
+                evictedCount: evictedCount,
+                outputEvictedCount: outputEvictedCount
+            )
         case .telemetrySampled(let sample):
             handleTelemetrySampled(sample)
         case .hotReloadUpdated(let result):
             handleHotReloadUpdated(result)
+        case .webLaunchUpdated(let state):
+            guard !evictedSessionIDs.contains(state.sessionId) else { return }
+            webLaunchStates[state.sessionId] = state
         }
     }
 
@@ -741,13 +1039,107 @@ public final class DebugController {
         }
     }
 
+    private func updateCache(_ sessionID: UInt64, _ change: (inout SessionCache) -> Void) {
+        guard !evictedSessionIDs.contains(sessionID) else { return }
+        change(&sessionCaches[sessionID, default: SessionCache()])
+    }
+
+    private func handleSessionEvicted(_ sessionID: UInt64) {
+        evictedSessionIDs.insert(sessionID)
+        sessionCaches.removeValue(forKey: sessionID)
+        hotReloadOffSessionIDs.remove(sessionID)
+        applicationInputDrafts[sessionID] = nil
+        webLaunchStates[sessionID] = nil
+        webLaunchRequests[sessionID] = nil
+        let evicted = sessions.first { $0.sessionId == sessionID }
+        sessions.removeAll { $0.sessionId == sessionID }
+        guard activeSessionID == sessionID else { return }
+        // Never switch for the user: say what happened and let them choose.
+        clearEvictedActiveSession()
+        guard let evicted else { return }
+        let notice = ClearedDebugSession(cleared: evicted, kept: sessions.last { $0.stage.isTerminal })
+        clearedSession = notice
+        AccessibilityNotification.Announcement("\(ClearedDebugSession.title). \(notice.message)").post()
+    }
+
+    private func clearEvictedActiveSession() {
+        activeSessionID = nil
+        localInFlightCommand = nil
+        localInFlightSessionID = nil
+        loadedInspectionStop = nil
+        expandedRoots = nil
+        activeHistoricalSnapshot = nil
+        historicalNavigationState = nil
+        activeExceptionHelper = nil
+        selectedInnerExceptionIndex = nil
+        activePerfTipElapsedMs = nil
+        activeVisualizerRequest = nil
+        dismissHoverDataTip()
+        dismissQuickWatch()
+        clearLiveInspectionState()
+        consoleEntries = []
+        immediateHistory = []
+        immediateHistoryIndex = nil
+        immediateInput = ""
+        immediatePromptError = nil
+        lastHotReloadResult = nil
+        pendingRudeEditResult = nil
+        isTelemetryRecording = false
+        selectedTimeRangeMs = nil
+        refreshTimeline()
+        refreshTelemetry()
+        refreshMemorySnapshots()
+        refreshCPUProfile()
+        notifyRunStateIfChanged()
+    }
+
+    /// Rust saves a stop's history after announcing the stop; link it when it lands.
+    private func handleHistoricalSnapshotRecorded(
+        sessionID: UInt64,
+        snapshotID: UInt64,
+        timelineEventID: UInt64,
+        navigation: HistoricalNavigationState
+    ) {
+        updateCache(sessionID) { cache in
+            if let index = cache.timeline.firstIndex(where: { $0.id == timelineEventID }) {
+                cache.timeline[index].snapshotId = snapshotID
+            }
+        }
+        guard sessionID == activeSessionID else { return }
+        historicalNavigationState = navigation
+        if let index = timelineEvents.firstIndex(where: { $0.id == timelineEventID }) {
+            timelineEvents[index].snapshotId = snapshotID
+        }
+        // Saving may have evicted older snapshots, which clears their links.
+        refreshTimeline()
+    }
+
+    private func hasPendingTransientStop(for sessionID: UInt64) -> Bool {
+        pendingTransientStop?.sessionID == sessionID
+    }
+
+    private func clearPendingTransientStop(for sessionID: UInt64) {
+        if pendingTransientStop?.sessionID == sessionID {
+            pendingTransientStop = nil
+        }
+    }
+
     private func handleSessionUpdated(_ snapshot: DebugSessionSnapshot) {
         let previousActive = activeSession
         let previousSignature = currentAIContextSignature()
         let wasActive = snapshot.sessionId == activeSessionID
+        if snapshot.stage.isTerminal {
+            clearPendingTransientStop(for: snapshot.sessionId)
+        }
+        // With cleared data on screen only a new session takes over, not a running one.
+        let isKnown = sessions.contains { $0.sessionId == snapshot.sessionId }
         let shouldAdopt = !snapshot.stage.isTerminal
             && (activeSessionID == nil || previousActive?.stage.isTerminal == true)
             && !wasActive
+            && (clearedSession == nil || !isKnown)
+        if snapshot.stage.isTerminal, clearedSession != nil, clearedSession?.kept == nil {
+            clearedSession?.kept = snapshot
+        }
 
         upsertSession(snapshot)
         if isStoppingLaunch, !launchExistingSessionIDs.contains(snapshot.sessionId),
@@ -782,7 +1174,10 @@ public final class DebugController {
         }
         // Background session updates only touch `sessions`; all active views stay untouched.
 
+        // Unsent text never reaches another run.
+        if snapshot.stage.isTerminal { applicationInputDrafts[snapshot.sessionId] = nil }
         if snapshot.sessionId == activeSessionID {
+            refreshApplicationInput()
             invalidateAIContextPreviewIfContextChanged(previousSignature: previousSignature)
         }
         notifyRunStateIfChanged()
@@ -825,7 +1220,7 @@ public final class DebugController {
             }
             activePerfTipElapsedMs = snapshot.elapsedSinceResumeMs
             if activeExceptionHelper == nil,
-               let cached = exceptionHelperBySession[snapshot.sessionId],
+               let cached = sessionCaches[snapshot.sessionId]?.exceptionHelper,
                cached.stopGeneration == snapshot.stopGeneration {
                 activeExceptionHelper = cached
                 selectedInnerExceptionIndex = nil
@@ -834,7 +1229,8 @@ public final class DebugController {
                 || loadedInspectionStop?.stopGeneration != snapshot.stopGeneration {
                 loadInspectionForActiveSession(preserveSelection: false)
             }
-            if enteringNewStop && pendingTransientStop == nil {
+            if enteringNewStop { perfTipIntervalMessage = nil }
+            if enteringNewStop && !hasPendingTransientStop(for: snapshot.sessionId) {
                 navigateToActivePausedLocation(for: snapshot)
             }
             applyPendingTransientStopIfNeeded(for: snapshot)
@@ -849,11 +1245,29 @@ public final class DebugController {
             if snapshot.stage.isTerminal { expandedRoots = nil } else { rememberExpandedRoots() }
             clearLiveInspectionState()
             loadedInspectionStop = nil
+            if snapshot.stage == .running {
+                clearRunningAppRequirement(for: snapshot.sessionId)
+                clearRunningRequiredResult(for: snapshot.sessionId)
+            }
+            if snapshot.stage.isTerminal {
+                exceptionCapabilities = nil
+            } else if snapshot.stage == .running && exceptionCapabilities?.isKnown != true {
+                // The adapter has initialised by now; ask once instead of waiting for a pause (#846).
+                refreshExceptionCapabilities(sessionID: snapshot.sessionId)
+            }
+        }
+    }
+
+    private func refreshExceptionCapabilities(sessionID: UInt64) {
+        perform(.inspection(sessionID), { $0.exceptionCapabilities(sessionID: sessionID) }) { controller, loaded in
+            guard controller.activeSessionID == sessionID else { return }
+            controller.exceptionCapabilities = loaded
         }
     }
 
     private func handleExceptionPaused(_ info: ExceptionHelperInfo) {
-        exceptionHelperBySession[info.sessionId] = info
+        guard dismissedExceptionStops[info.sessionId] != info.stopGeneration else { return }
+        updateCache(info.sessionId) { $0.exceptionHelper = info }
         if info.sessionId == activeSessionID {
             if let session = activeSession {
                 guard session.stage == .paused else { return }
@@ -866,44 +1280,77 @@ public final class DebugController {
         }
     }
 
-    private func handleTimelineEventAppended(_ event: DiagnosticTimelineEvent) {
-        var cached = timelineBySession[event.sessionId] ?? []
-        if let index = cached.firstIndex(where: { $0.id == event.id }) {
-            cached[index] = event
-        } else {
-            cached.append(event)
+    // Swift keeps as much as the Rust stores do.
+    static let consoleLimit = 5_000
+    static let timelineOutputLimit = 1_000
+    static let timelineOtherLimit = 1_000
+    static let telemetryLimit = 3_600
+
+    /// IDs only increase, so anything at or below the last one is already known or evicted.
+    private func appendTimelineEvents(
+        _ events: [DiagnosticTimelineEvent],
+        sessionID: UInt64,
+        evictedCount: UInt64,
+        outputEvictedCount: UInt64
+    ) {
+        updateCache(sessionID) { cache in
+            var lastID = cache.timeline.last?.id ?? 0
+            for event in events where event.id > lastID {
+                cache.timeline.append(event)
+                lastID = event.id
+            }
+            Self.trimTimeline(&cache.timeline)
         }
-        cached.sort { ($0.relativeMs, $0.id) < ($1.relativeMs, $1.id) }
-        timelineBySession[event.sessionId] = cached
-        guard event.sessionId == activeSessionID else { return }
-        guard matchesTimelineFilters(event) else { return }
-        if let index = timelineEvents.firstIndex(where: { $0.id == event.id }) {
-            timelineEvents[index] = event
-        } else {
-            timelineEvents.append(event)
+        guard sessionID == activeSessionID else { return }
+        timelineEvictedCount = evictedCount
+        timelineOutputEvictedCount = outputEvictedCount
+        applyTimelineFilters(sessionID: sessionID)
+    }
+
+    private static func trimTimeline(_ events: inout [DiagnosticTimelineEvent]) {
+        let output = events.count { $0.category == .output }
+        var excessOutput = output - timelineOutputLimit
+        var excessOther = events.count - output - timelineOtherLimit
+        guard excessOutput > 0 || excessOther > 0 else { return }
+        events.removeAll { event in
+            if event.category == .output {
+                defer { excessOutput -= 1 }
+                return excessOutput > 0
+            }
+            defer { excessOther -= 1 }
+            return excessOther > 0
         }
-        timelineEvents.sort { ($0.relativeMs, $0.id) < ($1.relativeMs, $1.id) }
+    }
+
+    private func applyTimelineFilters(sessionID: UInt64) {
+        // The graphs draw the whole session; only the rows are filtered (#878).
+        sessionTimelineEvents = sessionCaches[sessionID]?.timeline ?? []
+        timelineEvents = sessionTimelineEvents.filter { matchesTimelineFilters($0) }
+        if let selected = selectedTimelineEventID, !timelineEvents.contains(where: { $0.id == selected }) {
+            selectedTimelineEventID = nil
+        }
     }
 
     private func handleTelemetrySampled(_ sample: DiagnosticTelemetrySample) {
         let cached = mergeTelemetrySamples(
-            (telemetryBySession[sample.sessionId] ?? []) + [sample]
+            ((sessionCaches[sample.sessionId]?.telemetry ?? [])) + [sample]
         )
-        telemetryBySession[sample.sessionId] = cached
+        updateCache(sample.sessionId) { $0.telemetry = cached }
         guard sample.sessionId == activeSessionID else { return }
-        let visible = cached.filter { sampleInSelectedRange($0) }
-        telemetrySamples = visible
+        telemetrySamples = cached
     }
 
     private func handleHotReloadUpdated(_ result: HotReloadApplyResult) {
-        hotReloadResultsBySession[result.sessionId] = result
+        recordHotReload(result, for: result.sessionId)
         guard result.sessionId == activeSessionID else { return }
         lastHotReloadResult = result
         applyHotReloadPromptState(result)
     }
 
     private func applyHotReloadPromptState(_ result: HotReloadApplyResult) {
-        if result.requiresRebuildAndRestart || !result.rudeEdits.isEmpty {
+        if result.requiresRebuildAndRestart || !result.rudeEdits.isEmpty
+            || (result.outcome == .rejected && !result.modules.isEmpty)
+            || result.outcome.turnsHotReloadOff {
             pendingRudeEditResult = result
         } else {
             pendingRudeEditResult = nil
@@ -919,11 +1366,14 @@ public final class DebugController {
         refreshDiagnostics: Bool
     ) {
         let sessionID = snapshot.sessionId
+        // Event IDs are per session.
+        if activeSessionID != sessionID { selectedTimelineEventID = nil }
         if timeRangeSessionID != sessionID {
             selectedTimeRangeMs = nil
             perfTipIntervalMessage = nil
         }
         expandedRoots = nil
+        clearedSession = nil
         activeSessionID = sessionID
         localInFlightCommand = nil
         localInFlightSessionID = nil
@@ -952,12 +1402,28 @@ public final class DebugController {
 
         restoreConsoleAndHistory(for: sessionID, queryConsoleFromBackend: queryConsoleFromBackend)
         restoreHotReloadState(for: sessionID)
-        isTelemetryRecording = telemetryRecordingBySession[sessionID] ?? false
-        isCPUProfilingRecording = cpuRecordingBySession[sessionID] ?? false
+        memorySnapshotFailure = sessionCaches[sessionID]?.memoryFailure
+        cpuFrameNotice = nil
+        cpuProfilingError = nil
+        cpuFrameRevision &+= 1
+        applicationInputStatus = nil
+        applicationInputError = nil
+        refreshApplicationInput()
+        loadWebLaunchState(sessionID: sessionID)
+        if snapshot.stage == .running {
+            clearRunningAppRequirement(for: sessionID)
+            clearRunningRequiredResult(for: sessionID)
+        }
+        isTelemetryRecording = (sessionCaches[sessionID]?.isRecordingTelemetry ?? false)
+        isCPUProfilingRecording = (sessionCaches[sessionID]?.isRecordingCPU ?? false)
         memoryComparison = nil
         suppressMemoryRecompare = true
+        memorySnapshots = []
+        allMemorySnapshots = []
+        memorySnapshotNotice = nil
         selectedMemorySnapshotID = nil
         baselineMemorySnapshotID = nil
+        removedMemorySnapshotID = nil
         suppressMemoryRecompare = false
 
         if snapshot.stage == .paused {
@@ -1000,7 +1466,7 @@ public final class DebugController {
             refreshCPUProfile()
         }
         invalidateAIContextPreviewIfContextChanged(previousSignature: aiContextSignature)
-        if snapshot.stage == .paused && !isHistoricalMode && pendingTransientStop == nil {
+        if snapshot.stage == .paused && !isHistoricalMode && !hasPendingTransientStop(for: snapshot.sessionId) {
             navigateToActivePausedLocation(for: snapshot)
         }
         applyPendingTransientStopIfNeeded(for: snapshot)
@@ -1066,8 +1532,8 @@ public final class DebugController {
     }
 
     private func restoreConsoleAndHistory(for sessionID: UInt64, queryConsoleFromBackend: Bool) {
-        consoleEntries = consoleBySession[sessionID] ?? []
-        immediateHistory = immediateHistoryBySession[sessionID] ?? []
+        consoleEntries = sessionCaches[sessionID]?.console ?? []
+        immediateHistory = sessionCaches[sessionID]?.immediateHistory ?? []
         immediateHistoryIndex = nil
         perform(.workspace, { backend in
             (
@@ -1080,11 +1546,11 @@ public final class DebugController {
             if queryConsoleFromBackend {
                 controller.mergeConsoleEntries(sessionID: sessionID, queried: loaded.0)
             }
-            var merged = controller.immediateHistoryBySession[sessionID] ?? []
+            var merged = controller.sessionCaches[sessionID]?.immediateHistory ?? []
             for command in loaded.1 where !merged.contains(command) {
                 merged.append(command)
             }
-            controller.immediateHistoryBySession[sessionID] = merged
+            controller.updateCache(sessionID) { $0.immediateHistory = merged }
             if controller.activeSessionID == sessionID {
                 controller.immediateHistory = merged
             }
@@ -1092,7 +1558,7 @@ public final class DebugController {
     }
 
     private func restoreHotReloadState(for sessionID: UInt64) {
-        let result = hotReloadResultsBySession[sessionID]
+        let result = sessionCaches[sessionID]?.hotReload
         lastHotReloadResult = result
         if let result {
             applyHotReloadPromptState(result)
@@ -1208,14 +1674,20 @@ public final class DebugController {
         }
         lastErrorMessage = nil
         if let sessionID = result.sessionID {
+            if pendingTransientStop?.sessionID == nil {
+                pendingTransientStop?.sessionID = sessionID
+            }
             activateStartedSession(sessionID: sessionID)
         } else {
+            pendingTransientStop = nil
             notifyRunStateIfChanged()
         }
         return true
     }
 
     private func activateStartedSession(sessionID: UInt64) {
+        webLaunchRequests[sessionID] = lastLaunchRequest
+        loadWebLaunchState(sessionID: sessionID)
         activeSessionID = sessionID
         let progress = CallProgress()
         perform(.workspace, { backend in
@@ -1290,6 +1762,7 @@ public final class DebugController {
         activeVisualizerRequest = nil
         activePerfTipElapsedMs = nil
         if let newID = result.sessionID {
+            webLaunchRequests[newID] = webLaunchRequests[previousSessionID]
             if newID == previousSessionID {
                 perform(.workspace, { $0.selectSession(sessionID: newID) }) { controller, snapshot in
                     guard let snapshot, controller.activeSessionID == newID else { return }
@@ -1326,7 +1799,10 @@ public final class DebugController {
             notifyRunStateIfChanged()
             return
         }
-        if isLaunchingSession { isStoppingLaunch = true }
+        if isLaunchingSession {
+            isStoppingLaunch = true
+            if pendingTransientStop?.sessionID == nil { pendingTransientStop = nil }
+        }
         if let session = activeSession, session.ownership == .launched, !session.stage.isTerminal,
            !isLaunchingSession || !launchExistingSessionIDs.contains(session.sessionId) {
             stopSessionOnce(session.sessionId, backend: backend)
@@ -1345,6 +1821,7 @@ public final class DebugController {
     }
 
     private func stopSessionOnce(_ sessionID: UInt64, backend: any DebugBackend) {
+        clearPendingTransientStop(for: sessionID)
         guard stopRequestedSessionIDs.insert(sessionID).inserted else { return }
         backend.callExecutor.run(.immediate, { backend.stop(sessionID: sessionID) }, then: { _ in })
     }
@@ -1362,6 +1839,7 @@ public final class DebugController {
 
     public func detachSession(sessionID: UInt64) {
         guard canDetachSession(sessionID: sessionID), let backend else { return }
+        clearPendingTransientStop(for: sessionID)
         detachRequestedSessionIDs.insert(sessionID)
         backend.callExecutor.run(.immediate, { backend.detach(sessionID: sessionID) }, then: { _ in })
     }
@@ -1383,6 +1861,7 @@ public final class DebugController {
     public func openAttachProcessDialog() {
         isAttachDialogOpen = true
         attachErrorMessage = nil
+        processSearchQuery = ""
         refreshProcesses()
     }
 
@@ -1473,10 +1952,15 @@ public final class DebugController {
         backend.callExecutor.run(.control(id), { backend.continueExecution(sessionID: id) }, then: { _ in })
     }
 
+    /// Break All rule shared by the toolbar, menu and shortcut: running with no
+    /// request pending. A running step does not block it (#840).
+    public var canPause: Bool {
+        guard !isHistoricalMode, let session = activeSession, session.stage == .running else { return false }
+        return effectiveInFlightCommand(for: session) == nil
+    }
+
     public func pauseExecution() {
-        guard let session = activeSession, session.stage == .running else { return }
-        guard effectiveInFlightCommand(for: session) == nil else { return }
-        guard let backend else { return }
+        guard canPause, let session = activeSession, let backend else { return }
         localInFlightCommand = "pause"
         localInFlightSessionID = session.sessionId
         let id = session.sessionId
@@ -1559,9 +2043,8 @@ public final class DebugController {
             lastErrorMessage = "The debugger is unavailable."
             return
         }
-        if activeSession != nil {
+        if let current = activeSession, !current.stage.isTerminal {
             if isHistoricalMode { exitHistoricalModeForExecution() }
-            guard let current = activeSession else { return }
             guard current.stage == .paused else {
                 lastErrorMessage = "Run to cursor requires a paused debug session."
                 return
@@ -1574,7 +2057,7 @@ public final class DebugController {
             lastErrorMessage = "Select a .NET project to debug."
             return
         }
-        pendingTransientStop = (canonical, line)
+        pendingTransientStop = PendingTransientStop(sessionID: nil, canonicalPath: canonical, line: line)
         if !startDebugging(stopAtEntry: true) {
             pendingTransientStop = nil
         }
@@ -1582,6 +2065,7 @@ public final class DebugController {
 
     private func applyPendingTransientStopIfNeeded(for snapshot: DebugSessionSnapshot) {
         guard let pending = pendingTransientStop,
+              pending.sessionID == snapshot.sessionId,
               snapshot.stage == .paused,
               snapshot.sessionId == activeSessionID,
               let backend else { return }
@@ -1612,6 +2096,7 @@ public final class DebugController {
 
     /// Clears the paused view before the resume call is sent, so it never looks current.
     private func clearInspectionForResume() {
+        perfTipIntervalMessage = nil
         rememberExpandedRoots()
         clearTransientExecutionState()
         stackRevision &+= 1
@@ -1646,8 +2131,9 @@ public final class DebugController {
 
     // MARK: - Breakpoints
 
-    private func applyBreakpointUpdate(_ event: BreakpointUpdateEvent) {
-        breakpoints = event.breakpoints
+    func applyBreakpointUpdate(_ event: BreakpointUpdateEvent) {
+        breakpointDefinitions = event.breakpoints
+        breakpointBindings = event.bindings
         breakpointWarningMessage = event.warningMessage
     }
 
@@ -1660,7 +2146,7 @@ public final class DebugController {
         perform(.workspace, work) { $0.applyBreakpointUpdate($1) }
     }
 
-    public func breakpointsForFile(_ filePath: String) -> [BreakpointRecord] {
+    public func breakpointsForFile(_ filePath: String) -> [SessionBreakpoint] {
         breakpoints.filter { record in
             guard record.kind == .source, let path = record.canonicalPath else { return false }
             return DiagnosticTargetIdentity.pathsMatch(path, filePath)
@@ -1688,10 +2174,22 @@ public final class DebugController {
 
     public func openBreakpointSettingsPeek(breakpointID: String) {
         guard let record = breakpoints.first(where: { $0.id == breakpointID }) else { return }
+        let path = record.canonicalPath ?? ""
+        let line = record.boundLine ?? record.requestedLine ?? 0
+        guard record.kind == .source, !path.isEmpty, line > 0 else {
+            populateBreakpointPeek(from: record)
+            editingBreakpointError = "This breakpoint has no source location to open."
+            return
+        }
+        onOpenLocation?(path, line, nil)
         populateBreakpointPeek(from: record)
+        let hasInMemorySource = sourceTextForFile?(path) != nil
+        if !hasInMemorySource, !FileManager.default.fileExists(atPath: path) {
+            editingBreakpointError = "The source file for this breakpoint could not be found."
+        }
     }
 
-    private func populateBreakpointPeek(from record: BreakpointRecord) {
+    private func populateBreakpointPeek(from record: SessionBreakpoint) {
         editingBreakpointID = record.id
         let path = record.canonicalPath ?? ""
         let line = record.boundLine ?? record.requestedLine ?? 0
@@ -1750,13 +2248,26 @@ public final class DebugController {
     }
 
     public func openNewFunctionBreakpointSheet() {
+        editingFunctionBreakpointID = nil
         isNewFunctionBreakpointOpen = true
+        newFunctionBreakpointFocusRequest &+= 1
         newFunctionBreakpointName = ""
         newFunctionBreakpointCondition = ""
         newFunctionBreakpointError = nil
     }
 
+    public func editFunctionBreakpoint(id: String) {
+        guard let record = breakpoints.first(where: { $0.id == id && $0.kind == .function }) else { return }
+        editingFunctionBreakpointID = id
+        isNewFunctionBreakpointOpen = true
+        newFunctionBreakpointFocusRequest &+= 1
+        newFunctionBreakpointName = record.functionName ?? ""
+        newFunctionBreakpointCondition = record.condition ?? ""
+        newFunctionBreakpointError = nil
+    }
+
     public func dismissNewFunctionBreakpointSheet() {
+        editingFunctionBreakpointID = nil
         isNewFunctionBreakpointOpen = false
         newFunctionBreakpointName = ""
         newFunctionBreakpointCondition = ""
@@ -1774,10 +2285,23 @@ public final class DebugController {
             return
         }
         let condition = trimmedOrNil(newFunctionBreakpointCondition)
-        let spec = FunctionBreakpointSpec(id: nil, functionName: name, enabled: true, condition: condition)
+        let editingID = editingFunctionBreakpointID
+        let existing = editingID.flatMap { id in breakpoints.first(where: { $0.id == id }) }
+        let spec = FunctionBreakpointSpec(
+            id: editingID,
+            functionName: name,
+            enabled: existing?.enabled ?? true,
+            condition: condition
+        )
         newFunctionBreakpointError = nil
-        mutateBreakpoints { $0.upsertFunctionBreakpoint(spec) }
-        dismissNewFunctionBreakpointSheet()
+        perform(.workspace, { $0.upsertFunctionBreakpoint(spec) }) { controller, event in
+            controller.applyBreakpointUpdate(event)
+            if let warning = controller.trimmedOrNil(event.warningMessage ?? "") {
+                controller.newFunctionBreakpointError = warning
+                return
+            }
+            controller.dismissNewFunctionBreakpointSheet()
+        }
     }
 
     public func setBreakpointEnabled(id: String, enabled: Bool) {
@@ -1802,11 +2326,26 @@ public final class DebugController {
         dismissBreakpointSettingsPeek()
     }
 
-    public func navigateToBreakpoint(_ record: BreakpointRecord) {
-        guard record.kind == .source,
-              let path = record.canonicalPath,
-              let line = record.boundLine ?? record.requestedLine else { return }
-        onOpenLocation?(path, line, nil)
+    public func breakpointSourceLocation(for record: SessionBreakpoint) -> (path: String, line: UInt32)? {
+        switch record.kind {
+        case .function:
+            guard let path = trimmedOrNil(record.resolvedSourcePath ?? ""),
+                  let line = record.boundLine, line > 0 else { return nil }
+            return (path, line)
+        case .source:
+            guard let path = trimmedOrNil(record.canonicalPath ?? ""),
+                  let line = record.boundLine ?? record.requestedLine, line > 0 else { return nil }
+            return (path, line)
+        }
+    }
+
+    public func canNavigateToBreakpoint(_ record: SessionBreakpoint) -> Bool {
+        breakpointSourceLocation(for: record) != nil
+    }
+
+    public func navigateToBreakpoint(_ record: SessionBreakpoint) {
+        guard let location = breakpointSourceLocation(for: record) else { return }
+        onOpenLocation?(location.path, location.line, nil)
     }
 
     // MARK: - Exceptions
@@ -1827,14 +2366,57 @@ public final class DebugController {
         if var helper = activeExceptionHelper, helper.exceptionType == exceptionType {
             helper.breakWhenThrownEnabled = breakWhenThrown
             activeExceptionHelper = helper
-            exceptionHelperBySession[helper.sessionId] = helper
+            updateCache(helper.sessionId) { $0.exceptionHelper = helper }
         }
     }
 
-    public func addCustomExceptionRule(_ exceptionType: String) {
+    /// `completion` gets false when the type was refused, with the reason in `exceptionAddError`.
+    public func addCustomExceptionRule(_ exceptionType: String, completion: @escaping @MainActor (Bool) -> Void = { _ in }) {
         let trimmed = exceptionType.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        mutateExceptionRules { $0.addCustomExceptionRule(exceptionType: trimmed) }
+        exceptionAddError = nil
+        perform(.workspace, { $0.addCustomExceptionRule(exceptionType: trimmed) }) { controller, result in
+            controller.exceptionRules = result.rules
+            controller.exceptionAddError = result.errorMessage
+            completion(result.errorMessage == nil)
+        }
+    }
+
+    /// A category checkbox on an adapter without per-type filters sets every rule in it (#846).
+    public func setExceptionCategory(_ category: String, breakWhenThrown: Bool, breakOnUserUnhandled: Bool) {
+        mutateExceptionRules(syncingHelpers: true) {
+            $0.setExceptionCategory(
+                category: category,
+                breakWhenThrown: breakWhenThrown,
+                breakOnUserUnhandled: breakOnUserUnhandled
+            )
+        }
+    }
+
+    /// Restoring or removing rules changes what an open or cached helper's checkbox should say.
+    private func syncExceptionHelpers() {
+        func enabled(_ type: String) -> Bool {
+            exceptionRules.first { $0.exceptionType == type }?.breakWhenThrown ?? false
+        }
+        if var helper = activeExceptionHelper {
+            helper.breakWhenThrownEnabled = enabled(helper.exceptionType)
+            activeExceptionHelper = helper
+        }
+        for sessionID in Array(sessionCaches.keys) {
+            guard var helper = sessionCaches[sessionID]?.exceptionHelper else { continue }
+            helper.breakWhenThrownEnabled = enabled(helper.exceptionType)
+            updateCache(sessionID) { $0.exceptionHelper = helper }
+        }
+    }
+
+    private func mutateExceptionRules(
+        syncingHelpers: Bool,
+        _ work: @escaping @Sendable (any DebugBackend) -> [ExceptionRule]
+    ) {
+        perform(.workspace, work) { controller, rules in
+            controller.exceptionRules = rules
+            if syncingHelpers { controller.syncExceptionHelpers() }
+        }
     }
 
     private func mutateExceptionRules(_ work: @escaping @Sendable (any DebugBackend) -> [ExceptionRule]) {
@@ -1842,11 +2424,11 @@ public final class DebugController {
     }
 
     public func removeCustomExceptionRule(_ exceptionType: String) {
-        mutateExceptionRules { $0.removeCustomExceptionRule(exceptionType: exceptionType) }
+        mutateExceptionRules(syncingHelpers: true) { $0.removeCustomExceptionRule(exceptionType: exceptionType) }
     }
 
     public func restoreDefaultExceptionRules() {
-        mutateExceptionRules { $0.restoreDefaultExceptionRules() }
+        mutateExceptionRules(syncingHelpers: true) { $0.restoreDefaultExceptionRules() }
     }
 
     public func toggleBreakWhenActiveExceptionThrown() {
@@ -1864,10 +2446,14 @@ public final class DebugController {
         }
         helper.breakWhenThrownEnabled = newValue
         activeExceptionHelper = helper
-        exceptionHelperBySession[helper.sessionId] = helper
+        updateCache(helper.sessionId) { $0.exceptionHelper = helper }
     }
 
     public func dismissExceptionHelper() {
+        if let helper = activeExceptionHelper {
+            dismissedExceptionStops[helper.sessionId] = helper.stopGeneration
+            updateCache(helper.sessionId) { $0.exceptionHelper = nil }
+        }
         activeExceptionHelper = nil
         selectedInnerExceptionIndex = nil
     }
@@ -1912,6 +2498,89 @@ public final class DebugController {
         expandingVariableRefs.removeAll()
         variableExpansionErrors.removeAll()
         setVariableError = nil
+        // A reply asked for before this point must not bring live values back.
+        frameRevision &+= 1
+        dimLiveValues()
+        perfTipIntervalMessage = nil
+    }
+
+    private var canShowLiveValues: Bool {
+        !isHistoricalMode && localInFlightCommand == nil && activeSession?.stage == .paused
+    }
+
+    /// Keeps Watch rows and pinned DataTips on screen, marked as no longer current (#842).
+    private func dimLiveValues() {
+        for index in watches.indices where !watches[index].isStale {
+            watches[index].isStale = true
+        }
+        for index in pinnedDataTips.indices {
+            pinnedDataTips[index].isAvailable = false
+            pinnedDataTips[index].changed = false
+            pinnedDataTips[index].variablesReference = 0
+            pinnedDataTips[index].hasChildren = false
+        }
+    }
+
+    /// The rows as saved, each keeping the value already shown for its ID.
+    private static func pins(
+        _ rows: [PinnedDataTipRecord],
+        liveValuesFrom live: [PinnedDataTipRecord]
+    ) -> [PinnedDataTipRecord] {
+        let byID = Dictionary(live.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return rows.map { row in
+            guard let shown = byID[row.id] else { return row }
+            var row = row
+            row.value = shown.value
+            row.typeName = shown.typeName
+            row.variablesReference = shown.variablesReference
+            row.hasChildren = shown.hasChildren
+            row.changed = shown.changed
+            row.isAvailable = shown.isAvailable
+            row.errorMessage = shown.errorMessage
+            return row
+        }
+    }
+
+    /// Automatic evaluation is off: keep last shown values only as unavailable context (#871).
+    private static func pinsWithoutEvaluation(
+        _ rows: [PinnedDataTipRecord],
+        keeping live: [PinnedDataTipRecord]
+    ) -> [PinnedDataTipRecord] {
+        let byID = Dictionary(live.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return rows.map { row in
+            var row = row
+            if let shown = byID[row.id] {
+                row.value = shown.value
+                row.typeName = shown.typeName
+            }
+            row.isAvailable = false
+            row.changed = false
+            row.variablesReference = 0
+            row.hasChildren = false
+            return row
+        }
+    }
+
+    /// Evaluates pins with the stop context, or asks only for saved anchors without a stop (#871).
+    private nonisolated static func listPins(
+        on backend: any DebugBackend,
+        evaluate: Bool,
+        sessionID: UInt64,
+        stopGeneration: UInt64,
+        frameID: Int64?,
+        currentFile: String?,
+        currentMethod: String?
+    ) -> [PinnedDataTipRecord] {
+        if evaluate {
+            return backend.listPinnedDatatips(
+                sessionID: sessionID, stopGeneration: stopGeneration, frameID: frameID,
+                currentFile: currentFile, currentMethod: currentMethod
+            )
+        }
+        return backend.listPinnedDatatips(
+            sessionID: sessionID, stopGeneration: nil, frameID: nil,
+            currentFile: nil, currentMethod: nil
+        )
     }
 
     private func resolveChosenThreadID(
@@ -1944,11 +2613,13 @@ public final class DebugController {
            loadedStack.contains(where: { $0.frameID == current }) {
             return current
         }
+        // A source-less top frame can be folded into an `[External Code]` row, whose
+        // negative ID must never reach the backend, so keep the real frame (#840).
         if let activeFrameID = session.activeFrameId,
-           loadedStack.contains(where: { $0.frameID == activeFrameID }) {
+           loadedStack.contains(where: { $0.frameID == activeFrameID }) || (loadedStack.first?.frameID ?? 0) < 0 {
             return activeFrameID
         }
-        if let firstFrame = loadedStack.first {
+        if let firstFrame = loadedStack.first(where: { $0.frameID >= 0 }) {
             return firstFrame.frameID
         }
         return selectedThreadID == session.activeThreadId ? session.activeFrameId : nil
@@ -1966,7 +2637,7 @@ public final class DebugController {
            helper.stopGeneration == stopGeneration {
             activeExceptionHelper = helper
             selectedInnerExceptionIndex = nil
-            exceptionHelperBySession[sessionID] = helper
+            updateCache(sessionID) { $0.exceptionHelper = helper }
         } else {
             activeExceptionHelper = nil
             selectedInnerExceptionIndex = nil
@@ -1993,13 +2664,13 @@ public final class DebugController {
                existing.stopGeneration == stopGeneration {
                 return false
             }
-            if let cached = exceptionHelperBySession[sessionID],
+            if let cached = sessionCaches[sessionID]?.exceptionHelper,
                cached.stopGeneration == stopGeneration {
                 activeExceptionHelper = cached
                 selectedInnerExceptionIndex = nil
                 return false
             }
-            return session.stopReason == .exception
+            return session.stopReason == .exception && dismissedExceptionStops[sessionID] != stopGeneration
         }()
         if !shouldFetchExceptionHelper,
            session.stopReason != .exception,
@@ -2061,7 +2732,7 @@ public final class DebugController {
             )
             controller.selectedFrameID = chosenFrameID
             // A caller that is still running navigates by itself once the frames are in.
-            if progress.returned && session.currentFile == nil && controller.pendingTransientStop == nil {
+            if progress.returned && session.currentFile == nil && !controller.hasPendingTransientStop(for: session.sessionId) {
                 controller.navigateToActivePausedLocation(for: session)
             }
             controller.loadFrameScopedInspection(session: session, frameID: chosenFrameID)
@@ -2094,6 +2765,8 @@ public final class DebugController {
         frameRevision &+= 1
         let revision = frameRevision
         let watches = watchRevision
+        let pins = pinRevision
+        let evaluatePins = autoEvaluatePinnedValues
         let sessionID = session.sessionId
         let stop = session.stopGeneration
         expandedVariableChildren.removeAll()
@@ -2103,16 +2776,23 @@ public final class DebugController {
         let frame = callStack.first { $0.frameID == frameID }
         let file = frame == nil ? session.currentFile : frame?.sourceFile
         let line = frame == nil ? session.currentLine : frame?.sourceLine
-        // The open editor buffer is read here, on the main actor, before the call leaves it.
+        // Read the open editor buffer here: the fetch runs off the main actor.
         let sourceText = frameID == nil ? nil : file.flatMap { sourceTextForFile?($0) }
         perform(.inspection(sessionID), { backend in
             (
                 frameID.flatMap {
-                    backend.getVariables(sessionID: sessionID, stopGeneration: stop, frameID: $0,
-                                         sourceFile: file, pausedLine: line, sourceText: sourceText)
+                    backend.getVariables(sessionID: sessionID, stopGeneration: stop, frameID: $0, sourceFile: file, pausedLine: line, sourceText: sourceText)
                 },
                 backend.listWatches(sessionID: sessionID, stopGeneration: stop, frameID: frameID),
-                backend.listPinnedDatatips(sessionID: sessionID, stopGeneration: stop, frameID: frameID, currentFile: nil)
+                Self.listPins(
+                    on: backend,
+                    evaluate: evaluatePins,
+                    sessionID: sessionID,
+                    stopGeneration: stop,
+                    frameID: frameID,
+                    currentFile: frame == nil ? nil : file,
+                    currentMethod: frame?.methodSignature
+                )
             )
         }) { controller, result in
             guard controller.frameRevision == revision,
@@ -2128,7 +2808,15 @@ public final class DebugController {
             // A watch or pin edit made meanwhile is newer than this read.
             if controller.watchRevision == watches {
                 controller.watches = result.1
-                controller.pinnedDataTips = result.2
+            }
+            if evaluatePins {
+                controller.pinnedDataTips = controller.pinRevision == pins
+                    ? result.2
+                    : Self.pins(controller.pinnedDataTips, liveValuesFrom: result.2)
+            } else {
+                controller.pinnedDataTips = controller.pinRevision == pins
+                    ? Self.pinsWithoutEvaluation(result.2, keeping: controller.pinnedDataTips)
+                    : Self.pinsWithoutEvaluation(controller.pinnedDataTips, keeping: controller.pinnedDataTips)
             }
             defer { controller.expandedRoots = nil }
             if let roots = controller.expandedRoots, roots.session == sessionID, roots.method == frame?.methodSignature {
@@ -2175,7 +2863,7 @@ public final class DebugController {
     }
 
     public func selectFrame(_ frameID: Int64, navigateToSource: Bool = true) {
-        guard let frame = callStack.first(where: { $0.frameID == frameID }) else { return }
+        guard frameID >= 0, let frame = callStack.first(where: { $0.frameID == frameID }) else { return }
         if !isHistoricalMode && selectedFrameID != frameID {
             locals = []
             autos = []
@@ -2199,8 +2887,19 @@ public final class DebugController {
 
     // MARK: - Variables
 
+    public static let variableSearchExpandBudget = 200
+    public static let variableSearchNodeBudget = 2_000
+
     // Keep speculative expansions private until the search has a matching path.
     func searchVariables(_ roots: [DebugVariableNode], query: String, depth: Int) async -> [String]? {
+        await searchVariablesWithOutcome(roots, query: query, depth: depth)?.matches
+    }
+
+    func searchVariablesWithOutcome(
+        _ roots: [DebugVariableNode],
+        query: String,
+        depth: Int
+    ) async -> DebugVariableSearchOutcome? {
         let context = currentLiveStopContext()
         let revision = frameRevision
         let generation = attachGeneration
@@ -2210,18 +2909,41 @@ public final class DebugController {
         }
         let search = DebugVariableSearch(query: query, hexadecimal: hexadecimalDisplay, expanded: [:])
         var children = expandedVariableChildren
-        if let context, let backend, depth > 1 {
+        var limitMessage: String?
+        var nodesVisited = 0
+        var countedRefs = Set<UInt64>()
+        func consumeNodes(_ count: Int) -> Bool {
+            guard count > 0 else { return true }
+            if nodesVisited + count > Self.variableSearchNodeBudget {
+                nodesVisited = Self.variableSearchNodeBudget
+                limitMessage = "Search limit reached (2,000 nodes)."
+                return false
+            }
+            nodesVisited += count
+            return true
+        }
+        _ = consumeNodes(roots.count)
+        if limitMessage == nil, let context, let backend, depth > 1 {
             var level = [(roots, [UInt64]())]
             var visited = Set<UInt64>()
-            for _ in 1..<depth {
+            var expandCalls = 0
+            searchLoop: for _ in 1..<depth {
                 var next = [([DebugVariableNode], [UInt64])]()
                 for (nodes, ancestors) in level {
                     for node in nodes where node.hasChildren {
+                        if limitMessage != nil { break searchLoop }
                         let ref = node.variablesReference
                         guard ref != 0, visited.insert(ref).inserted else { continue }
+                        if node.id.hasPrefix("raw:") || node.id.hasPrefix("more:") { continue }
+                        let isSkippedGroup = node.name == "Non-Public members" || node.name == "Static members"
+                        if isSkippedGroup, children[ref] == nil { continue }
                         if children[ref] == nil {
                             guard valid() else { return nil }
-                            guard !node.id.hasPrefix("raw:"), !node.id.hasPrefix("more:") else { continue }
+                            guard expandCalls < Self.variableSearchExpandBudget else {
+                                limitMessage = "Search limit reached (200 expansions)."
+                                break searchLoop
+                            }
+                            expandCalls += 1
                             let result = await withCheckedContinuation { continuation in
                                 backend.callExecutor.run(.inspection(context.sessionID), {
                                     backend.expandVariable(sessionID: context.sessionID, stopGeneration: context.stopGeneration,
@@ -2231,7 +2953,11 @@ public final class DebugController {
                             guard valid() else { return nil }
                             if result.count == 1, let only = result.first, only.errorMessage != nil,
                                !only.hasChildren, only.variablesReference == 0 { continue }
+                            guard consumeNodes(result.count) else { break searchLoop }
                             children[ref] = result
+                            countedRefs.insert(ref)
+                        } else if countedRefs.insert(ref).inserted {
+                            guard consumeNodes(children[ref]?.count ?? 0) else { break searchLoop }
                         }
                         if let nodes = children[ref] { next.append((nodes, ancestors + [ref])) }
                     }
@@ -2251,7 +2977,7 @@ public final class DebugController {
             expandedVariableChildren[ref] = children[ref]
             variableExpansionErrors.removeValue(forKey: ref)
         }
-        return hits.map(\.id)
+        return DebugVariableSearchOutcome(matches: hits.map(\.id), limitMessage: limitMessage)
     }
 
     public func expandVariable(reference: UInt64, ancestors: [UInt64]) {
@@ -2438,36 +3164,40 @@ public final class DebugController {
         mutateWatches { $0.clearWatches() }
     }
 
+    /// The rows a change returns are ignored: values are read again for the selected frame (#843).
     private func mutateWatches(_ work: @escaping @Sendable (any DebugBackend) -> [DebugWatchEntry]) {
         watchRevision &+= 1
-        perform(.workspace, work) { $0.watches = $1 }
+        perform(.workspace, work) { controller, _ in controller.reloadWatches() }
     }
 
     public func refreshWatch(id: String) {
         guard !isHistoricalMode else { return }
-        if let session = activeSession, session.stage == .paused {
-            let sessionID = session.sessionId
+        reloadWatches()
+    }
+
+    private func reloadWatches() {
+        let revision = watchRevision
+        let frames = frameRevision
+        let sessionID = activeSessionID
+        if canShowLiveValues, let session = activeSession {
             let stopGeneration = session.stopGeneration
             let frameID = selectedFrameID ?? session.activeFrameId ?? callStack.first?.frameID
-            perform(.inspection(sessionID), {
-                $0.listWatches(sessionID: sessionID, stopGeneration: stopGeneration, frameID: frameID)
+            perform(.inspection(session.sessionId), {
+                $0.listWatches(sessionID: session.sessionId, stopGeneration: stopGeneration, frameID: frameID)
             }) { controller, loaded in
-                guard controller.matchesActivePausedContext(
-                    sessionID: sessionID,
-                    stopGeneration: stopGeneration,
-                    frameID: frameID
-                ) else { return }
+                guard controller.watchRevision == revision, controller.frameRevision == frames,
+                      controller.matchesActivePausedContext(
+                          sessionID: session.sessionId, stopGeneration: stopGeneration, frameID: frameID
+                      ) else { return }
                 controller.watches = loaded
             }
         } else {
-            let sessionID = activeSessionID
             perform(.workspace, {
                 $0.listWatches(sessionID: sessionID, stopGeneration: nil, frameID: nil)
             }) { controller, loaded in
-                if controller.activeSessionID == sessionID,
-                   sessionID == nil || controller.activeSession != nil {
-                    controller.watches = loaded
-                }
+                guard controller.watchRevision == revision, controller.activeSessionID == sessionID else { return }
+                controller.watches = loaded
+                if !controller.canShowLiveValues { controller.dimLiveValues() }
             }
         }
     }
@@ -2537,6 +3267,7 @@ public final class DebugController {
         isQuickWatchOpen = false
         quickWatchExpression = ""
         quickWatchResult = nil
+        variableGridQuickWatchExpression = nil
     }
 
     // MARK: - Value Visualizers (Text/JSON/XML & IEnumerable Collection Table)
@@ -2642,16 +3373,80 @@ public final class DebugController {
         let trimmed = expression.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !isHistoricalMode else { return }
         let canonical = DiagnosticTargetIdentity.canonicalPath(filePath)
-        mutatePins { $0.pinDatatip(canonicalPath: canonical, line: line, expression: trimmed) }
+        // A pin belongs to the method it was made in, when that file is the one paused.
+        let frame = canShowLiveValues ? callStack.first { $0.frameID == selectedFrameID } : nil
+        let pausedHere = frame?.sourceFile.map(DiagnosticTargetIdentity.canonicalPath) == canonical
+        let method = pausedHere ? frame?.methodSignature : nil
+        mutatePins { $0.pinDatatip(canonicalPath: canonical, line: line, expression: trimmed, method: method) }
     }
 
     public func unpinDataTip(id: String) {
         mutatePins { $0.unpinDatatip(id: id) }
     }
 
+    /// Editing a card keeps the shown values and evaluates nothing; only a new pin is read (#844).
     private func mutatePins(_ work: @escaping @Sendable (any DebugBackend) -> [PinnedDataTipRecord]) {
-        watchRevision &+= 1
-        perform(.workspace, work) { $0.pinnedDataTips = $1 }
+        pinRevision &+= 1
+        perform(.workspace, work) { controller, rows in
+            let known = Set(controller.pinnedDataTips.map(\.id))
+            controller.pinnedDataTips = Self.pins(rows, liveValuesFrom: controller.pinnedDataTips)
+            if rows.contains(where: { !known.contains($0.id) }) {
+                controller.reloadPinValues()
+            }
+        }
+    }
+
+    private func reloadPinValues(forceEvaluation: Bool = false) {
+        guard canShowLiveValues, let session = activeSession else { return }
+        let evaluate = forceEvaluation || autoEvaluatePinnedValues
+        let frames = frameRevision
+        let stopGeneration = session.stopGeneration
+        let frameID = selectedFrameID ?? session.activeFrameId ?? callStack.first?.frameID
+        // A frame without source leaves every pin unavailable (#845).
+        let frame = callStack.first { $0.frameID == frameID }
+        perform(.inspection(session.sessionId), {
+            Self.listPins(
+                on: $0,
+                evaluate: evaluate,
+                sessionID: session.sessionId,
+                stopGeneration: stopGeneration,
+                frameID: frameID,
+                currentFile: frame?.sourceFile,
+                currentMethod: frame?.methodSignature
+            )
+        }) { controller, loaded in
+            guard controller.frameRevision == frames,
+                  controller.matchesActivePausedContext(
+                      sessionID: session.sessionId, stopGeneration: stopGeneration, frameID: frameID
+                  ) else { return }
+            if evaluate {
+                controller.pinnedDataTips = Self.pins(controller.pinnedDataTips, liveValuesFrom: loaded)
+            } else {
+                controller.pinnedDataTips = Self.pinsWithoutEvaluation(loaded, keeping: controller.pinnedDataTips)
+            }
+        }
+    }
+
+    /// Explicit refresh evaluates pinned values even when automatic evaluation is off (#871).
+    public var canRefreshPinnedDataTipValues: Bool {
+        canShowLiveValues && backend != nil && !pinnedDataTips.isEmpty
+    }
+
+    public func refreshPinnedDataTipValues() {
+        reloadPinValues(forceEvaluation: true)
+    }
+
+    public func refreshPinnedDataTips() {
+        refreshPinnedDataTipValues()
+    }
+
+    public func refreshPinnedValues() {
+        refreshPinnedDataTipValues()
+    }
+
+    public func refreshPinnedDataTip(id: String) {
+        _ = id
+        reloadPinValues(forceEvaluation: true)
     }
 
     public func clearAllPinnedDataTips() {
@@ -2680,28 +3475,39 @@ public final class DebugController {
     // MARK: - Debug Console & Immediate
 
     private func appendConsoleEntry(_ entry: DebugConsoleEntry) {
-        if (consoleBySession[entry.sessionId] ?? []).contains(where: { $0.seq == entry.seq }) {
-            return
+        appendConsoleEntries([entry], sessionID: entry.sessionId)
+    }
+
+    /// Appends in sequence order and publishes once. An Immediate result can be
+    /// added before an older batch is drained, so that batch is inserted in place.
+    private func appendConsoleEntries(_ entries: [DebugConsoleEntry], sessionID: UInt64) {
+        updateCache(sessionID) { cache in
+            for entry in entries where entry.seq > cache.clearedConsoleSeq {
+                if entry.seq > (cache.console.last?.seq ?? 0) || cache.console.isEmpty {
+                    cache.console.append(entry)
+                    continue
+                }
+                var low = 0
+                var high = cache.console.count
+                while low < high {
+                    let middle = (low + high) / 2
+                    if cache.console[middle].seq < entry.seq { low = middle + 1 } else { high = middle }
+                }
+                if low == cache.console.count || cache.console[low].seq != entry.seq {
+                    cache.console.insert(entry, at: low)
+                }
+            }
+            if cache.console.count > Self.consoleLimit {
+                cache.console.removeFirst(cache.console.count - Self.consoleLimit)
+            }
         }
-        consoleBySession[entry.sessionId, default: []].append(entry)
-        if entry.sessionId == activeSessionID {
-            consoleEntries = consoleBySession[entry.sessionId] ?? []
+        if sessionID == activeSessionID {
+            consoleEntries = sessionCaches[sessionID]?.console ?? []
         }
     }
 
     private func mergeConsoleEntries(sessionID: UInt64, queried: [DebugConsoleEntry]) {
-        var bySeq: [UInt64: DebugConsoleEntry] = [:]
-        for entry in (consoleBySession[sessionID] ?? []) + queried {
-            bySeq[entry.seq] = entry
-        }
-        let merged = bySeq.values.sorted { lhs, rhs in
-            if lhs.seq != rhs.seq { return lhs.seq < rhs.seq }
-            return lhs.timestampMs < rhs.timestampMs
-        }
-        consoleBySession[sessionID] = merged
-        if activeSessionID == sessionID {
-            consoleEntries = merged
-        }
+        appendConsoleEntries(queried.sorted { $0.seq < $1.seq }, sessionID: sessionID)
     }
 
     public func submitImmediateExpression() {
@@ -2710,12 +3516,20 @@ public final class DebugController {
             immediatePromptError = nil
             return
         }
+        // A second Return while evaluating keeps the typed text and sets no error.
+        if isImmediatePromptAvailable, isImmediateEvaluationPending { return }
         guard isImmediatePromptEnabled, backend != nil, let context = currentLiveStopContext() else {
             immediatePromptError = "Immediate Window requires a paused debug session."
             return
         }
+        let submittedInput = immediateInput
         pendingImmediateSessionIDs.insert(context.sessionID)
         immediatePromptError = nil
+        if immediateHistory.last != trimmed {
+            immediateHistory.append(trimmed)
+        }
+        let history = immediateHistory
+        updateCache(context.sessionID) { $0.immediateHistory = history }
         perform(.inspection(context.sessionID), {
             $0.evaluateImmediate(
                 sessionID: context.sessionID,
@@ -2737,13 +3551,12 @@ public final class DebugController {
                     ?? "The expression could not be evaluated."
                 return
             }
-            controller.immediateInput = ""
+            // Keep a next expression typed during the wait.
+            if controller.immediateInput == submittedInput {
+                controller.immediateInput = ""
+            }
             controller.immediatePromptError = nil
             controller.immediateHistoryIndex = nil
-            if controller.immediateHistory.last != trimmed {
-                controller.immediateHistory.append(trimmed)
-            }
-            controller.immediateHistoryBySession[context.sessionID] = controller.immediateHistory
         }
     }
 
@@ -2776,8 +3589,17 @@ public final class DebugController {
 
     public func clearConsole() {
         if let sessionID = activeSessionID, backend != nil {
-            perform(.workspace, { $0.clearConsole(sessionID: sessionID) })
-            consoleBySession[sessionID] = []
+            // Drop the lines now; the cleared sequence then keeps late batches out.
+            updateCache(sessionID) { $0.console = [] }
+            perform(.workspace, { $0.clearConsole(sessionID: sessionID) }) { controller, cleared in
+                controller.updateCache(sessionID) { cache in
+                    cache.clearedConsoleSeq = max(cache.clearedConsoleSeq, cleared)
+                    cache.console.removeAll { $0.seq <= cleared }
+                }
+                if controller.activeSessionID == sessionID {
+                    controller.consoleEntries = controller.sessionCaches[sessionID]?.console ?? []
+                }
+            }
             consoleEntries = []
         } else {
             consoleEntries = []
@@ -2792,49 +3614,58 @@ public final class DebugController {
             onRequestDiagnosticTools?(sessionID ?? activeSessionID ?? 0)
             return
         }
-        let stop = stopGeneration ?? activeSession?.stopGeneration
         if activeSessionID != id {
-            selectSession(sessionID: id) { [weak self] in self?.showPerfTipInterval(sessionID: id, stopGeneration: stop) }
+            selectSession(sessionID: id) { [weak self] in self?.showPerfTipInterval(sessionID: id, stopGeneration: stopGeneration) }
         } else {
-            showPerfTipInterval(sessionID: id, stopGeneration: stop)
+            showPerfTipInterval(sessionID: id, stopGeneration: stopGeneration)
         }
     }
 
-    private func showPerfTipInterval(sessionID id: UInt64, stopGeneration stop: UInt64?) {
+    public func dismissPerfTipIntervalMessage() {
+        perfTipIntervalMessage = nil
+    }
+
+    private func showPerfTipInterval(sessionID id: UInt64, stopGeneration requested: UInt64?) {
         guard activeSessionID == id else { return }
         activeDiagnosticTab = .events
-        perform(.inspection(id), { backend in
-            (
-                backend.queryTimeline(sessionID: id, categories: [], search: nil, rangeStartMs: nil, rangeEndMs: nil),
-                backend.listHistoricalSnapshots(sessionID: id).first(where: { $0.stopGeneration == stop })
-            )
-        }) { controller, loaded in
+        // While a past stop is on screen, its PerfTip means that stop, not the live one (#877).
+        let viewed = activeHistoricalSnapshot?.stopGeneration
+        guard let stop = viewed ?? requested ?? activeSession?.stopGeneration else { return }
+        perform(.inspection(id), {
+            $0.queryTimeline(sessionID: id, categories: [], search: nil, rangeStartMs: nil, rangeEndMs: nil)
+        }) { controller, result in
             guard controller.activeSessionID == id else { return }
-            controller.applyPerfTipInterval(sessionID: id, retained: loaded.0, snapshot: loaded.1)
+            controller.applyPerfTipInterval(sessionID: id, stopGeneration: stop, result: result)
             controller.onRequestDiagnosticTools?(id)
         }
     }
 
-    private func applyPerfTipInterval(
-        sessionID id: UInt64,
-        retained: DebugTimelineQueryResult,
-        snapshot: DebugHistoricalSnapshot?
-    ) {
-        timelineBySession[id] = retained.events
-        guard let snapshot,
-              let event = retained.events.first(where: { $0.sessionId == id && $0.snapshotId == snapshot.snapshotID }),
+    /// The event carries its stop, so this works before that stop's history is captured.
+    private func applyPerfTipInterval(sessionID id: UInt64, stopGeneration stop: UInt64, result: DebugTimelineQueryResult) {
+        storeTimeline(result, sessionID: id)
+        guard let event = result.events.last(where: { $0.sessionId == id && $0.stopGeneration == stop && $0.elapsedMs != nil }),
               let elapsed = event.elapsedMs else {
             setSelectedTimeRange(nil)
             selectedTimelineEventID = nil
             perfTipIntervalMessage = "The PerfTip interval is unavailable or has been evicted."
             return
         }
+        // Clear the filters without each one querying again.
+        suppressDiagnosticRefresh = true
         timelineCategoryFilters = []
         timelineSearchQuery = ""
+        suppressDiagnosticRefresh = false
         let start = event.relativeMs >= elapsed ? event.relativeMs - elapsed : 0
-        setSelectedTimeRange(start...event.relativeMs)
+        selectedTimeRangeMs = start...event.relativeMs
+        timeRangeSessionID = id
+        perfTipIntervalMessage = nil
+        memorySnapshotNotice = nil
+        applyTimelineFilters(sessionID: id)
         selectTimelineEvent(id: event.id)
-        if let retainedFrom = retained.retainedFromMs, retainedFrom > start {
+        refreshMemorySnapshots()
+        refreshTelemetry()
+        refreshCPUProfile()
+        if let retainedFrom = result.retainedFromMs, retainedFrom > start {
             perfTipIntervalMessage = "Part of this PerfTip interval was evicted; only retained diagnostics are shown."
         }
     }
@@ -2850,6 +3681,7 @@ public final class DebugController {
             let matchesText = event.title.localizedCaseInsensitiveContains(query)
                 || event.detail.localizedCaseInsensitiveContains(query)
                 || event.category.displayName.localizedCaseInsensitiveContains(query)
+                || event.sourceFile?.localizedCaseInsensitiveContains(query) == true
             if !matchesText { return false }
         }
         if let range = selectedTimeRangeMs {
@@ -2861,40 +3693,55 @@ public final class DebugController {
     public func refreshTimeline() {
         guard let sessionID = activeSessionID, backend != nil else {
             timelineEvents = []
+            sessionTimelineEvents = []
             timelineEvictedCount = 0
             timelineRetainedFromMs = nil
+            timelineOutputEvictedCount = 0
+        timelineOutputEvictedCount = 0
             selectedTimelineEventID = nil
             return
         }
         // Show what is already retained right away; the query fills in the rest.
         applyTimelineFilters(sessionID: sessionID)
-        let categories = Array(timelineCategoryFilters)
-        let range = selectedTimeRangeMs
+        // Query unfiltered and replace the cache, so evicted events do not come back
+        // and changing a filter cannot lose events.
         perform(.inspection(sessionID), {
-            $0.queryTimeline(
-                sessionID: sessionID,
-                categories: categories,
-                search: nil,
-                rangeStartMs: range?.lowerBound,
-                rangeEndMs: range?.upperBound
-            )
+            $0.queryTimeline(sessionID: sessionID, categories: [], search: nil, rangeStartMs: nil, rangeEndMs: nil)
         }) { controller, result in
-            guard controller.activeSessionID == sessionID, controller.selectedTimeRangeMs == range else { return }
-            var byID: [UInt64: DiagnosticTimelineEvent] = [:]
-            for event in (controller.timelineBySession[sessionID] ?? []) + result.events {
-                byID[event.id] = event
-            }
-            controller.timelineBySession[sessionID] = byID.values.sorted { ($0.relativeMs, $0.id) < ($1.relativeMs, $1.id) }
-            controller.timelineEvictedCount = result.evictedCount
-            controller.timelineRetainedFromMs = result.retainedFromMs
-            controller.applyTimelineFilters(sessionID: sessionID)
+            guard controller.activeSessionID == sessionID else { return }
+            controller.storeTimeline(result, sessionID: sessionID)
         }
     }
 
-    private func applyTimelineFilters(sessionID: UInt64) {
-        timelineEvents = (timelineBySession[sessionID] ?? []).filter { matchesTimelineFilters($0) }
-        if let selected = selectedTimelineEventID, !timelineEvents.contains(where: { $0.id == selected }) {
-            selectedTimelineEventID = nil
+    private func storeTimeline(_ result: DebugTimelineQueryResult, sessionID: UInt64) {
+        let window = result.events.sorted { $0.id < $1.id }
+        updateCache(sessionID) { cache in
+            // Batches can arrive while the query runs.
+            let last = window.last?.id ?? 0
+            cache.timeline = window + cache.timeline.filter { $0.id > last }
+            Self.trimTimeline(&cache.timeline)
+        }
+        timelineEvictedCount = result.evictedCount
+        timelineRetainedFromMs = result.retainedFromMs
+        timelineOutputEvictedCount = result.outputEvictedCount
+        applyTimelineFilters(sessionID: sessionID)
+    }
+
+    /// A stop whose history was never saved, or has since been dropped (#850).
+    /// The latest stop of a paused session may still be capturing, so it waits.
+    public func isMissingHistoricalSnapshot(_ event: DiagnosticTimelineEvent) -> Bool {
+        guard event.snapshotId == nil, Self.isStopEvent(event) else { return false }
+        guard sessions.first(where: { $0.sessionId == event.sessionId })?.stage == .paused else { return true }
+        let events = sessionCaches[event.sessionId]?.timeline ?? timelineEvents
+        return events.last(where: Self.isStopEvent)?.id != event.id
+    }
+
+    /// The timeline rows Rust records for a debugger stop.
+    private static func isStopEvent(_ event: DiagnosticTimelineEvent) -> Bool {
+        switch event.category {
+        case .breakpoint, .step, .exception: true
+        case .lifecycle: event.title == "Paused at entry" || event.title == "Debugger paused"
+        default: false
         }
     }
 
@@ -2913,13 +3760,48 @@ public final class DebugController {
         }
     }
 
-    public func selectTimelineEvent(id: UInt64) {
-        selectedTimelineEventID = timelineEvents.contains(where: { $0.id == id }) ? id : nil
+    /// Read from the shown rows, so a filtered or evicted event leaves the pane empty.
+    public var selectedTimelineEvent: DiagnosticTimelineEvent? {
+        timelineEvents.first { $0.id == selectedTimelineEventID }
     }
 
-    private func sampleInSelectedRange(_ sample: DiagnosticTelemetrySample) -> Bool {
-        guard let range = selectedTimeRangeMs else { return true }
-        return sample.relativeMs >= range.lowerBound && sample.relativeMs <= range.upperBound
+    /// Process memory at the selected event, with the change since the previous stop (#849).
+    /// `nil` hides the row.
+    public var selectedTimelineEventMemory: String? {
+        guard let event = selectedTimelineEvent else { return nil }
+        // The sampler ticks once a second; anything older than two ticks is not "at" the event.
+        func memory(at time: UInt64) -> Double? {
+            telemetrySamples.last { !$0.isGap && $0.relativeMs <= time }
+                .flatMap { time - $0.relativeMs <= 2_000 ? $0.processMemoryMB : nil }
+        }
+        guard let current = memory(at: event.relativeMs) else { return nil }
+        let locale = Locale(identifier: "en_US_POSIX")
+        let text = String(format: "%.1f MB", locale: locale, current)
+        let previousStop = sessionTimelineEvents.last {
+            $0.id < event.id && $0.relativeMs <= event.relativeMs && Self.isStopEvent($0)
+        }
+        guard let previous = previousStop.flatMap({ memory(at: $0.relativeMs) }) else { return text }
+        return text + String(format: " (%+.1f MB)", locale: locale, current - previous)
+    }
+
+    /// `#12`, with the name only while the event belongs to the current stop (#849).
+    public var selectedTimelineEventThread: String? {
+        guard let event = selectedTimelineEvent, let threadID = event.threadId else { return nil }
+        let isCurrentStop = activeSession?.stage == .paused && activeSession?.stopGeneration == event.stopGeneration
+        guard isCurrentStop,
+              let name = threads.first(where: { $0.id == threadID })?.name, !name.isEmpty,
+              name != "Thread \(threadID)" else {
+            return "#\(threadID)"
+        }
+        return "#\(threadID) · \(name)"
+    }
+
+    public func clearTimelineSelection() {
+        selectedTimelineEventID = nil
+    }
+
+    public func selectTimelineEvent(id: UInt64) {
+        selectedTimelineEventID = timelineEvents.contains(where: { $0.id == id }) ? id : nil
     }
 
     private func mergeTelemetrySamples(_ samples: [DiagnosticTelemetrySample]) -> [DiagnosticTelemetrySample] {
@@ -2927,7 +3809,8 @@ public final class DebugController {
         for sample in samples {
             byKey["\(sample.timestampMs)|\(sample.relativeMs)"] = sample
         }
-        return byKey.values.sorted { ($0.relativeMs, $0.timestampMs) < ($1.relativeMs, $1.timestampMs) }
+        let sorted = byKey.values.sorted { ($0.relativeMs, $0.timestampMs) < ($1.relativeMs, $1.timestampMs) }
+        return Array(sorted.suffix(Self.telemetryLimit))
     }
 
     public func refreshTelemetry() {
@@ -2935,14 +3818,13 @@ public final class DebugController {
             telemetrySamples = []
             return
         }
-        let range = selectedTimeRangeMs
         perform(.inspection(sessionID), {
-            $0.telemetrySamples(sessionID: sessionID, rangeStartMs: range?.lowerBound, rangeEndMs: range?.upperBound)
+            $0.telemetrySamples(sessionID: sessionID, rangeStartMs: nil, rangeEndMs: nil)
         }) { controller, loaded in
             guard controller.activeSessionID == sessionID else { return }
-            let combined = controller.mergeTelemetrySamples((controller.telemetryBySession[sessionID] ?? []) + loaded)
-            controller.telemetryBySession[sessionID] = combined
-            controller.telemetrySamples = combined.filter { controller.sampleInSelectedRange($0) }
+            let combined = controller.mergeTelemetrySamples((controller.sessionCaches[sessionID]?.telemetry ?? []) + loaded)
+            controller.updateCache(sessionID) { $0.telemetry = combined }
+            controller.telemetrySamples = combined
         }
     }
 
@@ -2951,7 +3833,7 @@ public final class DebugController {
         let sessionID = session.sessionId
         let newValue = !isTelemetryRecording
         perform(.workspace, { $0.setTelemetryRecording(sessionID: sessionID, recording: newValue) }) { controller, _ in
-            controller.telemetryRecordingBySession[sessionID] = newValue
+            controller.updateCache(sessionID) { $0.isRecordingTelemetry = newValue }
             if controller.activeSessionID == sessionID {
                 controller.isTelemetryRecording = newValue
             }
@@ -2962,9 +3844,9 @@ public final class DebugController {
         selectedTimeRangeMs = range
         timeRangeSessionID = activeSessionID
         perfTipIntervalMessage = nil
+        memorySnapshotNotice = nil
         refreshMemorySnapshots()
         refreshTimeline()
-        refreshTelemetry()
         refreshCPUProfile()
     }
 
@@ -2973,10 +3855,15 @@ public final class DebugController {
     public func toggleCPUProfiling() {
         guard let sessionID = activeSessionID else { return }
         let target = !isCPUProfilingRecording
+        cpuProfilingError = nil
         perform(.inspection(sessionID), { $0.setCPUProfiling(sessionID: sessionID, enabled: target) }) { controller, enabled in
             guard controller.activeSessionID == sessionID else { return }
             controller.isCPUProfilingRecording = enabled && target
-            controller.cpuRecordingBySession[sessionID] = controller.isCPUProfilingRecording
+            if target && !enabled {
+                controller.cpuProfilingError = "CPU profiling could not start for this session."
+            }
+            let recording = controller.isCPUProfilingRecording
+            controller.updateCache(sessionID) { $0.isRecordingCPU = recording }
             controller.refreshCPUProfile(syncRecording: false)
         }
     }
@@ -3008,9 +3895,10 @@ public final class DebugController {
             controller.cpuProfileSnapshot = snapshot
             if syncRecording {
                 controller.isCPUProfilingRecording = snapshot.isRecording
-                controller.cpuRecordingBySession[sessionID] = snapshot.isRecording
+                controller.updateCache(sessionID) { $0.isRecordingCPU = snapshot.isRecording }
             } else {
-                controller.cpuRecordingBySession[sessionID] = controller.isCPUProfilingRecording
+                let recording = controller.isCPUProfilingRecording
+                controller.updateCache(sessionID) { $0.isRecordingCPU = recording }
             }
         }
     }
@@ -3034,23 +3922,62 @@ public final class DebugController {
 
     public func takeMemorySnapshot() {
         guard let sessionID = activeSessionID else { return }
+        setMemorySnapshotFailure(nil, for: sessionID)
         perform(.inspection(sessionID), { $0.takeMemorySnapshot(sessionID: sessionID) }) { controller, summary in
+            controller.setMemorySnapshotFailure(summary.failure, for: sessionID)
             guard controller.activeSessionID == sessionID else { return }
             controller.applyMemorySnapshotSummary(summary)
         }
     }
 
+    private func setMemorySnapshotFailure(_ failure: MemorySnapshotFailure?, for sessionID: UInt64) {
+        updateCache(sessionID) { $0.memoryFailure = failure }
+        guard activeSessionID == sessionID else { return }
+        memorySnapshotFailure = failure
+    }
+
+    /// "Continue first" guidance is stale once the app runs.
+    private func clearRunningAppRequirement(for sessionID: UInt64) {
+        guard sessionCaches[sessionID]?.memoryFailure?.requiresRunningApp == true else { return }
+        setMemorySnapshotFailure(nil, for: sessionID)
+    }
+
     private func applyMemorySnapshotSummary(_ summary: MemorySnapshotSummary) {
-        guard summary.snapshotID != 0 else { return }
-        if let range = selectedTimeRangeMs, !range.contains(summary.relativeMs) { return }
-        if let index = memorySnapshots.firstIndex(where: { $0.snapshotID == summary.snapshotID }) {
-            memorySnapshots[index] = summary
-        } else {
-            memorySnapshots.append(summary)
+        // A refused request stored nothing, so it cannot have removed anything.
+        guard summary.snapshotID != 0, summary.sessionID == activeSessionID else { return }
+        removedMemorySnapshotID = summary.removedSnapshotID
+        if let removed = summary.removedSnapshotID {
+            memorySnapshots.removeAll { $0.snapshotID == removed }
+            allMemorySnapshots.removeAll { $0.snapshotID == removed }
+            if baselineMemorySnapshotID == removed { baselineMemorySnapshotID = nil }
         }
-        memorySnapshots.sort { $0.snapshotID < $1.snapshotID }
+        guard summary.failure == nil else { return }
+        if allMemorySnapshots.isEmpty {
+            allMemorySnapshots = memorySnapshots
+        }
+        if let index = allMemorySnapshots.firstIndex(where: { $0.snapshotID == summary.snapshotID }) {
+            allMemorySnapshots[index] = summary
+        } else {
+            allMemorySnapshots.append(summary)
+        }
+        allMemorySnapshots.sort { $0.snapshotID < $1.snapshotID }
+
+        if let range = selectedTimeRangeMs, !range.contains(summary.relativeMs) {
+            memorySnapshots = allMemorySnapshots.filter { range.contains($0.relativeMs) }
+            memorySnapshotNotice = DiagnosticFormatting.memorySnapshotOutsideIntervalNotice(
+                snapshotID: summary.snapshotID,
+                relativeMs: summary.relativeMs,
+                range: range
+            )
+            return
+        }
+
+        memorySnapshots = allMemorySnapshots.filter { snapshot in
+            selectedTimeRangeMs.map { $0.contains(snapshot.relativeMs) } ?? true
+        }
         selectedMemorySnapshotID = summary.snapshotID
         memoryComparison = nil
+        memorySnapshotNotice = nil
     }
 
     public func compareMemorySnapshots(snapshotID: UInt64, baselineID: UInt64?) {
@@ -3060,6 +3987,7 @@ public final class DebugController {
         }
         selectedMemorySnapshotID = snapshotID
         baselineMemorySnapshotID = baselineID
+        memoryComparison = nil
         let search = trimmedOrNil(memorySearchQuery)
         let hideSystemTypes = memoryHideSystemTypes
         perform(.inspection(sessionID), {
@@ -3071,20 +3999,46 @@ public final class DebugController {
                 hideSystemTypes: hideSystemTypes
             )
         }) { controller, comparison in
-            guard controller.activeSessionID == sessionID,
-                  controller.selectedMemorySnapshotID == snapshotID,
-                  controller.baselineMemorySnapshotID == baselineID,
-                  controller.trimmedOrNil(controller.memorySearchQuery) == search,
-                  controller.memoryHideSystemTypes == hideSystemTypes else { return }
-            controller.memoryComparison = comparison.sessionID == sessionID ? comparison : nil
+            guard controller.trimmedOrNil(controller.memorySearchQuery) == search,
+                  controller.memoryHideSystemTypes == hideSystemTypes,
+                  controller.isCurrentMemoryComparison(
+                      comparison,
+                      sessionID: sessionID,
+                      snapshotID: snapshotID,
+                      baselineID: baselineID
+                  ) else { return }
+            controller.memoryComparison = comparison
         }
+    }
+
+    private func isCurrentMemoryComparison(
+        _ comparison: MemorySnapshotComparison,
+        sessionID: UInt64,
+        snapshotID: UInt64,
+        baselineID: UInt64?
+    ) -> Bool {
+        guard activeSessionID == sessionID,
+              selectedMemorySnapshotID == snapshotID,
+              baselineMemorySnapshotID == baselineID,
+              comparison.sessionID == sessionID,
+              comparison.snapshotID == snapshotID,
+              comparison.baselineSnapshotID == baselineID,
+              memorySnapshots.contains(where: { $0.snapshotID == snapshotID })
+        else { return false }
+        if let baselineID {
+            guard memorySnapshots.contains(where: { $0.snapshotID == baselineID }) else { return false }
+        }
+        return true
     }
 
     public func refreshMemorySnapshots() {
         guard let sessionID = activeSessionID, backend != nil else {
             memorySnapshots = []
+            allMemorySnapshots = []
+            memorySnapshotNotice = nil
             selectedMemorySnapshotID = nil
             baselineMemorySnapshotID = nil
+            removedMemorySnapshotID = nil
             memoryComparison = nil
             return
         }
@@ -3095,31 +4049,196 @@ public final class DebugController {
     }
 
     private func applyMemorySnapshotList(_ loaded: [MemorySnapshotSummary]) {
-        memorySnapshots = loaded.filter { snapshot in
+        guard let sessionID = activeSessionID else { return }
+        allMemorySnapshots = loaded.filter { $0.failure == nil }.sorted { $0.snapshotID < $1.snapshotID }
+        let previousBaseline = baselineMemorySnapshotID
+        memorySnapshots = allMemorySnapshots.filter { snapshot in
             selectedTimeRangeMs.map { $0.contains(snapshot.relativeMs) } ?? true
-        }.sorted { $0.snapshotID < $1.snapshotID }
+        }
         if let selected = selectedMemorySnapshotID, !memorySnapshots.contains(where: { $0.snapshotID == selected }) {
             selectedMemorySnapshotID = nil
+        }
+        if selectedMemorySnapshotID == nil {
             memoryComparison = nil
         }
         if let baseline = baselineMemorySnapshotID, !memorySnapshots.contains(where: { $0.snapshotID == baseline }) {
             baselineMemorySnapshotID = nil
+        }
+        if let comparison = memoryComparison,
+           let selected = selectedMemorySnapshotID,
+           !isCurrentMemoryComparison(
+               comparison,
+               sessionID: sessionID,
+               snapshotID: selected,
+               baselineID: baselineMemorySnapshotID
+           ) {
+            memoryComparison = nil
+        }
+        if let selected = selectedMemorySnapshotID,
+           previousBaseline != nil,
+           baselineMemorySnapshotID == nil {
+            compareMemorySnapshots(snapshotID: selected, baselineID: nil)
+        }
+        if selectedTimeRangeMs == nil {
+            memorySnapshotNotice = nil
+        }
+    }
+
+    /// Opens a CPU frame's definition, or says beside the row why it cannot.
+    public func openCPUFrame(_ node: CpuProfileNode, rowID: String) {
+        cpuFrameNotice = nil
+        cpuFrameRevision &+= 1
+        if let file = node.sourceFile, let line = node.sourceLine {
+            onOpenLocation?(file, line, nil)
+            return
+        }
+        guard let sessionID = activeSessionID else { return }
+        let revision = cpuFrameRevision
+        let identity = node.sourceIdentity
+        let isExternalCode = node.isExternalCode
+        let isUnresolved = node.isUnresolved
+        perform(.inspection(sessionID), {
+            $0.resolveCPUFrameSource(
+                sessionID: sessionID,
+                identity: identity,
+                isExternalCode: isExternalCode,
+                isUnresolved: isUnresolved
+            )
+        }) { controller, resolution in
+            // A later activation or another session makes this answer stale.
+            guard controller.activeSessionID == sessionID, controller.cpuFrameRevision == revision else { return }
+            if resolution.resolved, let location = resolution.location {
+                controller.onOpenLocation?(location.filePath, location.line, location.column)
+            } else {
+                controller.cpuFrameNotice = CpuFrameNotice(rowID: rowID, message: resolution.message)
+            }
+        }
+    }
+
+    // MARK: - Status bar
+
+    /// The status bar line for a state the user has to act on or know about.
+    public var statusNotice: String? {
+        guard hasLiveSession, !isHistoricalMode, let session = activeSession else { return nil }
+        let isPaused = session.stage == .paused
+        let stage = isPaused ? "Paused" : "Running"
+        let process = session.pid.map { "PID \($0)" }
+        if isHotReloadOff {
+            return "Hot Reload disabled for \(process ?? session.processName) · Rebuild and Restart required"
+        }
+        if lastHotReloadResult?.outcome == .rejected, lastHotReloadResult?.modules.isEmpty == false {
+            return "Hot Reload · Validation failed · Zero changes applied"
+        }
+        if showsPausedHotReloadNotice {
+            return "Paused · Changes saved · Resume, then choose Apply Code Changes"
+        }
+        if let failure = memorySnapshotFailure {
+            if failure.requiresRunningApp {
+                return "\(stage) · Heap capture unavailable until the app runs"
+            }
+            if failure.message.hasPrefix("Timed out") {
+                return "\(stage) · Snapshot timed out · Previous snapshots preserved"
+            }
+        }
+        let name = [session.processName, process].compactMap { $0 }.joined(separator: " · ")
+        switch applicationInputStatus?.state {
+        case .available where !isPaused: return "\(name) · Running · Application Input available"
+        case .closed: return "\(name) · Application input is closed"
+        default: return nil
+        }
+    }
+
+    // MARK: - Web launch
+
+    /// Catches up on a state announced before the session was known here.
+    private func loadWebLaunchState(sessionID: UInt64) {
+        perform(.immediate, { $0.webLaunchState(sessionID: sessionID) }) { controller, state in
+            guard let state, controller.webLaunchStates[sessionID] == nil,
+                  !controller.evictedSessionIDs.contains(sessionID) else { return }
+            controller.webLaunchStates[sessionID] = state
+        }
+    }
+
+    public func recheckWebLaunchCertificate() {
+        guard let sessionID = activeSessionID, !isRecheckingWebCertificate else { return }
+        isRecheckingWebCertificate = true
+        perform(.immediate, { $0.recheckWebLaunchCertificate(sessionID: sessionID) }) { controller, state in
+            controller.isRecheckingWebCertificate = false
+            guard let state, !controller.evictedSessionIDs.contains(sessionID) else { return }
+            controller.webLaunchStates[sessionID] = state
+        }
+    }
+
+    // MARK: - Application input
+
+    public func refreshApplicationInput() {
+        guard let sessionID = activeSessionID else { return }
+        applicationInputRevision &+= 1
+        let revision = applicationInputRevision
+        perform(.immediate, { $0.applicationInput(sessionID: sessionID) }) { controller, status in
+            guard controller.activeSessionID == sessionID,
+                  controller.applicationInputRevision == revision else { return }
+            controller.applicationInputStatus = status
+            if status.state != .available { controller.applicationInputDrafts[sessionID] = nil }
+        }
+    }
+
+    /// Sends the draft as one line, blank included, to the viewed process only.
+    public func sendApplicationInput() {
+        guard canSendApplicationInput, let sessionID = activeSessionID,
+              let generation = applicationInputStatus?.processGeneration else { return }
+        let line = applicationInputDraft
+        guard line.utf8.count <= 1_000 else {
+            applicationInputError = "One line can be up to 1,000 bytes."
+            return
+        }
+        applicationInputError = nil
+        sendingInputSessionIDs.insert(sessionID)
+        perform(.immediate, {
+            $0.sendApplicationInput(sessionID: sessionID, processGeneration: generation, line: line)
+        }) { controller, result in
+            controller.sendingInputSessionIDs.remove(sessionID)
+            if result.accepted, controller.applicationInputDrafts[sessionID] == line {
+                controller.applicationInputDrafts[sessionID] = nil
+            }
+            guard controller.activeSessionID == sessionID else { return }
+            if !result.accepted { controller.applicationInputError = result.message }
+            controller.refreshApplicationInput()
         }
     }
 
     // MARK: - Hot Reload
 
     public func applyCodeChanges(updatedFiles: [DebugEnvVar]) {
-        guard let session = activeSession else { return }
+        guard let session = activeSession, !isHotReloadOff else { return }
         let sessionID = session.sessionId
         perform(.control(sessionID), {
             $0.applyHotReload(sessionID: sessionID, updatedFiles: updatedFiles)
         }) { controller, result in
-            controller.hotReloadResultsBySession[sessionID] = result
+            controller.recordHotReload(result, for: sessionID)
             guard controller.activeSessionID == sessionID else { return }
             controller.lastHotReloadResult = result
             controller.applyHotReloadPromptState(result)
         }
+    }
+
+    private func recordHotReload(_ result: HotReloadApplyResult, for sessionID: UInt64) {
+        updateCache(sessionID) { cache in
+            cache.hotReload = result
+            if result.outcome.turnsHotReloadOff { hotReloadOffSessionIDs.insert(sessionID) }
+        }
+    }
+
+    public func dismissPausedHotReloadNotice() {
+        guard let sessionID = activeSessionID else { return }
+        clearRunningRequiredResult(for: sessionID)
+    }
+
+    /// "Resume first" guidance is stale once the app runs.
+    private func clearRunningRequiredResult(for sessionID: UInt64) {
+        guard sessionCaches[sessionID]?.hotReload?.outcome == .runningRequired else { return }
+        updateCache(sessionID) { $0.hotReload = nil }
+        if activeSessionID == sessionID { lastHotReloadResult = nil }
     }
 
     public func handleDocumentSaved(filePath: String, text: String) {
@@ -3164,6 +4283,9 @@ public final class DebugController {
         refreshNavigation: Bool
     ) {
         activeHistoricalSnapshot = snapshot
+        // Watches and pins hold live values, which are not this stop's (#851).
+        frameRevision &+= 1
+        dimLiveValues()
         if refreshNavigation, activeSessionID == snapshot.sessionID {
             let sessionID = snapshot.sessionID
             perform(.inspection(sessionID), { $0.historicalNavigationState(sessionID: sessionID) }) {
@@ -3698,7 +4820,12 @@ public final class DebugController {
         aiContextErrorMessage = nil
         handedOffAgentContext = preview
         handoff(preview)
+        dismissAIContextPreview()
         return true
+    }
+
+    public func dismissHandedOffAgentContext() {
+        handedOffAgentContext = nil
     }
 
     public func dismissAIContextPreview() {
@@ -3714,5 +4841,26 @@ public final class DebugController {
 
     public func selectToolWindowTab(_ tab: DebugToolWindowTab) {
         activeToolWindowTab = tab
+    }
+}
+
+/// Collects backend events from any thread so one main-actor drain handles them in order.
+private final class DebugEventMailbox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var pending: [DebugBackendEvent] = []
+
+    /// True when the caller has to schedule a drain.
+    func post(_ event: DebugBackendEvent) -> Bool {
+        lock.withLock {
+            pending.append(event)
+            return pending.count == 1
+        }
+    }
+
+    func take() -> [DebugBackendEvent] {
+        lock.withLock {
+            defer { pending.removeAll() }
+            return pending
+        }
     }
 }

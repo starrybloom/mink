@@ -235,11 +235,62 @@ public enum DebugValueFormatting {
 
 // MARK: - Pure Helpers for DataTips & Compact Variable Tree (#823, #242)
 
+/// Identity of an ancestor object for DataTip cycle warnings (#865).
+public struct DebugVariableAncestorIdentity: Sendable, Equatable, Hashable {
+    public let typeName: String
+    public let value: String
+
+    public init(typeName: String, value: String) {
+        self.typeName = typeName
+        self.value = value
+    }
+}
+
 public enum DebugCompactVariableTreeHelpers {
+    public static let maxExpansionDepth = 10
+
     /// Returns `true` if `reference` is already present in the ancestor chain,
     /// preventing infinite expansion on cyclic object graphs.
     public static func isCyclic(reference: UInt64, ancestors: [UInt64]) -> Bool {
         reference != 0 && ancestors.contains(reference)
+    }
+
+    /// Heuristic for DAP adapters that allocate new references on every expansion:
+    /// warn when an object's concise type and value match an ancestor's.
+    public static func isPossibleCycle(
+        typeName: String,
+        value: String,
+        ancestors: [DebugVariableAncestorIdentity]
+    ) -> Bool {
+        let type = DebugValueFormatting.conciseTypeName(typeName).trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedValue = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !type.isEmpty, !trimmedValue.isEmpty else { return false }
+        return ancestors.contains { ancestor in
+            let ancestorType = DebugValueFormatting.conciseTypeName(ancestor.typeName)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return ancestorType == type
+                && ancestor.value.trimmingCharacters(in: .whitespacesAndNewlines) == trimmedValue
+        }
+    }
+
+    public static func isPossibleCycle(
+        node: DebugVariableNode,
+        ancestors: [DebugVariableAncestorIdentity]
+    ) -> Bool {
+        guard node.hasChildren || node.variablesReference != 0 else { return false }
+        return isPossibleCycle(typeName: node.typeName, value: node.value, ancestors: ancestors)
+    }
+
+    public static func canExpand(
+        node: DebugVariableNode,
+        depth: Int,
+        maxDepth: Int = maxExpansionDepth,
+        ancestors: [UInt64]
+    ) -> Bool {
+        node.hasChildren
+            && node.variablesReference != 0
+            && depth < maxDepth
+            && !isCyclic(reference: node.variablesReference, ancestors: ancestors)
     }
 
     /// Copies plain text to the macOS general pasteboard.
@@ -262,7 +313,19 @@ public enum DebugDataTipHelpers {
         guard let session = controller.activeSession, session.stage == .paused else { return false }
         guard session.setVariableSupported else { return false }
         guard result.errorMessage == nil else { return false }
-        return !result.expression.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return isEditableTopLevelExpression(result.expression, locals: controller.locals)
+    }
+
+    /// Root DataTip editing is allowed only for a current top-level local or
+    /// argument name; members use their parent reference (#865).
+    public static func isEditableTopLevelExpression(
+        _ expression: String,
+        locals: [DebugVariableNode]
+    ) -> Bool {
+        let trimmed = expression.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.range(of: "^@?[A-Za-z_][A-Za-z0-9_]*$", options: .regularExpression) != nil,
+              trimmed != "this", trimmed != "base" else { return false }
+        return locals.contains { $0.name == trimmed && !$0.name.hasPrefix("$") }
     }
 }
 
@@ -277,6 +340,7 @@ public struct DebugCompactVariableRowsView: View {
     public let nodes: [DebugVariableNode]
     public let parentReference: UInt64
     public let ancestors: [UInt64]
+    public let ancestorIdentities: [DebugVariableAncestorIdentity]
     public let depth: Int
     public let maxDepth: Int
     public let allowInlineEdit: Bool
@@ -290,8 +354,9 @@ public struct DebugCompactVariableRowsView: View {
         nodes: [DebugVariableNode],
         parentReference: UInt64,
         ancestors: [UInt64] = [],
+        ancestorIdentities: [DebugVariableAncestorIdentity] = [],
         depth: Int = 0,
-        maxDepth: Int = 6,
+        maxDepth: Int = DebugCompactVariableTreeHelpers.maxExpansionDepth,
         allowInlineEdit: Bool = true,
         accessibilityPrefix: String = "debug.dataTip.var",
         pinAnchor: (filePath: String, line: UInt32)? = nil,
@@ -302,6 +367,7 @@ public struct DebugCompactVariableRowsView: View {
         self.nodes = nodes
         self.parentReference = parentReference
         self.ancestors = ancestors
+        self.ancestorIdentities = ancestorIdentities
         self.depth = depth
         self.maxDepth = maxDepth
         self.allowInlineEdit = allowInlineEdit
@@ -319,6 +385,7 @@ public struct DebugCompactVariableRowsView: View {
                     node: node,
                     parentReference: parentReference,
                     ancestors: ancestors,
+                    ancestorIdentities: ancestorIdentities,
                     depth: depth,
                     maxDepth: maxDepth,
                     allowInlineEdit: allowInlineEdit,
@@ -338,6 +405,7 @@ private struct DebugCompactVariableRowItemView: View {
     let node: DebugVariableNode
     let parentReference: UInt64
     let ancestors: [UInt64]
+    let ancestorIdentities: [DebugVariableAncestorIdentity]
     let depth: Int
     let maxDepth: Int
     let allowInlineEdit: Bool
@@ -352,11 +420,24 @@ private struct DebugCompactVariableRowItemView: View {
     @State private var hoverExpandTask: Task<Void, Never>?
 
     private var canExpand: Bool {
-        node.hasChildren && node.variablesReference != 0 && depth < maxDepth
+        DebugCompactVariableTreeHelpers.canExpand(
+            node: node,
+            depth: depth,
+            maxDepth: maxDepth,
+            ancestors: ancestors
+        )
     }
 
     private var isCyclic: Bool {
         DebugCompactVariableTreeHelpers.isCyclic(reference: node.variablesReference, ancestors: ancestors)
+    }
+
+    private var isPossibleCycle: Bool {
+        DebugCompactVariableTreeHelpers.isPossibleCycle(node: node, ancestors: ancestorIdentities)
+    }
+
+    private var reachedDepthLimit: Bool {
+        node.hasChildren && node.variablesReference != 0 && depth >= maxDepth && !isCyclic
     }
 
     private var isExpanded: Bool {
@@ -399,6 +480,14 @@ private struct DebugCompactVariableRowItemView: View {
                     .padding(.vertical, 2)
                     .accessibilityIdentifier("\(accessibilityPrefix).error.\(node.name)")
             }
+            if reachedDepthLimit {
+                Text("Expansion stopped at depth \(maxDepth).")
+                    .font(MinkTypography.font(size: 11, weight: .regular, family: .ui))
+                    .foregroundStyle(MinkPalette.warn.color)
+                    .padding(.leading, CGFloat(depth + 1) * 14 + 16)
+                    .padding(.vertical, 2)
+                    .accessibilityIdentifier("\(accessibilityPrefix).depthLimit.\(node.name)")
+            }
             if isExpanded, let children = controller.expandedVariableChildren[node.variablesReference] {
                 if children.isEmpty {
                     Text("No members")
@@ -412,6 +501,9 @@ private struct DebugCompactVariableRowItemView: View {
                         nodes: children,
                         parentReference: node.variablesReference,
                         ancestors: ancestors + [node.variablesReference],
+                        ancestorIdentities: ancestorIdentities + [
+                            DebugVariableAncestorIdentity(typeName: node.typeName, value: node.value)
+                        ],
                         depth: depth + 1,
                         maxDepth: maxDepth,
                         allowInlineEdit: allowInlineEdit,
@@ -552,10 +644,18 @@ private struct DebugCompactVariableRowItemView: View {
             if !conciseType.isEmpty && !isEditing {
                 Text(conciseType)
                     .font(MinkTypography.font(size: 10.5, weight: .regular, family: .monospaced))
-                    .foregroundStyle(MinkPalette.type.color.opacity(0.85))
+                    .foregroundStyle(MinkPalette.type.color)
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .help(node.typeName)
+            }
+
+            if isPossibleCycle && !isEditing {
+                Text("Possible cycle")
+                    .font(MinkTypography.font(for: .badge))
+                    .foregroundStyle(MinkPalette.warn.color)
+                    .lineLimit(1)
+                    .accessibilityIdentifier("\(accessibilityPrefix).possibleCycle.\(node.name)")
             }
 
             if isHovered && !isEditing {
@@ -624,6 +724,10 @@ private struct DebugCompactVariableRowItemView: View {
                 }
                 Divider()
             }
+            DebugObjectIDMenuItems(
+                limitation: controller.objectIDLimitation,
+                variablesReference: node.variablesReference
+            )
             Button("Copy Value") { copyValue() }
             if let evalName = node.evaluateName ?? (node.name.isEmpty ? nil : node.name) {
                 Button("Copy Expression") { DebugCompactVariableTreeHelpers.copyToPasteboard(evalName) }
@@ -951,6 +1055,16 @@ public struct DebugDataTipPopoverView: View {
                     .accessibilityIdentifier("debug.dataTip.value")
             }
 
+            if !conciseType.isEmpty {
+                Text(conciseType)
+                    .font(MinkTypography.font(size: 10.5, weight: .regular, family: .monospaced))
+                    .foregroundStyle(MinkPalette.type.color)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(result.typeName)
+                    .accessibilityIdentifier("debug.dataTip.type")
+            }
+
             if isExpanded || isEditingValue {
                 Spacer(minLength: 6)
             }
@@ -1112,6 +1226,10 @@ public struct DebugDataTipPopoverView: View {
 
     @ViewBuilder
     private var moreMenuItems: some View {
+        DebugObjectIDMenuItems(
+            limitation: controller.objectIDLimitation,
+            variablesReference: result.variablesReference
+        )
         if let rootVisualizerKind {
             Button(rootVisualizerKind.actionLabel) {
                 controller.openVisualizer(
@@ -1152,15 +1270,6 @@ public struct DebugDataTipPopoverView: View {
 
     private var expandedHeader: some View {
         HStack(spacing: 6) {
-            if !conciseType.isEmpty {
-                Text(conciseType)
-                    .font(MinkTypography.font(size: 10.5, weight: .medium, family: .monospaced))
-                    .foregroundStyle(MinkPalette.type.color)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .help(result.typeName)
-                    .accessibilityIdentifier("debug.dataTip.type")
-            }
             Spacer(minLength: 6)
             Text("Hold ⌃ to peek")
                 .font(MinkTypography.font(size: 10, weight: .regular, family: .ui))
@@ -1266,6 +1375,9 @@ public struct DebugDataTipPopoverView: View {
                             nodes: children,
                             parentReference: result.variablesReference,
                             ancestors: [result.variablesReference],
+                            ancestorIdentities: [
+                                DebugVariableAncestorIdentity(typeName: result.typeName, value: result.value)
+                            ],
                             depth: 0,
                             allowInlineEdit: true,
                             accessibilityPrefix: "debug.dataTip.var",

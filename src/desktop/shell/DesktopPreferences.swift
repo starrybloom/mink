@@ -27,6 +27,7 @@ public enum DesktopPreferenceDefaults {
     public static let defaultDebuggerStepOverPropertiesAndOperators: Bool = true
     public static let defaultDebuggerHotReloadOnFileSave: Bool = false
     public static let defaultDebuggerDiagnosticToolsEnabled: Bool = true
+    public static let defaultDebuggerAutoEvaluatePinnedValues: Bool = true
     public static let defaultDebuggerHistoricalSnapshotLimit: Int = 64
     public static let debuggerHistoricalSnapshotLimitRange: ClosedRange<Int> = 8...256
 }
@@ -53,6 +54,7 @@ public enum DesktopPreferenceID: String, CaseIterable, Hashable, Sendable {
     case debuggerStepOverPropertiesAndOperators
     case debuggerHotReloadOnFileSave
     case debuggerDiagnosticToolsEnabled
+    case debuggerAutoEvaluatePinnedValues
     case debuggerHistoricalSnapshotLimit
 
     public static let storageKeyPrefix = "mink.preferences."
@@ -89,6 +91,8 @@ public enum DesktopPreferenceID: String, CaseIterable, Hashable, Sendable {
             return "Hot Reload on file save"
         case .debuggerDiagnosticToolsEnabled:
             return "Diagnostic Tools"
+        case .debuggerAutoEvaluatePinnedValues:
+            return "Auto-evaluate pinned values"
         case .debuggerHistoricalSnapshotLimit:
             return "Historical snapshot limit"
         }
@@ -120,6 +124,8 @@ public enum DesktopPreferenceID: String, CaseIterable, Hashable, Sendable {
             return DesktopPreferenceDefaults.defaultDebuggerHotReloadOnFileSave ? "On" : "Off"
         case .debuggerDiagnosticToolsEnabled:
             return DesktopPreferenceDefaults.defaultDebuggerDiagnosticToolsEnabled ? "On" : "Off"
+        case .debuggerAutoEvaluatePinnedValues:
+            return DesktopPreferenceDefaults.defaultDebuggerAutoEvaluatePinnedValues ? "On" : "Off"
         case .debuggerHistoricalSnapshotLimit:
             return "\(DesktopPreferenceDefaults.defaultDebuggerHistoricalSnapshotLimit)"
         }
@@ -133,7 +139,7 @@ public enum DesktopPreferenceID: String, CaseIterable, Hashable, Sendable {
         case .sidebarWidth:
             let range = DesktopPreferenceDefaults.sidebarWidthRange
             return "\(Int(range.lowerBound))–\(Int(range.upperBound)) pt"
-        case .editorSoftWrap, .editorShowWhitespace, .editorSpellingEnabled, .testingAutoDiscoveryEnabled, .testingRunTestsAfterBuild, .debuggerJustMyCode, .debuggerStepOverPropertiesAndOperators, .debuggerHotReloadOnFileSave, .debuggerDiagnosticToolsEnabled:
+        case .editorSoftWrap, .editorShowWhitespace, .editorSpellingEnabled, .testingAutoDiscoveryEnabled, .testingRunTestsAfterBuild, .debuggerJustMyCode, .debuggerStepOverPropertiesAndOperators, .debuggerHotReloadOnFileSave, .debuggerDiagnosticToolsEnabled, .debuggerAutoEvaluatePinnedValues:
             return "On or Off"
         case .editorSpellingCustomWords:
             return "A list of words"
@@ -263,6 +269,7 @@ public final class DesktopPreferencesStore {
     public private(set) var debuggerStepOverPropertiesAndOperators: Bool
     public private(set) var debuggerHotReloadOnFileSave: Bool
     public private(set) var debuggerDiagnosticToolsEnabled: Bool
+    public private(set) var debuggerAutoEvaluatePinnedValues: Bool
     public private(set) var debuggerHistoricalSnapshotLimit: Int
     public private(set) var issues: [DesktopPreferenceIssue]
     public private(set) var sources: [DesktopPreferenceID: DesktopPreferenceSource]
@@ -328,6 +335,11 @@ public final class DesktopPreferencesStore {
             defaultValue: DesktopPreferenceDefaults.defaultDebuggerDiagnosticToolsEnabled,
             defaults: defaults
         )
+        let debuggerAutoEvaluatePinnedValues = Self.loadBoolean(
+            .debuggerAutoEvaluatePinnedValues,
+            defaultValue: DesktopPreferenceDefaults.defaultDebuggerAutoEvaluatePinnedValues,
+            defaults: defaults
+        )
         let debuggerHistoricalSnapshotLimit = Self.loadHistoricalSnapshotLimit(defaults: defaults)
 
         self.appZoomPercent = appZoom.value
@@ -343,6 +355,7 @@ public final class DesktopPreferencesStore {
         self.debuggerStepOverPropertiesAndOperators = debuggerStepOverPropertiesAndOperators.value
         self.debuggerHotReloadOnFileSave = debuggerHotReloadOnFileSave.value
         self.debuggerDiagnosticToolsEnabled = debuggerDiagnosticToolsEnabled.value
+        self.debuggerAutoEvaluatePinnedValues = debuggerAutoEvaluatePinnedValues.value
         self.debuggerHistoricalSnapshotLimit = debuggerHistoricalSnapshotLimit.value
 
         var loadedSources: [DesktopPreferenceID: DesktopPreferenceSource] = [:]
@@ -360,6 +373,7 @@ public final class DesktopPreferencesStore {
         loadedSources[.debuggerStepOverPropertiesAndOperators] = debuggerStepOverPropertiesAndOperators.source
         loadedSources[.debuggerHotReloadOnFileSave] = debuggerHotReloadOnFileSave.source
         loadedSources[.debuggerDiagnosticToolsEnabled] = debuggerDiagnosticToolsEnabled.source
+        loadedSources[.debuggerAutoEvaluatePinnedValues] = debuggerAutoEvaluatePinnedValues.source
         loadedSources[.debuggerHistoricalSnapshotLimit] = debuggerHistoricalSnapshotLimit.source
         if let issue = appZoom.issue { loadedIssues.append(issue) }
         if let issue = editorZoom.issue { loadedIssues.append(issue) }
@@ -374,6 +388,7 @@ public final class DesktopPreferencesStore {
         if let issue = debuggerStepOverPropertiesAndOperators.issue { loadedIssues.append(issue) }
         if let issue = debuggerHotReloadOnFileSave.issue { loadedIssues.append(issue) }
         if let issue = debuggerDiagnosticToolsEnabled.issue { loadedIssues.append(issue) }
+        if let issue = debuggerAutoEvaluatePinnedValues.issue { loadedIssues.append(issue) }
         if let issue = debuggerHistoricalSnapshotLimit.issue { loadedIssues.append(issue) }
         self.sources = loadedSources
         self.issues = loadedIssues
@@ -456,6 +471,16 @@ public final class DesktopPreferencesStore {
     }
 
     // Milestone 19: debugger preference resolutions.
+    public var debuggerAutoEvaluatePinnedDataTips: Bool {
+        get { debuggerAutoEvaluatePinnedValues }
+        set { _ = setDebuggerAutoEvaluatePinnedValues(newValue) }
+    }
+
+    @discardableResult
+    public func setDebuggerAutoEvaluatePinnedDataTips(_ isOn: Bool) -> Bool {
+        setDebuggerAutoEvaluatePinnedValues(isOn)
+    }
+
     public var debuggerJustMyCodeResolution: DesktopPreferenceResolution<Bool> {
         DesktopPreferenceResolution(value: debuggerJustMyCode, source: source(for: .debuggerJustMyCode))
     }
@@ -478,6 +503,13 @@ public final class DesktopPreferencesStore {
         DesktopPreferenceResolution(
             value: debuggerDiagnosticToolsEnabled,
             source: source(for: .debuggerDiagnosticToolsEnabled)
+        )
+    }
+
+    public var debuggerAutoEvaluatePinnedValuesResolution: DesktopPreferenceResolution<Bool> {
+        DesktopPreferenceResolution(
+            value: debuggerAutoEvaluatePinnedValues,
+            source: source(for: .debuggerAutoEvaluatePinnedValues)
         )
     }
 
@@ -615,6 +647,14 @@ public final class DesktopPreferencesStore {
     }
 
     @discardableResult
+    public func setDebuggerAutoEvaluatePinnedValues(_ isOn: Bool) -> Bool {
+        defaults.set(isOn, forKey: DesktopPreferenceID.debuggerAutoEvaluatePinnedValues.storageKey)
+        debuggerAutoEvaluatePinnedValues = isOn
+        markExplicit(.debuggerAutoEvaluatePinnedValues)
+        return true
+    }
+
+    @discardableResult
     public func setDebuggerHistoricalSnapshotLimit(_ limit: Int) -> Bool {
         guard DesktopPreferenceDefaults.debuggerHistoricalSnapshotLimitRange.contains(limit) else {
             return false
@@ -677,6 +717,8 @@ public final class DesktopPreferencesStore {
             debuggerHotReloadOnFileSave = DesktopPreferenceDefaults.defaultDebuggerHotReloadOnFileSave
         case .debuggerDiagnosticToolsEnabled:
             debuggerDiagnosticToolsEnabled = DesktopPreferenceDefaults.defaultDebuggerDiagnosticToolsEnabled
+        case .debuggerAutoEvaluatePinnedValues:
+            debuggerAutoEvaluatePinnedValues = DesktopPreferenceDefaults.defaultDebuggerAutoEvaluatePinnedValues
         case .debuggerHistoricalSnapshotLimit:
             debuggerHistoricalSnapshotLimit = DesktopPreferenceDefaults.defaultDebuggerHistoricalSnapshotLimit
         }
@@ -727,6 +769,7 @@ public final class DesktopPreferencesStore {
         viewModel.debugController.stepOverPropertiesAndOperators = debuggerStepOverPropertiesAndOperators
         viewModel.debugController.hotReloadOnFileSave = debuggerHotReloadOnFileSave
         viewModel.debugController.diagnosticToolsEnabled = debuggerDiagnosticToolsEnabled
+        viewModel.debugController.autoEvaluatePinnedValues = debuggerAutoEvaluatePinnedValues
         viewModel.debugController.setHistoricalSnapshotLimit(debuggerHistoricalSnapshotLimit)
     }
 
@@ -759,6 +802,8 @@ public final class DesktopPreferencesStore {
             viewModel.debugController.hotReloadOnFileSave = debuggerHotReloadOnFileSave
         case .debuggerDiagnosticToolsEnabled:
             viewModel.debugController.diagnosticToolsEnabled = debuggerDiagnosticToolsEnabled
+        case .debuggerAutoEvaluatePinnedValues:
+            viewModel.debugController.autoEvaluatePinnedValues = debuggerAutoEvaluatePinnedValues
         case .debuggerHistoricalSnapshotLimit:
             viewModel.debugController.setHistoricalSnapshotLimit(debuggerHistoricalSnapshotLimit)
         }
@@ -828,6 +873,10 @@ public final class DesktopPreferencesStore {
         }
         if debugController.diagnosticToolsEnabled != debuggerDiagnosticToolsEnabled,
            setDebuggerDiagnosticToolsEnabled(debugController.diagnosticToolsEnabled) {
+            didRecord = true
+        }
+        if debugController.autoEvaluatePinnedValues != debuggerAutoEvaluatePinnedValues,
+           setDebuggerAutoEvaluatePinnedValues(debugController.autoEvaluatePinnedValues) {
             didRecord = true
         }
         if debugController.historicalSnapshotLimit != debuggerHistoricalSnapshotLimit,

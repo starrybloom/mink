@@ -38,7 +38,9 @@ public protocol DebugBackend: AnyObject, Sendable {
         breakWhenThrown: Bool,
         breakOnUserUnhandled: Bool
     ) -> [ExceptionRule]
-    func addCustomExceptionRule(exceptionType: String) -> [ExceptionRule]
+    /// The rules, plus why the type was refused.
+    func addCustomExceptionRule(exceptionType: String) -> (rules: [ExceptionRule], errorMessage: String?)
+    func setExceptionCategory(category: String, breakWhenThrown: Bool, breakOnUserUnhandled: Bool) -> [ExceptionRule]
     func removeCustomExceptionRule(exceptionType: String) -> [ExceptionRule]
     func restoreDefaultExceptionRules() -> [ExceptionRule]
 
@@ -96,9 +98,10 @@ public protocol DebugBackend: AnyObject, Sendable {
         sessionID: UInt64?,
         stopGeneration: UInt64?,
         frameID: Int64?,
-        currentFile: String?
+        currentFile: String?,
+        currentMethod: String?
     ) -> [PinnedDataTipRecord]
-    func pinDatatip(canonicalPath: String, line: UInt32, expression: String) -> [PinnedDataTipRecord]
+    func pinDatatip(canonicalPath: String, line: UInt32, expression: String, method: String?) -> [PinnedDataTipRecord]
     func unpinDatatip(id: String) -> [PinnedDataTipRecord]
     func clearPinnedDatatips() -> [PinnedDataTipRecord]
     func updatePinnedDatatip(
@@ -114,7 +117,8 @@ public protocol DebugBackend: AnyObject, Sendable {
         categories: [DebugConsoleCategory],
         search: String?
     ) -> [DebugConsoleEntry]
-    func clearConsole(sessionID: UInt64)
+    /// Returns the last cleared sequence number, or 0 when there was nothing.
+    func clearConsole(sessionID: UInt64) -> UInt64
     func evaluateImmediate(
         sessionID: UInt64,
         stopGeneration: UInt64,
@@ -146,6 +150,22 @@ public protocol DebugBackend: AnyObject, Sendable {
     ) -> [DiagnosticTelemetrySample]
     func setTelemetryRecording(sessionID: UInt64, recording: Bool)
     func setCPUProfiling(sessionID: UInt64, enabled: Bool) -> Bool
+    /// Why Make and Delete Object ID cannot be offered.
+    func objectIDLimitation() -> String
+    /// Nil for launches that are not web launches.
+    func webLaunchState(sessionID: UInt64) -> DebugWebLaunchSnapshot?
+    /// Runs the dev-certificate checks again; never call on the main thread.
+    func recheckWebLaunchCertificate(sessionID: UInt64) -> DebugWebLaunchSnapshot?
+    func applicationInput(sessionID: UInt64) -> ApplicationInputStatus
+    /// Can wait on a full pipe; never call on the main thread.
+    func sendApplicationInput(sessionID: UInt64, processGeneration: UInt64, line: String) -> ApplicationInputResult
+    /// Reads the module and its PDB; never call on the main thread.
+    func resolveCPUFrameSource(
+        sessionID: UInt64,
+        identity: CpuFrameSourceIdentity?,
+        isExternalCode: Bool,
+        isUnresolved: Bool
+    ) -> CpuFrameSourceResolution
     func getCPUProfile(
         sessionID: UInt64,
         rangeStartMs: UInt64?,
@@ -195,7 +215,8 @@ public extension DebugBackend {
         return DebugTimelineQueryResult(
             events: events,
             evictedCount: eviction.evictedCount,
-            retainedFromMs: eviction.retainedFromMs
+            retainedFromMs: eviction.retainedFromMs,
+            outputEvictedCount: eviction.outputEvictedCount
         )
     }
 }
@@ -526,8 +547,21 @@ public final class LiveDebugBackend: DebugBackend, @unchecked Sendable {
         ).map(Self.convert(rule:))
     }
 
-    public func addCustomExceptionRule(exceptionType: String) -> [ExceptionRule] {
-        tools.debugAddCustomExceptionRule(exceptionType: exceptionType).map(Self.convert(rule:))
+    public func addCustomExceptionRule(exceptionType: String) -> (rules: [ExceptionRule], errorMessage: String?) {
+        let result = tools.debugAddCustomExceptionRule(exceptionType: exceptionType)
+        return (result.rules.map(Self.convert(rule:)), result.errorMessage)
+    }
+
+    public func setExceptionCategory(
+        category: String,
+        breakWhenThrown: Bool,
+        breakOnUserUnhandled: Bool
+    ) -> [ExceptionRule] {
+        tools.debugSetExceptionCategory(
+            category: category,
+            breakWhenThrown: breakWhenThrown,
+            breakOnUserUnhandled: breakOnUserUnhandled
+        ).map(Self.convert(rule:))
     }
 
     public func removeCustomExceptionRule(exceptionType: String) -> [ExceptionRule] {
@@ -680,22 +714,25 @@ public final class LiveDebugBackend: DebugBackend, @unchecked Sendable {
         sessionID: UInt64?,
         stopGeneration: UInt64?,
         frameID: Int64?,
-        currentFile: String?
+        currentFile: String?,
+        currentMethod: String?
     ) -> [PinnedDataTipRecord] {
         tools.debugListPinnedDatatips(
             sessionId: sessionID,
             stopGeneration: stopGeneration,
             frameId: frameID,
-            currentFile: currentFile
+            currentFile: currentFile,
+            currentMethod: currentMethod
         ).map(Self.convert(pinned:))
     }
 
     public func pinDatatip(
         canonicalPath: String,
         line: UInt32,
-        expression: String
+        expression: String,
+        method: String?
     ) -> [PinnedDataTipRecord] {
-        tools.debugPinDatatip(canonicalPath: canonicalPath, line: line, expression: expression)
+        tools.debugPinDatatip(canonicalPath: canonicalPath, line: line, expression: expression, method: method)
             .map(Self.convert(pinned:))
     }
 
@@ -737,7 +774,7 @@ public final class LiveDebugBackend: DebugBackend, @unchecked Sendable {
         )
     }
 
-    public func clearConsole(sessionID: UInt64) {
+    public func clearConsole(sessionID: UInt64) -> UInt64 {
         tools.debugClearConsole(sessionId: sessionID)
     }
 
@@ -815,7 +852,8 @@ public final class LiveDebugBackend: DebugBackend, @unchecked Sendable {
         let raw = tools.debugTimelineEvictionInfo(sessionId: sessionID)
         return DebugTimelineEvictionInfo(
             evictedCount: raw.evictedCount,
-            retainedFromMs: raw.retainedFromMs
+            retainedFromMs: raw.retainedFromMs,
+            outputEvictedCount: raw.outputEvictedCount
         )
     }
 
@@ -837,6 +875,44 @@ public final class LiveDebugBackend: DebugBackend, @unchecked Sendable {
 
     public func setCPUProfiling(sessionID: UInt64, enabled: Bool) -> Bool {
         tools.debugSetCpuProfiling(sessionId: sessionID, enabled: enabled)
+    }
+
+    public func resolveCPUFrameSource(
+        sessionID: UInt64,
+        identity: CpuFrameSourceIdentity?,
+        isExternalCode: Bool,
+        isUnresolved: Bool
+    ) -> CpuFrameSourceResolution {
+        tools.debugResolveCpuFrameSource(
+            sessionId: sessionID,
+            identity: identity,
+            isExternalCode: isExternalCode,
+            isUnresolved: isUnresolved
+        )
+    }
+
+    public func applicationInput(sessionID: UInt64) -> ApplicationInputStatus {
+        tools.debugApplicationInput(sessionId: sessionID)
+    }
+
+    public func sendApplicationInput(
+        sessionID: UInt64,
+        processGeneration: UInt64,
+        line: String
+    ) -> ApplicationInputResult {
+        tools.debugSendInput(sessionId: sessionID, processGeneration: processGeneration, line: line)
+    }
+
+    public func webLaunchState(sessionID: UInt64) -> DebugWebLaunchSnapshot? {
+        tools.debugGetWebLaunchState(sessionId: sessionID)
+    }
+
+    public func recheckWebLaunchCertificate(sessionID: UInt64) -> DebugWebLaunchSnapshot? {
+        tools.debugRecheckWebLaunchCertificate(sessionId: sessionID)
+    }
+
+    public func objectIDLimitation() -> String {
+        tools.debugObjectIdLimitation()
     }
 
     public func getCPUProfile(
@@ -923,24 +999,45 @@ public final class LiveDebugBackend: DebugBackend, @unchecked Sendable {
             guard workspaceMatches(payload.workspacePath) else { return }
             recordSessionID(payload.sessionId)
             deliver(.sessionUpdated(payload))
+        case let .debugSessionEvicted(payload):
+            guard lock.withLock({ knownSessionIDs.remove(payload.sessionId) != nil }) else { return }
+            deliver(.sessionEvicted(sessionID: payload.sessionId))
+        case let .debugHistoricalSnapshotRecorded(payload):
+            guard ownsSession(payload.sessionId) else { return }
+            deliver(.historicalSnapshotRecorded(
+                sessionID: payload.sessionId,
+                snapshotID: payload.snapshotId,
+                timelineEventID: payload.timelineEventId,
+                navigation: Self.convert(navigation: payload.navigationState)
+            ))
         case let .debugBreakpointsUpdated(payload):
             guard workspaceMatches(payload.workspacePath) else { return }
             deliver(.breakpointsUpdated(payload))
-        case let .debugConsoleAppended(payload):
+        case let .debugConsoleBatchAppended(payload):
             guard ownsSession(payload.sessionId) else { return }
-            deliver(.consoleAppended(payload))
+            deliver(.consoleBatchAppended(
+                sessionID: payload.sessionId, entries: payload.entries, evictedCount: payload.evictedCount
+            ))
         case let .debugExceptionPaused(payload):
             guard ownsSession(payload.sessionId) else { return }
             deliver(.exceptionPaused(payload))
-        case let .debugTimelineEventAppended(payload):
+        case let .debugTimelineBatchAppended(payload):
             guard ownsSession(payload.sessionId) else { return }
-            deliver(.timelineEventAppended(payload))
+            deliver(.timelineBatchAppended(
+                sessionID: payload.sessionId,
+                entries: payload.entries,
+                evictedCount: payload.evictedCount,
+                outputEvictedCount: payload.outputEvictedCount
+            ))
         case let .debugTelemetrySampled(payload):
             guard ownsSession(payload.sessionId) else { return }
             deliver(.telemetrySampled(payload))
         case let .debugHotReloadUpdated(payload):
             guard ownsSession(payload.sessionId) else { return }
             deliver(.hotReloadUpdated(payload))
+        case let .debugWebLaunchUpdated(payload):
+            guard ownsSession(payload.sessionId) else { return }
+            deliver(.webLaunchUpdated(payload))
         default:
             break
         }
@@ -978,7 +1075,11 @@ public final class LiveDebugBackend: DebugBackend, @unchecked Sendable {
             hotReloadEnabled: request.hotReloadEnabled,
             diagnosticToolsEnabled: request.diagnosticToolsEnabled,
             bundledDebuggerDir: request.bundledDebuggerDir ?? bundledNetcoredbgDirectory,
-            bundledHotReloadDir: request.bundledHotReloadDir ?? bundledHotReloadDirectory
+            bundledHotReloadDir: request.bundledHotReloadDir ?? bundledHotReloadDirectory,
+            applicationInput: request.applicationInput,
+            applicationUrl: request.applicationUrl,
+            launchBrowser: request.launchBrowser,
+            launchUrl: request.launchUrl
         )
     }
 
@@ -1077,7 +1178,8 @@ public final class LiveDebugBackend: DebugBackend, @unchecked Sendable {
             supportsThrown: capabilities.supportsThrown,
             supportsUserUnhandled: capabilities.supportsUserUnhandled,
             supportsPerTypeFilters: capabilities.supportsPerTypeFilters,
-            explanation: capabilities.explanation
+            explanation: capabilities.explanation,
+            isKnown: capabilities.isKnown
         )
     }
 
@@ -1225,6 +1327,7 @@ public final class LiveDebugBackend: DebugBackend, @unchecked Sendable {
             isUnresolved: node.isUnresolved,
             sourceFile: node.sourceFile,
             sourceLine: node.sourceLine,
+            sourceIdentity: node.sourceIdentity,
             children: node.children.map(convert(node:))
         )
     }
@@ -1236,6 +1339,7 @@ public final class LiveDebugBackend: DebugBackend, @unchecked Sendable {
             rangeStartMs: profile.rangeStartMs,
             rangeEndMs: profile.rangeEndMs,
             totalSamples: profile.totalSamples,
+            sessionSampleCount: profile.sessionSampleCount,
             hotPaths: profile.hotPaths.map(convert(node:)),
             callTree: profile.callTree.map(convert(node:))
         )
@@ -1247,6 +1351,7 @@ public final class LiveDebugBackend: DebugBackend, @unchecked Sendable {
             count: row.count,
             shallowSizeBytes: row.shallowSizeBytes,
             inclusiveSizeBytes: row.inclusiveSizeBytes,
+            inclusiveIsPartial: row.inclusiveIsPartial,
             countDiff: row.countDiff,
             sizeDiff: row.sizeDiff,
             isNewType: row.isNewType,
@@ -1268,7 +1373,8 @@ public final class LiveDebugBackend: DebugBackend, @unchecked Sendable {
             objectsDiff: memorySummary.objectsDiff,
             heapBytesDiff: memorySummary.heapBytesDiff,
             status: memorySummary.status,
-            errorMessage: memorySummary.errorMessage
+            errorMessage: memorySummary.errorMessage,
+            removedSnapshotID: memorySummary.removedSnapshotId
         )
     }
 

@@ -134,6 +134,94 @@ struct DebugToolWindowsTests {
         #expect(!nav.searching && nav.matches.isEmpty)
     }
 
+    @Test("Nested variable search enforces expansion and node budgets and skips unexpanded metadata groups (#866)")
+    func nestedSearchBudgetsAndGroups() async {
+        let root = DebugVariableNode(id: "root", name: "root", value: "", variablesReference: 1, hasChildren: true)
+        let (controller, backend) = attachPausedController(locals: [root])
+        let children = (0..<210).map { i in
+            DebugVariableNode(id: "c\(i)", name: "child\(i)", value: "", variablesReference: UInt64(100 + i), hasChildren: true)
+        }
+        backend.setExpandResult(children, forReference: 1)
+        for i in 0..<210 {
+            backend.setExpandResult([DebugVariableNode(id: "leaf\(i)", name: "leaf\(i)", value: "x")], forReference: UInt64(100 + i))
+        }
+        let expansionNav = DebugVariableNavigation()
+        expansionNav.query = "nomatch"
+        expansionNav.depth = 3
+        await expansionNav.find(roots: [root], controller: controller, backwards: false)
+        #expect(backend.expandCalls.count == DebugController.variableSearchExpandBudget)
+        #expect(expansionNav.limitMessage?.contains("200") == true)
+
+        let bigRoot = DebugVariableNode(id: "big", name: "big", value: "", variablesReference: 1, hasChildren: true)
+        let (nodeController, nodeBackend) = attachPausedController(locals: [bigRoot])
+        let many = (0..<100).map { i in
+            DebugVariableNode(id: "b\(i)", name: "b\(i)", value: "", variablesReference: UInt64(200 + i), hasChildren: true)
+        }
+        nodeBackend.setExpandResult(many, forReference: 1)
+        for i in 0..<100 {
+            nodeBackend.setExpandResult(
+                (0..<100).map { j in DebugVariableNode(id: "n\(i)-\(j)", name: "n", value: "x") },
+                forReference: UInt64(200 + i)
+            )
+        }
+        let nodeNav = DebugVariableNavigation()
+        nodeNav.query = "none"
+        nodeNav.depth = 3
+        await nodeNav.find(roots: [bigRoot], controller: nodeController, backwards: false)
+        #expect(nodeNav.limitMessage?.contains("2,000") == true)
+        #expect(nodeBackend.expandCalls.count < DebugController.variableSearchExpandBudget)
+
+        let groupRoot = DebugVariableNode(id: "groupRoot", name: "groupRoot", value: "", variablesReference: 1, hasChildren: true)
+        let privateGroup = DebugVariableNode(id: "np", name: "Non-Public members", value: "", variablesReference: 2, hasChildren: true)
+        let (groupController, groupBackend) = attachPausedController(locals: [groupRoot])
+        groupBackend.setExpandResult([privateGroup], forReference: 1)
+        groupBackend.setExpandResult([DebugVariableNode(id: "secret", name: "secret", value: "x")], forReference: 2)
+        let groupNav = DebugVariableNavigation()
+        groupNav.query = "secret"
+        groupNav.depth = 3
+        await groupNav.find(roots: [groupRoot], controller: groupController, backwards: false)
+        #expect(groupBackend.expandCalls.map(\.reference) == [1])
+        #expect(groupNav.matches.isEmpty)
+
+        groupController.expandVariable(reference: 2, ancestors: [1])
+        for _ in 0..<8 { await Task.yield() }
+        #expect(groupController.expandedVariableChildren[2]?.count == 1)
+        let expandCallsBeforeExpandedSearch = groupBackend.expandCalls.count
+        await groupNav.find(roots: [groupRoot], controller: groupController, backwards: false)
+        #expect(groupNav.matches.count == 1)
+        #expect(groupBackend.expandCalls.dropFirst(expandCallsBeforeExpandedSearch).map(\.reference) == [1])
+    }
+
+    @Test("Cancelling nested search drops late results within one adapter call (#866)")
+    func cancelNestedSearchDropsLateResult() async {
+        let root = DebugVariableNode(id: "root", name: "root", value: "", variablesReference: 1, hasChildren: true)
+        let (controller, backend) = attachPausedController(locals: [root])
+        backend.useQueuedCallExecutor()
+        let release = DispatchSemaphore(value: 0)
+        backend.setExpandHandler { _, _, _, _ in
+            _ = release.wait(timeout: .now() + 2)
+            return [DebugVariableNode(id: "hit", name: "secret", value: "x")]
+        }
+        let nav = DebugVariableNavigation()
+        nav.query = "secret"
+        nav.depth = 3
+        nav.submit(roots: [root], controller: controller)
+        for _ in 0..<200 {
+            if !backend.expandCalls.isEmpty { break }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(!backend.expandCalls.isEmpty)
+        #expect(nav.searching)
+        nav.cancelSearch()
+        release.signal()
+        try? await Task.sleep(for: .milliseconds(60))
+        #expect(!nav.searching)
+        #expect(!nav.completed)
+        #expect(nav.matches.isEmpty)
+        #expect(nav.limitMessage == nil)
+        #expect(controller.expandedVariableChildren.isEmpty)
+    }
+
     @Test("Search finds expanded children, formatted numbers and errors without following cycles")
     func searchVisibleVariables() {
         let list = DebugVariableNode(id: "list", name: "dinosaurs", value: "Count = 1", variablesReference: 7, hasChildren: true)
@@ -300,7 +388,7 @@ struct DebugToolWindowsTests {
 
     @Test("Breakpoint formatting covers source, bound shift, function, conditions, and glyphs")
     func breakpointFormattingAndGlyphs() {
-        let sourceCond = BreakpointRecord(
+        let sourceCond = SessionBreakpoint(
             id: "bp-1",
             kind: .source,
             canonicalPath: "/work/src/OrderService.cs",
@@ -315,7 +403,7 @@ struct DebugToolWindowsTests {
             verificationMessage: "Bound at line 42",
             sessionId: 1
         )
-        let disabledBp = BreakpointRecord(
+        let disabledBp = SessionBreakpoint(
             id: "bp-2",
             kind: .source,
             canonicalPath: "/work/src/Program.cs",
@@ -330,7 +418,7 @@ struct DebugToolWindowsTests {
             verificationMessage: nil,
             sessionId: 1
         )
-        let funcWarning = BreakpointRecord(
+        let funcWarning = SessionBreakpoint(
             id: "bp-3",
             kind: .function,
             canonicalPath: nil,
@@ -365,12 +453,52 @@ struct DebugToolWindowsTests {
         #expect(DebugBreakpointsWindowSupport.areAllEnabled([sourceCond, funcWarning]) == true)
         #expect(DebugBreakpointsWindowSupport.areAllEnabled([sourceCond, disabledBp]) == false)
         #expect(DebugBreakpointsWindowSupport.areAllEnabled([]) == false)
+        #expect(DebugBreakpointsWindowSupport.canEnableAll([sourceCond, disabledBp]))
+        #expect(!DebugBreakpointsWindowSupport.canEnableAll([sourceCond, funcWarning]))
+        #expect(DebugBreakpointsWindowSupport.canDisableAll([sourceCond, disabledBp]))
+        #expect(!DebugBreakpointsWindowSupport.canDisableAll([disabledBp]))
+        #expect(!DebugBreakpointsWindowSupport.canEnableAll([]))
+        #expect(!DebugBreakpointsWindowSupport.canDisableAll([]))
+    }
+
+    @Test("Breakpoints window exposes separate Enable All and Disable All commands in mixed state (#867)")
+    func breakpointsEnableDisableAllCommands() {
+        let (controller, backend) = attachPausedController()
+        let enabled = SessionBreakpoint(
+            id: "bp-enabled", kind: .source, canonicalPath: "/work/A.cs",
+            requestedLine: 1, boundLine: 1, functionName: nil, enabled: true,
+            condition: "x > 0", hitCountOperator: nil, hitCountValue: nil,
+            verificationState: .verified, verificationMessage: nil, sessionId: nil
+        )
+        let disabled = SessionBreakpoint(
+            id: "bp-disabled", kind: .source, canonicalPath: "/work/A.cs",
+            requestedLine: 2, boundLine: nil, functionName: nil, enabled: false,
+            condition: nil, hitCountOperator: nil, hitCountValue: nil,
+            verificationState: .disabled, verificationMessage: nil, sessionId: nil
+        )
+        backend.setBreakpoints([enabled, disabled])
+        controller.applyBreakpointUpdate(makeBreakpointEvent(
+            workspacePath: "/work", sessionId: nil, breakpoints: [enabled, disabled], warningMessage: nil
+        ))
+        #expect(controller.breakpoints.count == 2)
+        #expect(DebugBreakpointsWindowSupport.glyphState(for: disabled, isSessionActive: true) == .disabled)
+        #expect(DebugBreakpointsWindowSupport.canEnableAll(controller.breakpoints))
+        #expect(DebugBreakpointsWindowSupport.canDisableAll(controller.breakpoints))
+
+        let elements = AccessibilityAuditHelper.audit(
+            DebugBreakpointsWindowView(controller: controller),
+            size: CGSize(width: 680, height: 360),
+            appearance: .darkAqua
+        )
+        #expect(elements.first { $0.identifier == "debug.breakpoints.enableAll" }?.isEnabled == true)
+        #expect(elements.first { $0.identifier == "debug.breakpoints.disableAll" }?.isEnabled == true)
+        #expect(DebugBreakpointGlyphView(kind: .warning, isConditional: true, isSessionActive: true).kind == .warning)
     }
 
     @Test("Breakpoints controller search, toggle all, navigation, and conditions peek")
     func breakpointsControllerBindings() {
         let backend = MockDebugBackend()
-        let bp1 = BreakpointRecord(
+        let bp1 = SessionBreakpoint(
             id: "bp-1",
             kind: .source,
             canonicalPath: "/work/OrderService.cs",
@@ -385,7 +513,7 @@ struct DebugToolWindowsTests {
             verificationMessage: nil,
             sessionId: nil
         )
-        let bp2 = BreakpointRecord(
+        let bp2 = SessionBreakpoint(
             id: "bp-2",
             kind: .function,
             canonicalPath: nil,
@@ -548,6 +676,20 @@ struct DebugToolWindowsTests {
         #expect(DebugCallStackSupport.sourceLocationLabel(for: topFrame) == "OrderService.cs:42")
         #expect(DebugCallStackSupport.sourceLocationLabel(for: ext1) == "Source not available")
         #expect(DebugCallStackSupport.formattedCopyLine(for: topFrame) == "ShopApp.dll!OrderService.Submit(Order order) (OrderService.cs:42)")
+    }
+
+    @Test("A partial inclusive size reads as a lower bound and fits its column (#873)")
+    func partialInclusiveSize() {
+        let bytes: UInt64 = 13_002_342
+        #expect(DiagnosticFormatting.formatInclusiveSize(bytes, isPartial: false) == "12.4 MB")
+        #expect(DiagnosticFormatting.formatInclusiveSize(bytes, isPartial: true) == "≥ 12.4 MB")
+        #expect(DiagnosticFormatting.inclusiveSizeTooltip(bytes)
+            == "At least 12.4 MB. Mink reached its traversal limit before counting everything.")
+        #expect(DiagnosticFormatting.partialInclusiveSizeAccessibilityLabel(bytes)
+            == "Inclusive size, at least 12.4 megabytes, partial")
+        // 82 pt column less 6 pt padding on each side.
+        let font = MinkTypography.nsFont(size: 11.5, weight: .regular, family: .monospaced)
+        #expect(MinkTypography.measuredTextWidth("≥ 999.9 MB", font: font) <= 70)
     }
 
     @Test("Call Stack keyboard moves focus without selecting, and Return never selects an external row (#875)")
@@ -1080,6 +1222,39 @@ struct DebugToolWindowsTests {
         #expect(controller.watches.contains { $0.expression == "order.Total" })
     }
 
+    @Test("QuickWatch keeps values read-only while child Add Watch and row quick watch are available (#866)")
+    func quickWatchChildAddWatchAndGridTarget() {
+        let child = DebugVariableNode(
+            id: "child",
+            name: "count",
+            value: "7",
+            typeName: "int",
+            evaluateName: "order.Count",
+            canSetValue: true
+        )
+        let quickWatchTree = DebugVariablesTreeView(
+            nodes: [child], expandedChildren: [:], expandingRefs: [], expansionErrors: [:],
+            isReadOnly: true, allowsAddWatch: true, accessibilityPrefix: "debug.quickWatch",
+            onExpand: { _, _ in }, onCollapse: { _ in }, onAddWatch: { _ in }
+        )
+        #expect(quickWatchTree.isReadOnly)
+        #expect(quickWatchTree.allowsAddWatch)
+        let readOnlyTree = DebugVariablesTreeView(
+            nodes: [child], expandedChildren: [:], expandingRefs: [], expansionErrors: [:],
+            isReadOnly: true, accessibilityPrefix: "debug.locals",
+            onExpand: { _, _ in }, onCollapse: { _ in }, onAddWatch: { _ in }
+        )
+        #expect(!readOnlyTree.allowsAddWatch)
+
+        let (controller, _) = attachPausedController()
+        controller.setVariableGridQuickWatchExpression("  order.Total  ")
+        #expect(controller.variableGridQuickWatchExpression == "order.Total")
+        controller.openQuickWatch(expression: "order.Total")
+        #expect(controller.isQuickWatchOpen)
+        controller.dismissQuickWatch()
+        #expect(controller.variableGridQuickWatchExpression == nil)
+    }
+
     // MARK: - 7. DebugConsoleImmediateView & Support (#824)
 
     @Test("Console timestamp, category list, expandable replOutput, and prompt history/error retention")
@@ -1151,11 +1326,57 @@ struct DebugToolWindowsTests {
         #expect(controller.immediateInput == "invalid()")
         #expect(controller.immediatePromptError?.contains("CS0103") == true)
 
-        // Command history recall Up / Down.
+        // Command history includes the failed command and recalls Up / Down.
+        controller.recallPreviousImmediateCommand()
+        #expect(controller.immediateInput == "invalid()")
         controller.recallPreviousImmediateCommand()
         #expect(controller.immediateInput == "? order.Total")
         controller.recallNextImmediateCommand()
+        #expect(controller.immediateInput == "invalid()")
+        controller.recallNextImmediateCommand()
         #expect(controller.immediateInput == "")
+    }
+
+    @Test("Console timestamps fit one 88 pt line and child expansion errors render inline (#863)")
+    func consoleTimestampAndChildErrorLayout() async throws {
+        let (controller, backend) = attachPausedController()
+        let entry = DebugConsoleEntry(
+            sessionId: 1,
+            seq: 1,
+            timestampMs: 3_723_045,
+            category: .replOutput,
+            message: "Order { Id = 7 }",
+            variablesReference: 44,
+            hasChildren: true,
+            typeName: "Order"
+        )
+        backend.emit(.consoleBatchAppended(sessionID: 1, entries: [entry], evictedCount: 0))
+        for _ in 0..<8 { await Task.yield() }
+        #expect(controller.consoleEntries.map(\.seq) == [1])
+        backend.setExpandResult([
+            DebugVariableNode(id: "id", name: "Id", value: "7", typeName: "int"),
+            DebugVariableNode(id: "items", name: "Items", value: "", typeName: "List", variablesReference: 45, hasChildren: true),
+        ], forReference: 44)
+        backend.setExpandResult([
+            DebugVariableNode(id: "err", name: "Items", value: "", errorMessage: "Unable to expand: target unavailable")
+        ], forReference: 45)
+        controller.expandVariable(reference: 44, ancestors: [])
+        for _ in 0..<8 { await Task.yield() }
+        controller.expandVariable(reference: 45, ancestors: [44])
+        for _ in 0..<8 { await Task.yield() }
+        #expect(controller.expandedVariableChildren[44]?.count == 2)
+        #expect(controller.variableExpansionErrors[45] != nil)
+
+        let elements = AccessibilityAuditHelper.audit(
+            DebugConsoleImmediateView(controller: controller),
+            size: CGSize(width: 900, height: 500),
+            appearance: .darkAqua
+        )
+        let timestamp = try #require(elements.first { $0.identifier == "debug.console.entry.1.timestamp" })
+        #expect(DebugConsoleSupport.timestampColumnWidth >= 88)
+        #expect((timestamp.label ?? timestamp.value) == "01:02:03.045")
+        let text = (elements.compactMap(\.label) + elements.compactMap(\.value)).joined(separator: "\n")
+        #expect(text.contains("Unable to expand: target unavailable"))
     }
 
     // MARK: - 8. DebugDiagnosticToolsView & Support (#248, #250, #251, #252)
@@ -1200,22 +1421,49 @@ struct DebugToolWindowsTests {
         #expect(gaps[1] == DiagnosticGapInterval(startMs: 300, endMs: 400))
     }
 
+    @Test("Selected interval band stays visible and inside the plot, and round-trips with the drag (#878)")
+    func intervalBandGeometry() {
+        let domain: ClosedRange<UInt64> = 0...18_000
+        let short = DiagnosticFormatting.intervalBand(8_378...8_420, domain: domain, width: 810)
+        #expect(short.width == 2)
+        let centre = DiagnosticFormatting.timelineX(for: 8_399, domain: domain, width: 810)
+        #expect(abs(short.x + 1 - centre) < 0.01)
+
+        let first = DiagnosticFormatting.intervalBand(0...1, domain: domain, width: 810)
+        let last = DiagnosticFormatting.intervalBand(17_999...18_000, domain: domain, width: 810)
+        #expect(first.x >= 0)
+        #expect(last.x + last.width <= 810)
+        #expect(DiagnosticFormatting.timelineX(for: 18_000, domain: domain, width: 810) == 805)
+
+        let start = DiagnosticFormatting.timelineX(for: 4_500, domain: domain, width: 810)
+        let end = DiagnosticFormatting.timelineX(for: 13_500, domain: domain, width: 810)
+        #expect(DiagnosticFormatting.timeRangeForBrush(startX: start, endX: end, width: 810, domain: domain) == 4_500...13_500)
+    }
+
     @Test("Diagnostic brush range, eviction banner, CPU call tree flattening, and Memory diff formatting")
     func diagnosticHelpersFormattingAndCallTree() {
         let domain: ClosedRange<UInt64> = 0...10_000
-        let forward = DiagnosticFormatting.timeRangeForBrush(startX: 100, endX: 300, width: 400, domain: domain)
+        // 5 pt inset on each side, so a 410 pt track has a 400 pt plot.
+        let forward = DiagnosticFormatting.timeRangeForBrush(startX: 105, endX: 305, width: 410, domain: domain)
         #expect(forward == 2_500...7_500)
 
-        let reverse = DiagnosticFormatting.timeRangeForBrush(startX: 300, endX: 100, width: 400, domain: domain)
+        let reverse = DiagnosticFormatting.timeRangeForBrush(startX: 305, endX: 105, width: 410, domain: domain)
         #expect(reverse == 2_500...7_500)
 
         let tiny = DiagnosticFormatting.timeRangeForBrush(startX: 100, endX: 101, width: 400, domain: domain)
         #expect(tiny == nil)
 
-        #expect(DiagnosticFormatting.evictionBannerText(evictedCount: 0, retainedFromMs: 0) == nil)
+        func notice(_ output: UInt64, _ other: UInt64) -> String? {
+            DiagnosticFormatting.retentionNotice(
+                outputRemoved: output, outputFromMs: 4_200, otherRemoved: other, otherFromMs: 900
+            )
+        }
+        #expect(notice(0, 0) == nil)
+        #expect(notice(15, 0) == "Showing output from 00:04.200 (15 older removed)")
+        #expect(notice(0, 3) == "Showing other events from 00:00.900 (3 older removed)")
         #expect(
-            DiagnosticFormatting.evictionBannerText(evictedCount: 15, retainedFromMs: 4_200)
-                == "Showing events from 4200 ms (15 older events evicted)"
+            notice(15, 3)
+                == "Showing output from 00:04.200 (15 older removed) · other events from 00:00.900 (3 older removed)"
         )
 
         let leaf = CpuProfileNode(
@@ -1275,6 +1523,28 @@ struct DebugToolWindowsTests {
         #expect(DiagnosticFormatting.formatSignedCountDiff(0) == "0")
         #expect(DiagnosticFormatting.formatMilliseconds(250) == "250 ms")
         #expect(DiagnosticFormatting.formatMilliseconds(1_500) == "1.50 s")
+        #expect(DiagnosticFormatting.formatTimelineTime(8_378) == "00:08.378")
+        #expect(DiagnosticFormatting.formatTimelineTime(8_420) == "00:08.420")
+        #expect(
+            DiagnosticFormatting.scopedIntervalLabel(for: 8_378...8_420)
+                == "Events · CPU · Memory scoped to 42 ms interval"
+        )
+        #expect(
+            DiagnosticFormatting.memorySnapshotOutsideIntervalNotice(
+                snapshotID: 3,
+                relativeMs: 9_000,
+                range: 8_378...8_420
+            ).contains("Snapshot #3")
+        )
+
+        let emptyStates: [DiagnosticEmptyState] = [.notCollecting, .nothingCollectedYet, .nothingInInterval]
+        for tab in DebugController.DiagnosticToolsTab.allCases {
+            let copies = emptyStates.map { DiagnosticFormatting.emptyStateCopy(tab: tab, state: $0) }
+            #expect(Set(copies.map(\.title)).count == 3)
+            #expect(copies.allSatisfy { !$0.title.isEmpty && !$0.detail.isEmpty })
+            #expect(DiagnosticFormatting.emptyStateCopy(tab: tab, state: .nothingInInterval).title.contains("in this interval"))
+        }
+        #expect(DiagnosticFormatting.emptyStateCopy(tab: .cpuUsage, state: .notCollecting).title == "CPU Profiling is off")
 
         let failedSnap = MemorySnapshotSummary(
             snapshotID: 2,

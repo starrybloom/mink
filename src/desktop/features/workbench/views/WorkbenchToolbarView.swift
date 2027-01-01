@@ -283,35 +283,59 @@ public struct WorkbenchToolbarView: View {
             } else {
                 legacyToolbarContent(width: width)
             }
-            if showsDebugToolbarCluster {
-                HStack(spacing: 0) {
-                    Spacer(minLength: 0)
-                    DebugToolbarClusterView(
-                        controller: viewModel.debugController,
-                        onApplyCodeChanges: {
-                            viewModel.debugController.applyCodeChanges(
-                                updatedFiles: viewModel.collectHotReloadUpdatedFiles()
-                            )
-                        },
-                        onOpenDebuggerSettings: {
-                            NotificationCenter.default.post(
-                                name: Notification.Name("MinkShowDebuggerSettings"),
-                                object: nil
-                            )
-                        },
-                        onOpenAttachDialog: {
-                            viewModel.debugController.openAttachProcessDialog()
-                        },
-                        onStartDebugging: {
-                            viewModel.debugController.requestStartDebugging()
-                        }
-                    )
-                    Spacer(minLength: 0)
-                }
-                .frame(width: width, height: toolbarHeight)
-            }
         }
         .frame(width: width, height: toolbarHeight, alignment: .topLeading)
+    }
+
+    /// Where the drawn workspace title, path or branch ends.
+    private func titleEndX(titleX: CGFloat, maxWidth: CGFloat, showsBranch: Bool) -> CGFloat {
+        guard !viewModel.workspaceTitle.isEmpty else { return titleX }
+        let title = MinkTypography.measuredTextWidth(viewModel.workspaceTitle, font: WorkbenchNSFonts.ui14Semibold)
+        let detail = showsBranch
+            ? MinkTypography.measuredTextWidth(viewModel.branchName, font: WorkbenchNSFonts.ui12Regular) + 35
+            : MinkTypography.measuredTextWidth(trimmedWorkspaceLocationPath, font: WorkbenchNSFonts.ui12Regular)
+        return titleX + min(maxWidth, ceil(max(title, detail)))
+    }
+
+    /// Room kept at the trailing edge for the window's Search and More buttons.
+    private static let windowButtonsWidth: CGFloat = 92
+    /// The narrowest debug cluster; below this much room it starts over the title.
+    private static let minimumDebugClusterWidth: CGFloat = 540
+
+    /// Centred in the room after the workspace title and path (#881), never over
+    /// Search and More. The cluster compacts to the width it is given (#868).
+    @ViewBuilder
+    private func debugToolbarOverlay(width: CGFloat, titleEndX: CGFloat) -> some View {
+        if showsDebugToolbarCluster {
+            let leading = max(0, min(titleEndX + 12, width - Self.windowButtonsWidth - Self.minimumDebugClusterWidth))
+            debugToolbarCluster
+                .padding(.leading, leading)
+                .padding(.trailing, Self.windowButtonsWidth)
+                .frame(width: width, height: toolbarHeight)
+        }
+    }
+
+    private var debugToolbarCluster: some View {
+        DebugToolbarClusterView(
+            controller: viewModel.debugController,
+            onApplyCodeChanges: {
+                viewModel.debugController.applyCodeChanges(
+                    updatedFiles: viewModel.collectHotReloadUpdatedFiles()
+                )
+            },
+            onOpenDebuggerSettings: {
+                NotificationCenter.default.post(
+                    name: Notification.Name("MinkShowDebuggerSettings"),
+                    object: nil
+                )
+            },
+            onOpenAttachDialog: {
+                viewModel.debugController.openAttachProcessDialog()
+            },
+            onStartDebugging: {
+                viewModel.debugController.requestStartDebugging()
+            }
+        )
     }
 
     // MARK: - Build / Toolbar section 42 (`m9d3CY`)
@@ -740,7 +764,11 @@ public struct WorkbenchToolbarView: View {
         let locationPath = trimmedWorkspaceLocationPath
         let showsLocationPath = !locationPath.isEmpty
         let showsSecondaryTitleLine = layout.showsBranch || showsLocationPath
-        let titleMaxWidth = max(24, layout.pillX - layout.titleX - 12)
+        // A debug session truncates the title before its toolbar would reach it (#868).
+        let debugTitleLimit = showsDebugToolbarCluster
+            ? width - Self.windowButtonsWidth - Self.minimumDebugClusterWidth - 12 - layout.titleX
+            : .greatestFiniteMagnitude
+        let titleMaxWidth = max(24, min(layout.pillX - layout.titleX - 12, debugTitleLimit))
 
         ZStack(alignment: .topLeading) {
             Rectangle()
@@ -1037,6 +1065,11 @@ public struct WorkbenchToolbarView: View {
                 profileName: profileName,
                 destinationName: destinationName,
                 showsFramework: showsFramework
+            )
+
+            debugToolbarOverlay(
+                width: width,
+                titleEndX: titleEndX(titleX: layout.titleX, maxWidth: titleMaxWidth, showsBranch: layout.showsBranch)
             )
         }
         .frame(width: width, height: toolbarHeight, alignment: .topLeading)
@@ -1588,6 +1621,11 @@ public struct WorkbenchToolbarView: View {
 
             // Transparent hit targets with VoiceOver labels
             toolbarHitTargets(layout: layout)
+
+            debugToolbarOverlay(
+                width: width,
+                titleEndX: titleEndX(titleX: layout.titleX, maxWidth: titleMaxWidth, showsBranch: layout.showsBranch)
+            )
         }
         .frame(width: width, height: toolbarHeight, alignment: .topLeading)
         .clipped()

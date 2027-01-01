@@ -586,7 +586,6 @@ public struct DebugAgentContextHostView: View {
     @Bindable private var controller: DebugController
     public let onDismiss: (() -> Void)?
 
-    @State private var dismissedPreviewID: String?
     @State private var isSummaryExpanded = false
 
     public init(
@@ -597,18 +596,80 @@ public struct DebugAgentContextHostView: View {
         self.onDismiss = onDismiss
     }
 
-    private var visibleHandedOffContext: DebugAIContextPreview? {
-        guard let handedOff = controller.handedOffAgentContext else { return nil }
-        guard dismissedPreviewID != handedOff.id else { return nil }
-        return handedOff
+    public var body: some View {
+        VStack(spacing: 0) {
+            headerBar
+            MinkPalette.line.color.frame(height: 1).accessibilityHidden(true)
+            Group {
+                if let context = controller.handedOffAgentContext {
+                    handedOffCard(context)
+                } else if !controller.aiProviderStatus.isAvailable {
+                    unconfiguredCard
+                } else {
+                    emptyCard
+                }
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        // Kept out of the title bar safe area, where it would cover the toolbar (#852).
+        .background(MinkPalette.bar.color, ignoresSafeAreaEdges: [])
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("debug.aiContext.agentHost")
     }
 
-    public var body: some View {
-        if let context = visibleHandedOffContext {
-            handedOffCard(context)
-        } else if !controller.aiProviderStatus.isAvailable {
-            unconfiguredCard
+    private var headerBar: some View {
+        HStack(spacing: 4) {
+            Text("Agent")
+                .font(MinkTypography.font(size: 14, weight: .semibold, family: .ui))
+                .foregroundStyle(MinkPalette.ink.color)
+                .lineLimit(1)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("debug.aiContext.agentHost.title")
+
+            Spacer(minLength: 4)
+
+            Button {
+                controller.dismissHandedOffAgentContext()
+                onDismiss?()
+            } label: {
+                MinkIcon(.x, size: 15, appliesBakedRotation: false, tint: MinkPalette.sub.color)
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Clear debug context")
+            .accessibilityLabel("Clear debug context")
+            .accessibilityIdentifier("debug.aiContext.agentHost.dismiss")
         }
+        .padding(.leading, 14)
+        .padding(.trailing, 8)
+        .frame(height: 38)
+    }
+
+    private var emptyCard: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("No debug context attached")
+                .font(MinkTypography.font(size: 12, weight: .semibold, family: .ui))
+                .foregroundStyle(MinkPalette.ink.color)
+            Text("Pause in a debug session and choose Ask AI about Frame to review and attach context here.")
+                .font(MinkTypography.font(size: 11, weight: .regular, family: .ui))
+                .foregroundStyle(MinkPalette.sub.color)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(MinkPalette.rail.color)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .strokeBorder(MinkPalette.popoverBorder.color, lineWidth: 1)
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("debug.aiContext.agentHost.empty")
     }
 
     private func handedOffCard(_ context: DebugAIContextPreview) -> some View {
@@ -627,19 +688,6 @@ public struct DebugAgentContextHostView: View {
                         .font(MinkTypography.font(size: 10.5, weight: .medium, family: .monospaced))
                         .foregroundStyle(MinkPalette.sub.color)
                 }
-
-                Button {
-                    dismissedPreviewID = context.id
-                    onDismiss?()
-                } label: {
-                    MinkIcon(.x, size: 12, tint: MinkPalette.sub.color)
-                        .frame(width: 20, height: 20)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("Dismiss debug context summary")
-                .accessibilityLabel("Dismiss debug context summary")
-                .accessibilityIdentifier("debug.aiContext.agentHost.dismiss")
             }
 
             Text(context.title)

@@ -649,7 +649,12 @@ public struct WorkbenchStatusStripView: View {
         let tint: Color
         let isPausedOrHistorical: Bool
 
-        if controller.isHistoricalMode {
+        if let notice = controller.statusNotice {
+            label = notice
+            icon = .info
+            tint = MinkPalette.warn.color
+            isPausedOrHistorical = controller.activeSession?.stage == .paused
+        } else if controller.isHistoricalMode {
             let nav = controller.historicalNavigationState
             let current = nav?.activeSnapshotIndex.map { Int($0) + 1 } ?? 0
             let total = Int(nav?.totalSnapshots ?? 0)
@@ -693,7 +698,8 @@ public struct WorkbenchStatusStripView: View {
             icon: icon,
             tint: tint,
             isPausedOrHistorical: isPausedOrHistorical,
-            width: min(320, max(86, measured + 32))
+            // Notices are sentences; the strip still caps the shift on narrow windows.
+            width: min(controller.statusNotice == nil ? 320 : 520, max(86, measured + 32))
         )
     }
 

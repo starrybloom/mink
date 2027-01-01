@@ -52,6 +52,21 @@ public enum DebugExceptionHelperPresentation {
     }
 }
 
+/// As tall as its content up to `maxHeight`; a scroll view inside gets the capped height.
+private nonisolated struct DebugCappedHeightLayout: Layout {
+    let maxHeight: CGFloat?
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let content = subviews.first else { return .zero }
+        let ideal = content.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+        return CGSize(width: ideal.width, height: min(ideal.height, maxHeight ?? ideal.height))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+    }
+}
+
 // MARK: - Inline Exception Helper Card (`ZrxJJ` / `NrGoF`, #819, #121, #142)
 
 /// Non-modal floating card anchored beside the exception throwing line.
@@ -60,20 +75,30 @@ public struct DebugExceptionHelperCardView: View {
     @Bindable private var controller: DebugController
     public let helper: ExceptionHelperInfo
     public let onCopyDetails: ((String) -> Void)?
+    public let maxHeight: CGFloat?
 
     @State private var isDetailsExpanded = false
     @State private var isSettingsExpanded = false
     @State private var didCopyDetails = false
+    @State private var stackTraceContentHeight: CGFloat = 0
+    /// Height of everything but the stack trace, measured once the card is laid out.
+    @State private var chromeHeight = Self.nonStackChromeHeight
 
     public static let preferredWidth: CGFloat = 460
+    static let copyConfirmationDuration: Duration = .seconds(2)
+    private static let nonStackChromeHeight: CGFloat = 240
+    /// The header row and its divider.
+    private static let headerHeight: CGFloat = 35
 
     public init(
         controller: DebugController,
         helper: ExceptionHelperInfo,
+        maxHeight: CGFloat? = nil,
         onCopyDetails: ((String) -> Void)? = nil
     ) {
         self.controller = controller
         self.helper = helper
+        self.maxHeight = maxHeight
         self.onCopyDetails = onCopyDetails
     }
 
@@ -102,10 +127,66 @@ public struct DebugExceptionHelperCardView: View {
         return idx + 1 < helper.innerExceptions.count
     }
 
+    /// The stack trace takes what the other sections leave of `maxHeight`.
+    private var stackViewportHeight: CGFloat? {
+        maxHeight.map { max(44, $0 - chromeHeight) }
+    }
+
+    private var stackHeight: CGFloat? {
+        stackViewportHeight.map {
+            min(stackTraceContentHeight > 0 ? stackTraceContentHeight : min($0, 120), $0)
+        }
+    }
+
+    private var hasDetail: Bool {
+        !(displayed.detail?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+    }
+
     public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             headerSection
             Divider().overlay(MinkPalette.popoverSeparator.color)
+
+            // Where even the shortest stack trace leaves too little room, the rows scroll
+            // under the header so none is cut off (#868).
+            DebugCappedHeightLayout(maxHeight: maxHeight.map { max(44, $0 - Self.headerHeight) }) {
+                ScrollView(.vertical) {
+                    detailSections
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                            guard hasDetail, let stackHeight else { return }
+                            let chrome = height + Self.headerHeight - stackHeight
+                            if chrome > 0, abs(chrome - chromeHeight) > 0.5 {
+                                chromeHeight = chrome
+                            }
+                        }
+                }
+                .scrollBounceBehavior(.basedOnSize)
+            }
+        }
+        .frame(width: Self.preferredWidth, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(MinkPalette.popoverSurface.color)
+        .overlay {
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .strokeBorder(DebugOverlayPalette.exceptionLineEdge.color.opacity(0.65), lineWidth: 1)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .shadow(color: .black.opacity(0.26), radius: 12, y: 6)
+        .onExitCommand {
+            controller.dismissExceptionHelper()
+        }
+        .task(id: didCopyDetails) {
+            guard didCopyDetails else { return }
+            try? await Task.sleep(for: Self.copyConfirmationDuration)
+            if !Task.isCancelled { didCopyDetails = false }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("\(headerTitle), \(displayed.typeName)")
+        .accessibilityIdentifier("debug.exceptionHelper.card")
+    }
+
+    private var detailSections: some View {
+        VStack(alignment: .leading, spacing: 0) {
             messageBodySection
 
             if !helper.innerExceptions.isEmpty {
@@ -122,20 +203,6 @@ public struct DebugExceptionHelperCardView: View {
             Divider().overlay(MinkPalette.popoverSeparator.color)
             exceptionSettingsSection
         }
-        .frame(width: Self.preferredWidth, alignment: .leading)
-        .background(MinkPalette.popoverSurface.color)
-        .overlay {
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .strokeBorder(DebugOverlayPalette.exceptionLineEdge.color.opacity(0.65), lineWidth: 1)
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-        .shadow(color: .black.opacity(0.26), radius: 12, y: 6)
-        .onExitCommand {
-            controller.dismissExceptionHelper()
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("\(headerTitle), \(displayed.typeName)")
-        .accessibilityIdentifier("debug.exceptionHelper.card")
     }
 
     // MARK: - Header
@@ -184,7 +251,7 @@ public struct DebugExceptionHelperCardView: View {
             .accessibilityIdentifier("debug.exceptionHelper.close")
         }
         .padding(.horizontal, 12)
-        .frame(height: 34)
+        .frame(height: Self.headerHeight - 1)
         .background(DebugOverlayPalette.exceptionHeaderFill.color)
     }
 
@@ -209,22 +276,36 @@ public struct DebugExceptionHelperCardView: View {
 
             if let detail = displayed.detail?.trimmingCharacters(in: .whitespacesAndNewlines),
                !detail.isEmpty {
-                Text(detail)
-                    .font(MinkTypography.font(size: 11.5, weight: .regular, family: .monospaced))
-                    .foregroundStyle(MinkPalette.popoverTextSecondary.color)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 6)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .fill(MinkPalette.console.color)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .strokeBorder(MinkPalette.popoverSeparator.color, lineWidth: 1)
-                    )
-                    .accessibilityIdentifier("debug.exceptionHelper.failureDetail")
+                ScrollView(.vertical) {
+                    Text(detail)
+                        .font(MinkTypography.font(size: 11.5, weight: .regular, family: .monospaced))
+                        .foregroundStyle(MinkPalette.popoverTextSecondary.color)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                            if height > 0, abs(height - stackTraceContentHeight) > 0.5 {
+                                stackTraceContentHeight = height
+                            }
+                        }
+                        .accessibilityIdentifier("debug.exceptionHelper.failureDetail")
+                }
+                .frame(
+                    maxWidth: .infinity,
+                    alignment: .leading
+                )
+                .frame(height: stackHeight)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .background(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(MinkPalette.console.color)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .strokeBorder(MinkPalette.popoverSeparator.color, lineWidth: 1)
+                )
+                .accessibilityIdentifier("debug.exceptionHelper.stackTrace")
             }
         }
         .padding(12)
@@ -492,25 +573,20 @@ public struct DebugExceptionHelperCardView: View {
 
             if isSettingsExpanded {
                 VStack(alignment: .leading, spacing: 6) {
-                    Button {
-                        controller.toggleBreakWhenActiveExceptionThrown()
-                    } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: helper.breakWhenThrownEnabled ? "checkmark.square.fill" : "square")
-                                .font(.system(size: 13))
-                                .foregroundStyle(helper.breakWhenThrownEnabled ? MinkPalette.link.color : MinkPalette.popoverTextSecondary.color)
-                            Text("Break when this exception type is thrown")
-                                .font(MinkTypography.font(size: 12, weight: .regular, family: .ui))
-                                .foregroundStyle(MinkPalette.popoverTextPrimary.color)
-                        }
-                        .contentShape(Rectangle())
+                    Toggle(isOn: Binding(
+                        get: { helper.breakWhenThrownEnabled },
+                        set: { _ in controller.toggleBreakWhenActiveExceptionThrown() }
+                    )) {
+                        Text("Break when this exception type is thrown")
+                            .font(MinkTypography.font(size: 12, weight: .regular, family: .ui))
+                            .foregroundStyle(MinkPalette.popoverTextPrimary.color)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Break when this exception type is thrown")
-                    .accessibilityValue(helper.breakWhenThrownEnabled ? "Checked" : "Unchecked")
+                    .toggleStyle(.checkbox)
+                    .disabled(!(DebugExceptionSettingsSupport.canToggleThrown(controller.exceptionCapabilities)
+                        && DebugExceptionSettingsSupport.canTogglePerType(controller.exceptionCapabilities)))
                     .accessibilityIdentifier("debug.exceptionHelper.breakWhenThrown")
 
-                    if let caps = controller.exceptionCapabilities, !caps.supportsPerTypeFilters,
+                    if let caps = controller.exceptionCapabilities, caps.isKnown, !caps.supportsPerTypeFilters,
                        !caps.explanation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         Text(caps.explanation)
                             .font(MinkTypography.font(size: 11, weight: .regular, family: .ui))

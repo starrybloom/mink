@@ -22,6 +22,31 @@ public enum DebugPinnedDataTipPresentation {
     public static func shouldDimValue(for record: PinnedDataTipRecord) -> Bool {
         !record.isAvailable
     }
+
+    public static let preferredWidth: CGFloat = 292
+
+    /// Card footprint used by both drawing and drag-offset clamping (#871).
+    public static func overlaySize(collapsed: Bool) -> CGSize {
+        CGSize(width: preferredWidth, height: collapsed ? 30 : 96)
+    }
+
+    /// Clamps a proposed saved offset against the viewport using the same clamp
+    /// as the drawn position (#871).
+    public static func clampedOffset(
+        proposedOffset: CGPoint,
+        baseOrigin: CGPoint,
+        viewportSize: CGSize,
+        collapsed: Bool,
+        padding: CGFloat = 8
+    ) -> CGPoint {
+        DebugEditorOverlayHostLayout.clampedPinnedDataTipOffset(
+            proposedOffset: proposedOffset,
+            baseOrigin: baseOrigin,
+            overlaySize: overlaySize(collapsed: collapsed),
+            viewportSize: viewportSize,
+            padding: padding
+        )
+    }
 }
 
 // MARK: - Pinned DataTip Card (`KPgEQ` / `l8fXG`, #242)
@@ -34,22 +59,31 @@ public struct DebugPinnedDataTipCardView: View {
     @Bindable private var controller: DebugController
     public let record: PinnedDataTipRecord
     public let onCopy: ((String) -> Void)?
+    public let viewportSize: CGSize?
+    public let baseOrigin: CGPoint?
+    public let overlaySize: CGSize
 
     @State private var liveDragOffset: CGSize = .zero
     @State private var isChildrenExpanded = false
     @State private var isEditingNote = false
     @State private var noteDraft = ""
 
-    public static let preferredWidth: CGFloat = 292
+    public static let preferredWidth: CGFloat = DebugPinnedDataTipPresentation.preferredWidth
 
     public init(
         controller: DebugController,
         record: PinnedDataTipRecord,
-        onCopy: ((String) -> Void)? = nil
+        onCopy: ((String) -> Void)? = nil,
+        viewportSize: CGSize? = nil,
+        baseOrigin: CGPoint? = nil,
+        overlaySize: CGSize? = nil
     ) {
         self.controller = controller
         self.record = record
         self.onCopy = onCopy
+        self.viewportSize = viewportSize
+        self.baseOrigin = baseOrigin
+        self.overlaySize = overlaySize ?? DebugPinnedDataTipPresentation.overlaySize(collapsed: record.collapsed)
     }
 
     private var isDimmed: Bool {
@@ -66,6 +100,18 @@ public struct DebugPinnedDataTipCardView: View {
 
     private var hasNote: Bool {
         !record.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var displayedValue: String {
+        DebugValueFormatting.formatDisplayValue(
+            raw: record.value,
+            typeName: record.typeName,
+            hexadecimal: controller.hexadecimalDisplay
+        )
+    }
+
+    private var conciseTypeName: String {
+        DebugValueFormatting.conciseTypeName(record.typeName)
     }
 
     public var body: some View {
@@ -106,6 +152,10 @@ public struct DebugPinnedDataTipCardView: View {
                 .disabled(!record.isAvailable)
             Button("Copy Expression") { copyText(record.expression) }
             Button("Add Watch") { controller.addWatch(record.expression) }
+            DebugObjectIDMenuItems(
+                limitation: controller.objectIDLimitation,
+                variablesReference: record.variablesReference
+            )
             Divider()
             Button(isEditingNote ? "Close Note Editor" : (hasNote ? "Edit Note" : "Add Note")) {
                 toggleNoteEditor()
@@ -113,6 +163,10 @@ public struct DebugPinnedDataTipCardView: View {
             Button(record.collapsed ? "Expand Card" : "Collapse Card") {
                 controller.togglePinnedDataTipCollapsed(id: record.id)
             }
+            Button("Refresh Value") {
+                controller.refreshPinnedDataTipValues()
+            }
+            .disabled(!controller.canRefreshPinnedDataTipValues)
             Divider()
             Button("Unpin") {
                 controller.unpinDataTip(id: record.id)
@@ -197,6 +251,21 @@ public struct DebugPinnedDataTipCardView: View {
                     .accessibilityIdentifier("debug.pinnedTip.status.\(record.id)")
             }
 
+            if !controller.autoEvaluatePinnedValues || !record.isAvailable {
+                Button {
+                    controller.refreshPinnedDataTipValues()
+                } label: {
+                    MinkIcon(.rotateCcw, size: 11, tint: MinkPalette.popoverTextSecondary.color)
+                        .frame(width: 18, height: 18)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!controller.canRefreshPinnedDataTipValues)
+                .help("Refresh pinned value")
+                .accessibilityLabel("Refresh pinned DataTip value")
+                .accessibilityIdentifier("debug.pinnedTip.refresh.\(record.id)")
+            }
+
             // Note button
             Button {
                 toggleNoteEditor()
@@ -255,11 +324,12 @@ public struct DebugPinnedDataTipCardView: View {
                 }
 
                 if record.isAvailable {
-                    Text(record.value.isEmpty ? "(empty)" : record.value)
+                    Text(displayedValue)
                         .font(MinkTypography.font(size: 12, weight: record.changed ? .semibold : .regular, family: .monospaced))
                         .foregroundStyle(record.changed ? DebugOverlayPalette.changedValueInk.color : MinkPalette.popoverTextPrimary.color)
                         .lineLimit(3)
                         .textSelection(.enabled)
+                        .help(record.typeName.isEmpty ? record.value : "\(record.value)\nType: \(record.typeName)")
                         .padding(.horizontal, record.changed ? 4 : 0)
                         .padding(.vertical, record.changed ? 1 : 0)
                         .background(
@@ -278,12 +348,13 @@ public struct DebugPinnedDataTipCardView: View {
 
                 Spacer(minLength: 4)
 
-                if !record.typeName.isEmpty {
-                    Text(record.typeName)
+                if !conciseTypeName.isEmpty {
+                    Text(conciseTypeName)
                         .font(MinkTypography.font(size: 10, weight: .regular, family: .monospaced))
-                        .foregroundStyle(MinkPalette.type.color.opacity(isDimmed ? 0.55 : 0.9))
+                        .foregroundStyle(MinkPalette.type.color.opacity(isDimmed ? 0.55 : 1))
                         .lineLimit(1)
                         .truncationMode(.middle)
+                        .help(record.typeName)
                 }
             }
             .opacity(isDimmed ? 0.72 : 1.0)
@@ -302,7 +373,7 @@ public struct DebugPinnedDataTipCardView: View {
 
     private var unavailableDescription: String {
         if !record.value.isEmpty {
-            return "Unavailable (last: \(record.value))"
+            return "Unavailable (last: \(displayedValue))"
         }
         return "Unavailable while running or out of scope"
     }
@@ -398,19 +469,56 @@ public struct DebugPinnedDataTipCardView: View {
 
     // MARK: - Gestures & Actions
 
+    private var savedOffset: CGPoint {
+        CGPoint(x: record.offsetX, y: record.offsetY)
+    }
+
+    private func clampedOffset(_ proposed: CGPoint) -> CGPoint? {
+        guard let viewportSize, let baseOrigin else { return nil }
+        return DebugEditorOverlayHostLayout.clampedPinnedDataTipOffset(
+            proposedOffset: proposed,
+            baseOrigin: baseOrigin,
+            overlaySize: overlaySize,
+            viewportSize: viewportSize,
+            padding: 8
+        )
+    }
+
+    private var dragStartOffset: CGPoint {
+        clampedOffset(savedOffset) ?? savedOffset
+    }
+
     private var dragGesture: some Gesture {
-        DragGesture(minimumDistance: 2)
+        // Global coordinates keep translation equal to pointer travel while the
+        // card's own .offset moves its local coordinate space (#985).
+        DragGesture(minimumDistance: 2, coordinateSpace: .global)
             .onChanged { value in
-                liveDragOffset = value.translation
+                let start = dragStartOffset
+                let proposed = CGPoint(
+                    x: start.x + value.translation.width,
+                    y: start.y + value.translation.height
+                )
+                if let clamped = clampedOffset(proposed) {
+                    liveDragOffset = CGSize(
+                        width: clamped.x - start.x,
+                        height: clamped.y - start.y
+                    )
+                } else {
+                    liveDragOffset = value.translation
+                }
             }
             .onEnded { value in
-                let finalX = record.offsetX + Double(value.translation.width)
-                let finalY = record.offsetY + Double(value.translation.height)
+                let start = dragStartOffset
+                let proposed = CGPoint(
+                    x: start.x + value.translation.width,
+                    y: start.y + value.translation.height
+                )
+                let finalOffset = clampedOffset(proposed) ?? proposed
                 liveDragOffset = .zero
                 controller.updatePinnedDataTipPosition(
                     id: record.id,
-                    offsetX: finalX,
-                    offsetY: finalY
+                    offsetX: Double(finalOffset.x),
+                    offsetY: Double(finalOffset.y)
                 )
             }
     }

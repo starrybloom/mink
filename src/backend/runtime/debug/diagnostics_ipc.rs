@@ -6,7 +6,7 @@
 //! (`DOTNET_IPC_V1`) and the NetTrace FastSerialization blocks are implemented
 //! directly over `UnixStream` and byte buffers.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
@@ -137,13 +137,17 @@ pub fn find_diagnostic_socket(pid: u32) -> Option<PathBuf> {
     diagnostic_sockets(pid).into_iter().next()
 }
 
-fn diagnostic_sockets(pid: u32) -> Vec<PathBuf> {
+fn diagnostic_socket_dirs() -> Vec<PathBuf> {
     let mut dirs = vec![std::env::temp_dir()];
     let tmp = PathBuf::from("/tmp");
     if tmp != std::env::temp_dir() {
         dirs.push(tmp);
     }
-    diagnostic_sockets_in(pid, &dirs)
+    dirs
+}
+
+fn diagnostic_sockets(pid: u32) -> Vec<PathBuf> {
+    diagnostic_sockets_in(pid, &diagnostic_socket_dirs())
 }
 
 /// Builds a 20-byte `DOTNET_IPC_V1` message header.
@@ -230,6 +234,70 @@ pub fn read_ipc_response<R: Read>(reader: &mut R) -> Result<IpcResponse, String>
         command_id: header[17],
         payload,
     })
+}
+
+/// Checks that a diagnostic socket accepts a connection, then closes it without
+/// sending anything (#964, #977).
+pub(crate) fn probe_diagnostic_socket(path: &Path) -> std::io::Result<()> {
+    UnixStream::connect(path).map(|_| ())
+}
+
+/// Tries each matching socket for `pid` in sorted order, skipping endpoints that
+/// refuse the connection, until a `CollectTracing2` handshake succeeds (#977).
+pub fn connect_and_start_eventpipe_for_pid(
+    pid: u32,
+    providers: &[EventPipeProviderConfig],
+    circular_buffer_mb: u32,
+    request_rundown: bool,
+    timeout: Duration,
+) -> Result<(UnixStream, u64, PathBuf), String> {
+    connect_and_start_eventpipe_for_pid_in(
+        pid,
+        &diagnostic_socket_dirs(),
+        providers,
+        circular_buffer_mb,
+        request_rundown,
+        timeout,
+    )
+}
+
+/// Same as [`connect_and_start_eventpipe_for_pid`] with explicit socket
+/// directories for tests. Returns the working socket path so `StopTracing` goes
+/// to the same endpoint.
+pub fn connect_and_start_eventpipe_for_pid_in(
+    pid: u32,
+    dirs: &[PathBuf],
+    providers: &[EventPipeProviderConfig],
+    circular_buffer_mb: u32,
+    request_rundown: bool,
+    timeout: Duration,
+) -> Result<(UnixStream, u64, PathBuf), String> {
+    let sockets = diagnostic_sockets_in(pid, dirs);
+    if sockets.is_empty() {
+        return Err(format!(
+            "Diagnostic socket not found for process {pid}; the process may not be a .NET runtime or may have exited."
+        ));
+    }
+    let mut last_failure = String::new();
+    for socket_path in sockets {
+        if let Err(error) = probe_diagnostic_socket(&socket_path) {
+            last_failure = format!("{}: {error}", socket_path.display());
+            continue;
+        }
+        match connect_and_start_eventpipe(
+            &socket_path,
+            providers,
+            circular_buffer_mb,
+            request_rundown,
+            timeout,
+        ) {
+            Ok((stream, session_id)) => return Ok((stream, session_id, socket_path)),
+            Err(error) => last_failure = error,
+        }
+    }
+    Err(format!(
+        "Failed to connect to a live diagnostic socket for process {pid}: {last_failure}"
+    ))
 }
 
 /// Connects to the diagnostic socket and starts a NetTrace EventPipe session.
@@ -1544,6 +1612,7 @@ struct CollectorState {
     pause: HashMap<u64, PauseFlags>,
     session_start_ms: HashMap<u64, u64>,
     active: HashMap<u64, ActiveCollector>,
+    evicted: HashSet<u64>,
 }
 
 struct CollectorInner {
@@ -1562,6 +1631,7 @@ impl CollectorInner {
                 pause: HashMap::new(),
                 session_start_ms: HashMap::new(),
                 active: HashMap::new(),
+                evicted: HashSet::new(),
             }),
         }
     }
@@ -1572,6 +1642,9 @@ impl CollectorInner {
         session_id: u64,
         sample: DiagnosticTelemetrySample,
     ) {
+        if state.evicted.contains(&session_id) {
+            return;
+        }
         let ring = state.samples.entry(session_id).or_default();
         ring.samples.push_back(sample);
         while ring.samples.len() > self.max_samples {
@@ -1581,6 +1654,9 @@ impl CollectorInner {
 
     fn push_sample(&self, session_id: u64, mut sample: DiagnosticTelemetrySample) {
         let mut state = self.state.lock().unwrap();
+        if state.evicted.contains(&session_id) {
+            return;
+        }
         let origin = *state
             .session_start_ms
             .entry(session_id)
@@ -1600,10 +1676,14 @@ impl CollectorInner {
         session_id: u64,
     ) -> DiagnosticTelemetrySample {
         let timestamp_ms = now_unix_ms();
-        let start = *state
-            .session_start_ms
-            .entry(session_id)
-            .or_insert(timestamp_ms);
+        let start = if state.evicted.contains(&session_id) {
+            timestamp_ms
+        } else {
+            *state
+                .session_start_ms
+                .entry(session_id)
+                .or_insert(timestamp_ms)
+        };
         let sample = DiagnosticTelemetrySample {
             session_id,
             timestamp_ms,
@@ -1670,6 +1750,9 @@ impl TelemetryCollector {
         let stop = Arc::new(AtomicBool::new(false));
         let previous = {
             let mut state = self.inner.state.lock().unwrap();
+            if state.evicted.contains(&session_id) {
+                return Err("The debug session is no longer available.".to_string());
+            }
             let previous = state.active.remove(&session_id);
             if let Some(previous) = &previous {
                 previous.stop.store(true, Ordering::Relaxed);
@@ -1746,6 +1829,9 @@ impl TelemetryCollector {
     ) {
         let changed = {
             let mut state = self.inner.state.lock().unwrap();
+            if state.evicted.contains(&session_id) {
+                return;
+            }
             let flags = state.pause.entry(session_id).or_default();
             let slot = selector(flags);
             let changed = *slot != value;
@@ -1802,6 +1888,13 @@ impl TelemetryCollector {
             .samples
             .get(&session_id)
             .and_then(|ring| ring.samples.back().cloned())
+    }
+
+    /// Releases the session and refuses late samples from it.
+    pub fn evict_session(&self, session_id: u64) {
+        self.stop_collector(session_id);
+        self.inner.state.lock().unwrap().evicted.insert(session_id);
+        self.clear_session(session_id);
     }
 
     pub fn clear_session(&self, session_id: u64) {

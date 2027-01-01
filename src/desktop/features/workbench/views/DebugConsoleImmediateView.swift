@@ -4,6 +4,8 @@ import SwiftUI
 
 /// Pure formatting and gating helpers for the Debug Console & Immediate Window (#824).
 public enum DebugConsoleSupport {
+    public static let timestampColumnWidth: CGFloat = 88
+
     public static let allCategories: [DebugConsoleCategory] = [
         .stdout,
         .stderr,
@@ -90,19 +92,43 @@ public struct DebugConsoleImmediateView: View {
         )
     }
 
+    /// Below this height the Application Input block folds into one row, so output
+    /// and the Immediate prompt stay on screen at the default panel height (#542).
+    nonisolated static let compactInputHeight: CGFloat = 320
+
+    @State private var isShort = false
+
     public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             toolbar
             MinkHairlineDivider()
             categoryFilterBar
             MinkHairlineDivider()
+            if controller.webLaunch != nil {
+                // Scrolls on a short panel so the toolbar and input stay in view.
+                ViewThatFits(in: .vertical) {
+                    DebugWebLaunchView(controller: controller)
+                    ScrollView { DebugWebLaunchView(controller: controller) }
+                        .frame(minHeight: 60)
+                }
+                MinkHairlineDivider()
+            }
             outputStream
+                // Gives up its height first when the panel is short.
+                .frame(minHeight: 0, maxHeight: .infinity)
+                .clipped()
             MinkHairlineDivider()
+            if controller.applicationInputStatus != nil {
+                DebugApplicationInputView(controller: controller, compact: isShort)
+                MinkHairlineDivider()
+            }
             immediatePromptSection
         }
         .background(MinkPalette.console.color)
+        .onGeometryChange(for: Bool.self) { $0.size.height < Self.compactInputHeight } action: { isShort = $0 }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("debug.console.view")
+        .showsClearedSession(controller)
     }
 
     // MARK: - Toolbar & category chips
@@ -319,6 +345,7 @@ public struct DebugConsoleImmediateView: View {
                             tint: MinkPalette.sub.color
                         )
                         .frame(width: 14, height: 14)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(isExpanded ? "Collapse result" : "Expand result")
@@ -331,8 +358,11 @@ public struct DebugConsoleImmediateView: View {
 
                 Text(DebugConsoleSupport.formatTimestamp(milliseconds: entry.timestampMs))
                     .font(MinkTypography.font(size: 11, weight: .regular, family: .monospaced))
+                    .monospacedDigit()
+                    .lineLimit(1)
                     .foregroundStyle(MinkPalette.gutter.color)
-                    .frame(width: 78, alignment: .leading)
+                    .frame(width: DebugConsoleSupport.timestampColumnWidth, alignment: .leading)
+                    .accessibilityIdentifier("debug.console.entry.\(entry.seq).timestamp")
 
                 Text(entry.categoryLabel)
                     .font(MinkTypography.font(for: .badge))
@@ -395,53 +425,87 @@ public struct DebugConsoleImmediateView: View {
     }
 
     private func inlineObjectChildRow(_ row: DebugVariableTreeRow) -> some View {
-        HStack(spacing: 6) {
-            if row.isExpanding {
-                ProgressView()
-                    .controlSize(.mini)
-                    .frame(width: 12, height: 12)
-            } else if row.canExpand {
-                Button {
-                    if row.isExpanded {
-                        controller.collapseVariable(reference: row.node.variablesReference)
-                    } else {
-                        controller.expandVariable(reference: row.node.variablesReference, ancestors: row.ancestors)
+        let formattedValue = DebugValueFormatting.formatDisplayValue(
+            raw: row.node.value,
+            typeName: row.node.typeName,
+            hexadecimal: controller.hexadecimalDisplay
+        )
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6) {
+                if row.isExpanding {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .frame(width: 12, height: 12)
+                } else if row.canExpand {
+                    Button {
+                        if row.isExpanded {
+                            controller.collapseVariable(reference: row.node.variablesReference)
+                        } else {
+                            controller.expandVariable(reference: row.node.variablesReference, ancestors: row.ancestors)
+                        }
+                    } label: {
+                        MinkIcon(
+                            row.isExpanded ? .chevronDown : .chevronRight,
+                            size: 10,
+                            tint: MinkPalette.sub.color
+                        )
+                        .frame(width: 12, height: 12)
+                        .contentShape(Rectangle())
                     }
-                } label: {
-                    MinkIcon(
-                        row.isExpanded ? .chevronDown : .chevronRight,
-                        size: 10,
-                        tint: MinkPalette.sub.color
-                    )
-                    .frame(width: 12, height: 12)
+                    .buttonStyle(.plain)
+                } else {
+                    Color.clear.frame(width: 12, height: 12)
                 }
-                .buttonStyle(.plain)
-            } else {
-                Color.clear.frame(width: 12, height: 12)
-            }
 
-            Text(row.node.name)
-                .font(MinkTypography.font(size: 12, weight: .medium, family: .monospaced))
-                .foregroundStyle(MinkPalette.symbol.color)
-            Text("=")
-                .font(MinkTypography.font(size: 12, weight: .regular, family: .monospaced))
-                .foregroundStyle(MinkPalette.muted.color)
-            Text(row.node.value)
-                .font(MinkTypography.font(size: 12, weight: .regular, family: .monospaced))
-                .foregroundStyle(MinkPalette.code.color)
-                .lineLimit(1)
-                .truncationMode(.tail)
-            if !row.node.typeName.isEmpty {
-                Text("(\(row.node.typeName))")
-                    .font(MinkTypography.font(size: 11, weight: .regular, family: .monospaced))
-                    .foregroundStyle(MinkPalette.type.color)
+                Text(row.node.name)
+                    .font(MinkTypography.font(size: 12, weight: .medium, family: .monospaced))
+                    .foregroundStyle(MinkPalette.symbol.color)
+                Text("=")
+                    .font(MinkTypography.font(size: 12, weight: .regular, family: .monospaced))
+                    .foregroundStyle(MinkPalette.muted.color)
+                Text(formattedValue)
+                    .font(MinkTypography.font(size: 12, weight: .regular, family: .monospaced))
+                    .foregroundStyle(MinkPalette.code.color)
                     .lineLimit(1)
+                    .truncationMode(.tail)
+                if !row.node.typeName.isEmpty {
+                    Text("(\(row.node.typeName))")
+                        .font(MinkTypography.font(size: 11, weight: .regular, family: .monospaced))
+                        .foregroundStyle(MinkPalette.type.color)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
             }
-            Spacer(minLength: 4)
+            .padding(.leading, 36 + CGFloat(row.depth) * 14)
+            .padding(.trailing, 10)
+            .padding(.vertical, 2)
+            .contextMenu {
+                DebugVariableRowContextMenu(
+                    row: row,
+                    canEdit: false,
+                    allowsAddWatch: !controller.isHistoricalMode,
+                    hexadecimalDisplay: controller.hexadecimalDisplay,
+                    onInspectVisualizer: { controller.openVisualizer(for: $0) },
+                    onAddWatch: { controller.addWatch($0) },
+                    onCopy: DebugVariableTreeSupport.copyToPasteboard,
+                    onToggleHexadecimalDisplay: { controller.hexadecimalDisplay.toggle() },
+                    onSetValue: nil,
+                    onQuickWatch: { controller.openQuickWatch(expression: $0) },
+                    objectIDLimitation: controller.objectIDLimitation
+                )
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("\(row.node.name), \(DebugVariableTreeSupport.accessibilityValueDescription(for: row.node))")
+            .accessibilityIdentifier("debug.console.child.\(row.id)")
+
+            if let expansionError = row.expansionError, !expansionError.isEmpty {
+                DebugVariableInlineErrorView(
+                    message: expansionError,
+                    depth: row.depth + 1,
+                    identifier: "debug.console.childExpandError.\(row.node.name)"
+                )
+            }
         }
-        .padding(.leading, 36 + CGFloat(row.depth) * 14)
-        .padding(.trailing, 10)
-        .padding(.vertical, 2)
     }
 
     // MARK: - Immediate Prompt
@@ -483,13 +547,13 @@ public struct DebugConsoleImmediateView: View {
                 Text(">")
                     .font(MinkTypography.font(size: 13, weight: .bold, family: .monospaced))
                     .foregroundStyle(
-                        controller.isImmediatePromptEnabled
+                        controller.isImmediatePromptAvailable
                             ? MinkPalette.accent.color
                             : MinkPalette.checkpointDisabledText.color
                     )
 
                 TextField(
-                    controller.isImmediatePromptEnabled
+                    controller.isImmediatePromptAvailable
                         ? "Evaluate C# expression or ? expr"
                         : "Pause execution to evaluate expressions",
                     text: $controller.immediateInput
@@ -497,26 +561,34 @@ public struct DebugConsoleImmediateView: View {
                 .textFieldStyle(.plain)
                 .font(MinkTypography.font(size: 13, weight: .regular, family: .monospaced))
                 .foregroundStyle(
-                    controller.isImmediatePromptEnabled
+                    controller.isImmediatePromptAvailable
                         ? MinkPalette.ink.color
                         : MinkPalette.checkpointDisabledText.color
                 )
                 .focused($isPromptFocused)
-                .disabled(!controller.isImmediatePromptEnabled)
+                .disabled(!controller.isImmediatePromptAvailable)
                 .onSubmit {
                     controller.submitImmediateExpression()
                 }
                 .onKeyPress(.upArrow) {
-                    guard controller.isImmediatePromptEnabled else { return .ignored }
+                    guard controller.isImmediatePromptAvailable else { return .ignored }
                     controller.recallPreviousImmediateCommand()
                     return .handled
                 }
                 .onKeyPress(.downArrow) {
-                    guard controller.isImmediatePromptEnabled else { return .ignored }
+                    guard controller.isImmediatePromptAvailable else { return .ignored }
                     controller.recallNextImmediateCommand()
                     return .handled
                 }
                 .accessibilityIdentifier("debug.console.promptInput")
+
+                if controller.isImmediateEvaluationPending {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .frame(width: 14, height: 14)
+                        .accessibilityLabel("Evaluating")
+                        .accessibilityIdentifier("debug.console.evaluating")
+                }
 
                 HStack(spacing: 2) {
                     Button {
@@ -526,7 +598,7 @@ public struct DebugConsoleImmediateView: View {
                             .frame(width: 18, height: 18)
                     }
                     .buttonStyle(.plain)
-                    .disabled(!controller.isImmediatePromptEnabled || controller.immediateHistory.isEmpty)
+                    .disabled(!controller.isImmediatePromptAvailable || controller.immediateHistory.isEmpty)
                     .help("Previous command (Up Arrow)")
                     .accessibilityLabel("Previous command")
 
@@ -537,7 +609,7 @@ public struct DebugConsoleImmediateView: View {
                             .frame(width: 18, height: 18)
                     }
                     .buttonStyle(.plain)
-                    .disabled(!controller.isImmediatePromptEnabled || controller.immediateHistoryIndex == nil)
+                    .disabled(!controller.isImmediatePromptAvailable || controller.immediateHistoryIndex == nil)
                     .help("Next command (Down Arrow)")
                     .accessibilityLabel("Next command")
                 }

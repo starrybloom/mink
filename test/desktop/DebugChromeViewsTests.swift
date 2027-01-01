@@ -80,9 +80,35 @@ extension DesktopAppKitTestSuite {
         private let toolbarSize = CGSize(width: 980, height: 52)
         private let sheetSize = CGSize(width: 820, height: 560)
         private let sidebarSize = CGSize(width: 300, height: 760)
-        private let diagnosticSize = CGSize(width: 640, height: 340)
-        private let bannerSize = CGSize(width: 1080, height: 56)
+        private let diagnosticSize = CGSize(width: 640, height: 520)
+        private let bannerSize = CGSize(width: 1400, height: 56)
         private let settingsSize = CGSize(width: 832, height: 701)
+
+        @Test("Toolbar thread selector follows the controller selection and only shows when paused (#881)")
+        func toolbarThreadSelector() {
+            let (controller, backend) = makeControllerWithBackend()
+            let threads = [
+                DebugThreadInfo(id: 1, name: "Kestrel Worker", topFrameLocation: nil, isActive: true),
+                DebugThreadInfo(id: 2, name: "", topFrameLocation: nil, isActive: false),
+                DebugThreadInfo(id: 3, name: String(repeating: "Long ", count: 12), topFrameLocation: nil, isActive: false),
+            ]
+            backend.setThreads(threads)
+            activateSession(makeChromeSession(id: 1), in: controller, backend: backend)
+            let toolbar = DebugToolbarClusterView(controller: controller)
+
+            #expect(toolbar.showsThreadSelector)
+            #expect(toolbar.threadSelectorTitle == "#1 · Kestrel Worker")
+            controller.selectThread(3)
+            controller.selectThread(2)
+            #expect(DebugToolbarClusterView.threadLabel(id: 7, name: "<No name>") == "#7")
+            #expect(toolbar.threadSelectorTitle == "#2")
+            controller.selectThread(3)
+            #expect(toolbar.threadSelectorShortTitle.count == 28)
+            #expect(toolbar.threadSelectorShortTitle.hasSuffix("…"))
+
+            activateSession(makeChromeSession(id: 2, stage: .running), in: controller, backend: backend)
+            #expect(toolbar.showsThreadSelector == false)
+        }
 
         private func audit<V: View>(
             _ view: V,
@@ -118,8 +144,13 @@ extension DesktopAppKitTestSuite {
             #expect(DiagnosticFormatting.formatTimelineTime(8378) == "00:08.378")
             #expect(DiagnosticFormatting.formatTimelineTime(8420) == "00:08.420")
             backend.setHistoricalSnapshots([DebugHistoricalSnapshot(snapshotID: 99, sessionID: 1, stopGeneration: 1, timestampMs: 8420, reason: .breakpoint)], for: 1)
-            backend.setTimelineEvents([DiagnosticTimelineEvent(id: 7, sessionId: 1, timestampMs: 8420, relativeMs: 8420, elapsedMs: 42, category: .breakpoint, title: "Breakpoint hit", detail: "OrderService.cs:25", sourceFile: "/ws/OrderService.cs", sourceLine: 25, snapshotId: 99)], for: 1)
+            backend.setTimelineEvents([DiagnosticTimelineEvent(id: 7, sessionId: 1, timestampMs: 8420, relativeMs: 8420, elapsedMs: 42, category: .breakpoint, title: "Breakpoint hit", detail: "OrderService.cs:25", sourceFile: "/ws/OrderService.cs", sourceLine: 25, snapshotId: 99, stopGeneration: 1)], for: 1)
             controller.focusDiagnosticToolsForPerfTip()
+            let rendered = allText(in: audit(DebugDiagnosticToolsView(controller: controller), size: CGSize(width: 1080, height: 600)))
+            #expect(rendered.contains("Events · CPU · Memory scoped to 42 ms interval"))
+            #expect(rendered.contains("00:08.420"))
+            #expect(rendered.contains("· 42 ms"))
+            #expect(!rendered.contains("(42 ms)"))
             for appearance in [NSAppearance.Name.darkAqua, .aqua] {
                 let image = try VisualSnapshotHarness().renderView(DebugDiagnosticToolsView(controller: controller), size: CGSize(width: 1080, height: 600), appearance: appearance)
                 let png = try #require(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
@@ -127,6 +158,113 @@ extension DesktopAppKitTestSuite {
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                 try png.write(to: directory.appendingPathComponent("253-\(appearance == .aqua ? "light" : "dark").png"))
             }
+        }
+
+        @Test("Selected Event pane stays beside the list at narrow widths (#849)")
+        func selectedEventPaneWidths() {
+            #expect(DebugDiagnosticToolsView.selectedEventPaneWidth(panelWidth: 480, hasSelection: true) == 192)
+            #expect(DebugDiagnosticToolsView.selectedEventPaneWidth(panelWidth: 480, hasSelection: false) == 0)
+            #expect(DebugDiagnosticToolsView.selectedEventPaneWidth(panelWidth: 1080, hasSelection: false) == 300)
+        }
+
+        @Test("The first Escape after a row click clears the selection from any focus (#849)")
+        func escapeAfterRowClick() throws {
+            func key(_ code: UInt16) throws -> NSEvent {
+                try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: code))
+            }
+            let monitor = DiagnosticEscapeMonitor()
+            defer { monitor.disarm() }
+            var cleared = 0
+            monitor.arm(in: nil) { cleared += 1; return true }
+            #expect(monitor.consumes(try key(53)))
+            #expect(cleared == 1)
+            #expect(!monitor.consumes(try key(53)))
+
+            monitor.arm(in: nil) { cleared += 1; return true }
+            #expect(!monitor.consumes(try key(0)))
+            #expect(!monitor.consumes(try key(53)))
+            #expect(cleared == 1)
+        }
+
+        @Test("Breakpoint Settings peek is only as tall as its content (#868)")
+        func breakpointPeekSizesToContent() throws {
+            let (controller, _) = makeControllerWithBackend()
+            let elements = audit(DebugBreakpointSettingsPeekView(controller: controller, maxHeight: 760), size: CGSize(width: 560, height: 800))
+            let container = try #require(elements.first { $0.identifier == "debug.bpPeek.container" })
+            #expect(container.frame.height < 400, "peek is \(container.frame.height) pt tall")
+        }
+
+        @Test("A short Debug Console folds Application Input into one row (#542)")
+        func shortConsoleCompactsApplicationInput() async {
+            let (controller, backend) = makeControllerWithBackend()
+            backend.setApplicationInput(ApplicationInputStatus(sessionId: 1, state: .available, processGeneration: 3, processId: 1234, message: ""))
+            activateSession(makeChromeSession(id: 1), in: controller, backend: backend)
+            await drainMainActorEvents()
+            controller.refreshApplicationInput()
+            let tall = allText(in: audit(DebugConsoleImmediateView(controller: controller), size: CGSize(width: 900, height: 420)))
+            let short = allText(in: audit(DebugConsoleImmediateView(controller: controller), size: CGSize(width: 900, height: 175)))
+            #expect(tall.contains("Return sends one line"))
+            #expect(!short.contains("Return sends one line"))
+            #expect(short.contains("Send Input"))
+            // Process name and PID stay in the accessibility text of the folded row.
+            #expect(short.contains("PID 1234"))
+        }
+
+        @Test("Diagnostic Tools shows scoped label and interval-aware empty states across tabs")
+        func diagnosticScopedEmptyStates() {
+            let (controller, backend) = makeControllerWithBackend()
+            backend.setTimelineEvents([
+                DiagnosticTimelineEvent(
+                    id: 1,
+                    sessionId: 1,
+                    timestampMs: 9_000,
+                    relativeMs: 9_000,
+                    elapsedMs: nil,
+                    category: .breakpoint,
+                    title: "Breakpoint hit",
+                    detail: "OrderService.cs:25",
+                    sourceFile: nil,
+                    sourceLine: nil,
+                    snapshotId: nil
+                )
+            ], for: 1)
+            backend.setMemorySnapshots([
+                MemorySnapshotSummary(
+                    snapshotID: 1,
+                    sessionID: 1,
+                    timestampMs: 9_000,
+                    relativeMs: 9_000,
+                    totalObjects: 10,
+                    totalHeapBytes: 1024,
+                    status: "complete"
+                )
+            ], for: 1)
+            activateSession(makeChromeSession(id: 1), in: controller, backend: backend)
+            controller.setSelectedTimeRange(8_378...8_420)
+            #expect(controller.diagnosticEventsEmptyState == .nothingInInterval)
+            #expect(controller.memoryEmptyState == .nothingInInterval)
+
+            let size = CGSize(width: 1080, height: 600)
+            for tab in DebugController.DiagnosticToolsTab.allCases {
+                controller.activeDiagnosticTab = tab
+                let text = allText(in: audit(DebugDiagnosticToolsView(controller: controller), size: size))
+                #expect(text.contains("Events · CPU · Memory scoped to 42 ms interval"))
+            }
+            controller.activeDiagnosticTab = .events
+            #expect(
+                allText(in: audit(DebugDiagnosticToolsView(controller: controller), size: size))
+                    .contains("No diagnostic events in this interval")
+            )
+            controller.activeDiagnosticTab = .memoryUsage
+            #expect(
+                allText(in: audit(DebugDiagnosticToolsView(controller: controller), size: size))
+                    .contains("No memory snapshots in this interval")
+            )
+            controller.activeDiagnosticTab = .cpuUsage
+            #expect(
+                allText(in: audit(DebugDiagnosticToolsView(controller: controller), size: size))
+                    .contains("CPU Profiling is off")
+            )
         }
 
         @Test("Copy All Frames writes synthetic clipboard text and restores original items")
@@ -155,7 +293,7 @@ extension DesktopAppKitTestSuite {
             let (controller, backend) = makeControllerWithBackend()
             activateSession(makeChromeSession(id: 1, stage: .starting), in: controller, backend: backend)
             for appearance in [NSAppearance.Name.darkAqua, .aqua] {
-                let elements = audit(DebugToolbarClusterView(controller: controller), size: CGSize(width: 720, height: 52), appearance: appearance)
+                let elements = audit(DebugToolbarClusterView(controller: controller), size: toolbarSize, appearance: appearance)
                 #expect(elements.first { $0.identifier == "debug.toolbar.stop" }?.isEnabled == true)
                 #expect(elements.first { $0.identifier == "debug.toolbar.restart" }?.isEnabled == false)
                 let image = try VisualSnapshotHarness().renderView(DebugToolbarClusterView(controller: controller), size: toolbarSize, appearance: appearance)
@@ -499,7 +637,7 @@ extension DesktopAppKitTestSuite {
                 DebugStackFrame(stopGeneration: 1, threadID: 1, frameID: 10, moduleName: "Harbor.Api.dll", methodSignature: "OrderService.Create()", sourceFile: "/ws/OrderService.cs", sourceLine: 42, hasSource: true),
             ])
             backend.setBreakpoints([
-                BreakpointRecord(id: "bp-1", kind: .source, canonicalPath: "/ws/OrderService.cs", requestedLine: 42, boundLine: 42, functionName: nil, enabled: true, condition: nil, hitCountOperator: nil, hitCountValue: nil, verificationState: .verified, verificationMessage: nil, sessionId: 1),
+                SessionBreakpoint(id: "bp-1", kind: .source, canonicalPath: "/ws/OrderService.cs", requestedLine: 42, boundLine: 42, functionName: nil, enabled: true, condition: nil, hitCountOperator: nil, hitCountValue: nil, verificationState: .verified, verificationMessage: nil, sessionId: 1),
             ])
             backend.setWatches([
                 DebugWatchEntry(id: "w-1", expression: "order.Total", value: "129.50", typeName: "decimal", isStale: false),
@@ -550,10 +688,93 @@ extension DesktopAppKitTestSuite {
             #expect(openedTabs.last == .breakpoints)
         }
 
+        @Test("Sidebar rows reuse the active binding glyph and Watch stale and changed states (#864)")
+        func sidebarRowsReuseGlyphAndWatchStates() async throws {
+            let (controller, backend) = makeControllerWithBackend()
+            let active = makeChromeSession(id: 1, projectName: "Harbor.Api", stage: .paused)
+            let background = makeChromeSession(
+                id: 2,
+                projectName: "Harbor.Worker",
+                ownership: .attached,
+                stage: .paused,
+                hasUnseenBackgroundStop: true
+            )
+            backend.setSessions([active, background])
+            backend.setThreads([DebugThreadInfo(id: 1, name: "Main Thread", topFrameLocation: nil, isActive: true)])
+            backend.setCallStack([
+                DebugStackFrame(
+                    stopGeneration: 1, threadID: 1, frameID: 10, moduleName: "Harbor.Api.dll",
+                    methodSignature: "OrderService.Create()", sourceFile: "/ws/OrderService.cs",
+                    sourceLine: 42, hasSource: true
+                ),
+            ])
+            backend.setWatches([
+                DebugWatchEntry(id: "w-changed", expression: "order.Total", value: "130", typeName: "System.Decimal", changed: true, isStale: false),
+                DebugWatchEntry(id: "w-stale", expression: "order.Id", value: "42", typeName: "System.Int32", changed: false, isStale: true),
+            ])
+            controller.attachBackend(backend, workspaceRoot: "/ws")
+            controller.selectSession(sessionID: 1)
+            backend.emit(.sessionUpdated(background))
+            await drainMainActorEvents()
+            controller.applyBreakpointUpdate(makeBreakpointEvent(
+                workspacePath: "/ws",
+                sessionId: 1,
+                breakpoints: [
+                    SessionBreakpoint(
+                        id: "bp-1", kind: .source, canonicalPath: "/ws/OrderService.cs",
+                        requestedLine: 41, boundLine: 42, functionName: nil, enabled: true,
+                        condition: nil, hitCountOperator: nil, hitCountValue: nil,
+                        verificationState: .verified, verificationMessage: nil, sessionId: 1
+                    )
+                ],
+                warningMessage: nil
+            ))
+
+            let elements = audit(DebugSidebarView(controller: controller), size: sidebarSize)
+            let ids = Set(elements.compactMap(\.identifier))
+            let text = allText(in: elements)
+
+            // Breakpoint uses the active session binding's relocated glyph.
+            #expect(ids.contains("debug.gutter.bp.relocatedTarget"))
+            #expect(ids.contains("debug.sidebar.breakpoint.bp-1"))
+            #expect(ids.contains("debug.sidebar.breakpoint.bp-1.toggle"))
+
+            // Watch rows carry changed and stale states, with stale named for VoiceOver.
+            let changed = try #require(elements.first { $0.identifier == "debug.sidebar.watch.w-changed" })
+            let stale = try #require(elements.first { $0.identifier == "debug.sidebar.watch.w-stale" })
+            #expect((changed.label ?? "").contains("order.Total"))
+            #expect((changed.label ?? "").contains("130"))
+            #expect((changed.label ?? "").lowercased().contains("changed"))
+            #expect((stale.label ?? "").contains("order.Id"))
+            #expect((stale.label ?? "").contains("42"))
+            #expect((stale.label ?? "").lowercased().contains("stale"))
+            #expect(text.contains("Changed"))
+            #expect(text.contains("Stale"))
+
+            // Switching active sessions resolves the binding for that session.
+            controller.applyBreakpointUpdate(makeBreakpointEvent(
+                workspacePath: "/ws",
+                sessionId: 2,
+                breakpoints: [
+                    SessionBreakpoint(
+                        id: "bp-1", kind: .source, canonicalPath: "/ws/OrderService.cs",
+                        requestedLine: 42, boundLine: 42, functionName: nil, enabled: true,
+                        condition: nil, hitCountOperator: nil, hitCountValue: nil,
+                        verificationState: .unbound, verificationMessage: "No code", sessionId: 2
+                    )
+                ],
+                warningMessage: nil
+            ))
+            controller.selectSession(sessionID: 2)
+            await drainMainActorEvents()
+            let switched = audit(DebugSidebarView(controller: controller), size: sidebarSize)
+            #expect(switched.contains { $0.identifier == "debug.gutter.bp.warning" })
+        }
+
         // MARK: - 4. DebugUnavailableDiagnosticView (#116)
 
         @Test("Unavailable diagnostic view displays resolution state, recovery steps, Retry Check, and Run Without Debugger")
-        func unavailableDiagnosticView() throws {
+        func unavailableDiagnosticView() async throws {
             let (controller, backend) = makeControllerWithBackend()
             backend.setResolution(
                 DebugAdapterResolution(
@@ -596,12 +817,58 @@ extension DesktopAppKitTestSuite {
                 onRunWithoutDebugger: { ranWithoutDebugger = true }
             )
             let beforeCalls = backend.resolveAdapterCalls
-            view.performRetryCheck()
+            await view.performRetryCheck()
             #expect(backend.resolveAdapterCalls == beforeCalls + 1)
             #expect(retried)
 
+            let beforeRunCalls = backend.resolveAdapterCalls
             view.performRunWithoutDebugger()
             #expect(ranWithoutDebugger)
+            #expect(backend.resolveAdapterCalls == beforeRunCalls)
+        }
+
+        @Test("Recovery states retain provenance, retry and Run in both appearances")
+        func adapterRecoveryStates() throws {
+            let (controller, backend) = makeControllerWithBackend()
+            let storage = makeDebuggerSettingsTestDefaults()
+            defer { storage.defaults.removePersistentDomain(forName: storage.suiteName) }
+            let preferences = DesktopPreferencesStore(defaults: storage.defaults)
+            let directory = VisualSnapshotHarness.artifactsDirectory
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            for state in ["missing", "incompatible", "failed", "available"] {
+                let resolution = DebugAdapterResolution(
+                    available: state == "available",
+                    programPath: state == "missing" ? nil : "/opt/netcoredbg",
+                    source: state == "missing" ? "none" : (state == "failed" ? "path" : "env"),
+                    state: state,
+                    message: state == "available" ? "netcoredbg is available." : "Check the debugger executable."
+                )
+                backend.setResolution(resolution)
+                controller.resolveAdapter()
+                for appearance in [NSAppearance.Name.darkAqua, .aqua] {
+                    let diagnostic = DebugUnavailableDiagnosticView(controller: controller, onRunWithoutDebugger: {})
+                    let settings = DebuggerSettingsView(preferences: preferences, adapterResolution: resolution, onRetryAdapterCheck: {})
+                    let elements = audit(diagnostic, size: diagnosticSize, appearance: appearance)
+                    let text = allText(in: elements)
+                    #expect(text.contains(DebugAdapterRecovery.status(resolution)))
+                    #expect(text.contains(resolution.source))
+                    #expect(text.contains("/opt/netcoredbg") == (state != "missing"))
+                    #expect(elements.contains { $0.identifier == "debug.unavailable.runWithoutDebugger" })
+                    let settingsElements = audit(settings, size: CGSize(width: 832, height: 1100), appearance: appearance)
+                    #expect(allText(in: settingsElements).contains(DebugAdapterRecovery.status(resolution)))
+                    #expect(allText(in: settingsElements).contains(resolution.source))
+                    let mode = appearance == .darkAqua ? "dark" : "light"
+                    let harness = VisualSnapshotHarness()
+                    let images = [
+                        ("unavailable", try harness.renderView(diagnostic, size: diagnosticSize, appearance: appearance)),
+                        ("settings", try harness.renderView(settings, size: CGSize(width: 832, height: 1100), appearance: appearance)),
+                    ]
+                    for (surface, image) in images {
+                        let data = try #require(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
+                        try data.write(to: directory.appendingPathComponent("827-\(surface)-\(state)-\(mode).png"))
+                    }
+                }
+            }
         }
 
         // MARK: - 5. DebugHotReloadRudeEditSheetView (#259)
@@ -620,6 +887,7 @@ extension DesktopAppKitTestSuite {
                 sessionId: 1,
                 applied: false,
                 appliedFileCount: 0,
+                outcome: .rejected,
                 summary: "2 edits require a rebuild and restart.",
                 rudeEdits: [
                     HotReloadRudeEdit(
@@ -672,6 +940,29 @@ extension DesktopAppKitTestSuite {
         }
 
         // MARK: - 6. DebugHistoricalBannerView (#490)
+
+        @Test("Editor banner layout reserves historical then attached rows without covering the editor (#855)")
+        func editorBannerLayout() {
+            let neither = WorkbenchEditorBannerLayout(showsHistoricalBanner: false, showsAttachedNotice: false)
+            #expect(neither.totalHeight == 0)
+            #expect(neither.historicalOffsetY == nil)
+            #expect(neither.attachedNoticeOffsetY == nil)
+
+            let historical = WorkbenchEditorBannerLayout(showsHistoricalBanner: true, showsAttachedNotice: false)
+            #expect(historical.totalHeight == 46)
+            #expect(historical.historicalOffsetY == 0)
+            #expect(historical.attachedNoticeOffsetY == nil)
+
+            let attached = WorkbenchEditorBannerLayout(showsHistoricalBanner: false, showsAttachedNotice: true)
+            #expect(attached.totalHeight == 32)
+            #expect(attached.historicalOffsetY == nil)
+            #expect(attached.attachedNoticeOffsetY == 0)
+
+            let both = WorkbenchEditorBannerLayout(showsHistoricalBanner: true, showsAttachedNotice: true)
+            #expect(both.totalHeight == 78)
+            #expect(both.historicalOffsetY == 0)
+            #expect(both.attachedNoticeOffsetY == 46)
+        }
 
         @Test("Historical banner displays snapshot position, stop reason, eviction notice, and live reverse explanation")
         func historicalBannerView() throws {
@@ -743,6 +1034,109 @@ extension DesktopAppKitTestSuite {
             #expect(controller.isHistoricalMode == false)
         }
 
+        @Test("Narrow historical banner keeps title, position, step controls and return-to-live; secondary details move to help (#868)")
+        func historicalBannerCompactLayout() throws {
+            let (controller, backend) = makeControllerWithBackend()
+            activateSession(makeChromeSession(id: 1, stage: .paused), in: controller, backend: backend)
+            let snap = DebugHistoricalSnapshot(
+                snapshotID: 7,
+                sessionID: 1,
+                stopGeneration: 3,
+                timestampMs: 5_000,
+                reason: .step,
+                sourceFile: "/ws/OrderService.cs",
+                sourceLine: 51,
+                elapsedMs: 24,
+                activeThreadID: 1,
+                frames: []
+            )
+            let explanation = "True reverse execution is unavailable for netcoredbg; viewing read-only stop snapshots."
+            backend.setHistoricalSnapshots([snap], for: 1)
+            backend.setHistoricalNavigationState(
+                HistoricalNavigationState(
+                    activeSnapshotIndex: 0,
+                    totalSnapshots: 4,
+                    evictedCount: 2,
+                    liveReverseExecutionSupported: false,
+                    liveReverseExplanation: explanation
+                ),
+                for: 1
+            )
+            backend.setStepBackwardHandler { _ in snap }
+            controller.stepBackward()
+            #expect(controller.isHistoricalMode)
+
+            let elements = audit(DebugHistoricalBannerView(controller: controller), size: CGSize(width: 600, height: 46))
+            let ids = Set(elements.compactMap(\.identifier))
+            let text = allText(in: elements)
+            #expect(ids.contains("debug.historical.banner"))
+            #expect(ids.contains("debug.historical.position"))
+            #expect(ids.contains("debug.historical.stepBackward"))
+            #expect(ids.contains("debug.historical.stepForward"))
+            #expect(ids.contains("debug.historical.returnToLive"))
+            #expect(ids.contains("debug.historical.liveReverseInfo"))
+            #expect(!ids.contains("debug.historical.location"))
+            #expect(!ids.contains("debug.historical.elapsed"))
+            #expect(!ids.contains("debug.historical.evictedNotice"))
+            #expect(text.contains("1 / 4"))
+            #expect(text.contains("read-only"))
+            #expect(text.contains("OrderService.cs:51"))
+            #expect(text.contains("24 ms"))
+            #expect(text.contains(explanation))
+            #expect(elements.first { $0.identifier == "debug.historical.stepBackward" }?.isEnabled == false)
+            #expect(elements.first { $0.identifier == "debug.historical.stepForward" }?.isEnabled == true)
+            #expect(elements.first { $0.identifier == "debug.historical.returnToLive" }?.isEnabled == true)
+            let banner = try #require(elements.first { $0.identifier == "debug.historical.banner" })
+            #expect(banner.frame.height <= 46)
+        }
+
+        @Test("Narrow toolbar keeps core controls, moves Restart/Hot Reload to overflow, and shortens the thread selector (#868)")
+        func toolbarNarrowLayout() throws {
+            let (controller, backend) = makeControllerWithBackend()
+            backend.setThreads([
+                DebugThreadInfo(id: 1, name: "Kestrel Worker", topFrameLocation: nil, isActive: true),
+                DebugThreadInfo(id: 12, name: "Worker 12", topFrameLocation: nil, isActive: false),
+            ])
+            activateSession(makeChromeSession(id: 1, stage: .paused), in: controller, backend: backend)
+            controller.selectThread(12)
+
+            let elements = audit(DebugToolbarClusterView(controller: controller), size: CGSize(width: 900, height: 52))
+            let ids = Set(elements.compactMap(\.identifier))
+            #expect(ids.contains("debug.toolbar.overflow"))
+            #expect(ids.contains("debug.toolbar.statusPill"))
+            #expect(ids.contains("debug.toolbar.continue"))
+            #expect(ids.contains("debug.toolbar.stop"))
+            #expect(ids.contains("debug.toolbar.stepInto"))
+            #expect(ids.contains("debug.toolbar.stepOver"))
+            #expect(ids.contains("debug.toolbar.stepOut"))
+            #expect(!ids.contains("debug.toolbar.restart"))
+            #expect(!ids.contains("debug.toolbar.hotReload"))
+            #expect(!ids.contains("debug.toolbar.hotReloadMenu"))
+            let thread = try #require(elements.first { $0.identifier == "debug.toolbar.threadSelector" })
+            #expect((thread.value ?? "").contains("#12"))
+            #expect(!(thread.value ?? "").contains("Worker 12"))
+
+            let compact = DebugToolbarLayout(availableWidth: 900, hasThreadSelector: true)
+            #expect(compact.isCompact)
+            #expect(compact.showsInlineThreadSelector)
+            #expect(compact.usesShortThreadLabel)
+            let tooNarrow = DebugToolbarLayout(availableWidth: 760, hasThreadSelector: true)
+            #expect(tooNarrow.isCompact)
+            #expect(!tooNarrow.showsInlineThreadSelector)
+            let wide = DebugToolbarLayout(availableWidth: 980, hasThreadSelector: true)
+            #expect(!wide.isCompact)
+            #expect(wide.showsInlineThreadSelector)
+            #expect(!wide.usesShortThreadLabel)
+
+            let veryNarrowElements = audit(
+                DebugToolbarClusterView(controller: controller),
+                size: CGSize(width: 760, height: 52)
+            )
+            let veryNarrowIDs = Set(veryNarrowElements.compactMap(\.identifier))
+            #expect(veryNarrowIDs.contains("debug.toolbar.overflow"))
+            #expect(!veryNarrowIDs.contains("debug.toolbar.threadSelector"))
+        }
+
         // MARK: - 7. DebuggerSettingsView (#116, #259, #250, #490)
 
         @Test("Debugger settings view binds all 5 preferences, shows the netcoredbg step filtering disclosure, provenance badges, adapter status, and resets defaults")
@@ -775,6 +1169,7 @@ extension DesktopAppKitTestSuite {
                 #expect(ids.contains("settings.debugger.justMyCode.source"))
                 #expect(ids.contains("settings.debugger.stepOverProperties.toggle"))
                 #expect(ids.contains("settings.debugger.stepOverProperties.description"))
+                #expect(ids.contains("settings.debugger.autoEvaluatePinnedValues.toggle"))
                 #expect(ids.contains("settings.debugger.hotReloadOnSave.toggle"))
                 #expect(ids.contains("settings.debugger.diagnosticTools.toggle"))
                 #expect(ids.contains("settings.debugger.historicalLimit.value"))
@@ -783,6 +1178,7 @@ extension DesktopAppKitTestSuite {
 
                 #expect(elements.first { $0.identifier == "settings.debugger.justMyCode.toggle" }?.value == "1")
                 #expect(elements.first { $0.identifier == "settings.debugger.stepOverProperties.toggle" }?.value == "1")
+                #expect(elements.first { $0.identifier == "settings.debugger.autoEvaluatePinnedValues.toggle" }?.value == "1")
                 #expect(elements.first { $0.identifier == "settings.debugger.hotReloadOnSave.toggle" }?.value == "0")
                 #expect(elements.first { $0.identifier == "settings.debugger.diagnosticTools.toggle" }?.value == "1")
                 #expect(text.contains("64"))
@@ -798,6 +1194,7 @@ extension DesktopAppKitTestSuite {
             store.setDebuggerStepOverPropertiesAndOperators(false)
             store.setDebuggerHotReloadOnFileSave(true)
             store.setDebuggerDiagnosticToolsEnabled(false)
+            store.setDebuggerAutoEvaluatePinnedValues(false)
             store.setDebuggerHistoricalSnapshotLimit(128)
 
             let modifiedElements = audit(
@@ -807,6 +1204,7 @@ extension DesktopAppKitTestSuite {
             let modifiedText = allText(in: modifiedElements)
             #expect(modifiedElements.first { $0.identifier == "settings.debugger.justMyCode.toggle" }?.value == "0")
             #expect(modifiedElements.first { $0.identifier == "settings.debugger.hotReloadOnSave.toggle" }?.value == "1")
+            #expect(modifiedElements.first { $0.identifier == "settings.debugger.autoEvaluatePinnedValues.toggle" }?.value == "0")
             #expect(modifiedText.contains("128"))
             #expect(modifiedText.contains("Saved"))
 
@@ -817,6 +1215,7 @@ extension DesktopAppKitTestSuite {
             #expect(store.debuggerStepOverPropertiesAndOperators == true)
             #expect(store.debuggerHotReloadOnFileSave == false)
             #expect(store.debuggerDiagnosticToolsEnabled == true)
+            #expect(store.debuggerAutoEvaluatePinnedValues == true)
             #expect(store.debuggerHistoricalSnapshotLimit == 64)
             #expect(store.source(for: .debuggerJustMyCode) == .absent)
             #expect(store.source(for: .debuggerHistoricalSnapshotLimit) == .absent)
@@ -844,7 +1243,7 @@ extension DesktopAppKitTestSuite {
             )
             let diagStatus = try #require(diagElements.first { $0.identifier == "debug.unavailable.status" })
             #expect((diagStatus.label ?? diagStatus.title ?? "").contains("Incompatible"))
-            #expect(allText(in: diagElements).contains("Apple Silicon"))
+            #expect(allText(in: diagElements).contains("NETCOREDBG_PATH"))
 
             // Hot Reload error reason when rudeEdits array is empty
             activateSession(makeChromeSession(id: 1, stage: .running), in: controller, backend: backend)
@@ -852,6 +1251,7 @@ extension DesktopAppKitTestSuite {
                 sessionId: 1,
                 applied: false,
                 appliedFileCount: 0,
+                outcome: .rejected,
                 summary: "Hot Reload delta apply failed.",
                 rudeEdits: [],
                 requiresRebuildAndRestart: true,
@@ -866,6 +1266,50 @@ extension DesktopAppKitTestSuite {
             )
             #expect(hotReloadElements.contains { $0.identifier == "debug.hotReload.errorReason" })
             #expect(allText(in: hotReloadElements).contains("E_FAIL"))
+        }
+
+        @Test("Historical banner keeps Return to Live Debugging untruncated at narrow and 1440-window editor widths (#868)")
+        func historicalBannerReturnButtonFits() throws {
+            let (controller, backend) = makeControllerWithBackend()
+            activateSession(makeChromeSession(id: 1, stage: .paused), in: controller, backend: backend)
+            let snap = DebugHistoricalSnapshot(
+                snapshotID: 7, sessionID: 1, stopGeneration: 3, timestampMs: 5_000,
+                reason: .breakpoint, sourceFile: "/ws/OrderService.cs", sourceLine: 51,
+                elapsedMs: 24, activeThreadID: 1, frames: []
+            )
+            backend.setHistoricalSnapshots([snap], for: 1)
+            backend.setHistoricalNavigationState(
+                HistoricalNavigationState(
+                    activeSnapshotIndex: 0, totalSnapshots: 4, evictedCount: 2,
+                    liveReverseExecutionSupported: false,
+                    liveReverseExplanation: "Snapshots only."
+                ),
+                for: 1
+            )
+            backend.setStepBackwardHandler { _ in snap }
+            controller.stepBackward()
+
+            let labelWidth = ceil(MinkTypography.measuredTextWidth(
+                "Return to Live Debugging",
+                font: MinkTypography.nsFont(size: 11.5, weight: .semibold, family: .ui)
+            )) + 20
+            for width in [600.0, 900.0, 1095.0, 1200.0, 1250.0, 1260.0, 1400.0] {
+                let elements = audit(
+                    DebugHistoricalBannerView(controller: controller),
+                    size: CGSize(width: width, height: 46)
+                )
+                let banner = try #require(elements.first { $0.identifier == "debug.historical.banner" })
+                let returnToLive = try #require(elements.first { $0.identifier == "debug.historical.returnToLive" })
+                #expect(returnToLive.frame.width >= labelWidth - 1, "Return button truncated at width \(width): \(returnToLive.frame.width) < \(labelWidth)")
+                #expect(returnToLive.frame.minX >= banner.frame.minX - 1)
+                #expect(returnToLive.frame.maxX <= banner.frame.maxX + 1)
+                let ids = Set(elements.compactMap(\.identifier))
+                if width < DebugHistoricalBannerView.compactWidthThreshold {
+                    #expect(!ids.contains("debug.historical.location"))
+                } else {
+                    #expect(ids.contains("debug.historical.location"))
+                }
+            }
         }
 
         @Test("Historical banner enables both Step Backward and Step Forward on middle snapshots")
