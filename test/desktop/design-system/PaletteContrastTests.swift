@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import MinkDesignSystem
+@testable import MinkFeatures
 import Testing
 
 @Suite("MinkPalette contrast and specs")
@@ -483,6 +484,55 @@ struct PaletteContrastTests {
                 appearance: appearance
             )
             #expect(ratio >= 4.5, "Contrast \(ratio) < 4.5 for \(appearance.rawValue)")
+        }
+    }
+
+    @Test func diagnosticSelectionAndPerfTipControlsMeetContrast() {
+        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+            let textChecks: [(MinkColorToken, MinkColorToken, String)] = [
+                (MinkPalette.onSelected, MinkPalette.selection, "selected primary text"),
+                (MinkPalette.onSelectedSecondary, MinkPalette.selection, "selected secondary text"),
+                (MinkPalette.ink, MinkPalette.controlFace, "unselected chip text"),
+                (MinkPalette.sub, MinkPalette.controlFace, "unselected secondary text"),
+                (DebugOverlayPalette.perfTipText, DebugOverlayPalette.perfTipFill, "PerfTip text"),
+            ]
+            for (foreground, background, label) in textChecks {
+                let ratio = wcagContrastRatio(
+                    foreground: foreground.hex(for: appearance),
+                    background: background.hex(for: appearance),
+                    appearance: appearance
+                )
+                #expect(ratio >= 4.5, "\(label) contrast \(ratio) < 4.5 (\(appearance.rawValue))")
+            }
+
+            func composite(_ foreground: String, over background: String) -> String {
+                func components(_ hex: String) -> (Double, Double, Double, Double) {
+                    let chars = Array(hex.dropFirst())
+                    func value(_ range: Range<Int>) -> Double {
+                        Double(Int(String(chars[range]), radix: 16) ?? 0)
+                    }
+                    let red = value(0..<2)
+                    let green = value(2..<4)
+                    let blue = value(4..<6)
+                    let alpha = chars.count >= 8 ? value(6..<8) / 255.0 : 1.0
+                    return (red, green, blue, alpha)
+                }
+                let (fr, fg, fb, fa) = components(foreground)
+                let (br, bg, bb, _) = components(background)
+                let mixed = [fr * fa + br * (1 - fa), fg * fa + bg * (1 - fa), fb * fa + bb * (1 - fa)]
+                return "#" + mixed.map { String(format: "%02X", Int($0.rounded())) }.joined()
+            }
+
+            let canvas = MinkPalette.canvas.hex(for: appearance)
+            for stop in MinkPalette.pausedLineStops {
+                let pausedLine = composite(stop.hex(for: appearance), over: canvas)
+                let ratio = wcagContrastRatio(
+                    foreground: DebugOverlayPalette.perfTipBorder.hex(for: appearance),
+                    background: pausedLine,
+                    appearance: appearance
+                )
+                #expect(ratio >= 3.0, "PerfTip border contrast \(ratio) < 3.0 over \(pausedLine) (\(appearance.rawValue))")
+            }
         }
     }
 

@@ -149,6 +149,8 @@ extension DesktopAppKitTestSuite {
             let rendered = allText(in: audit(DebugDiagnosticToolsView(controller: controller), size: CGSize(width: 1080, height: 600)))
             #expect(rendered.contains("Events · CPU · Memory scoped to 42 ms interval"))
             #expect(rendered.contains("00:08.420"))
+            #expect(rendered.contains("· 42 ms"))
+            #expect(!rendered.contains("(42 ms)"))
             for appearance in [NSAppearance.Name.darkAqua, .aqua] {
                 let image = try VisualSnapshotHarness().renderView(DebugDiagnosticToolsView(controller: controller), size: CGSize(width: 1080, height: 600), appearance: appearance)
                 let png = try #require(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))

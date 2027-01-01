@@ -122,6 +122,35 @@ public struct DiagnosticEmptyStateCopy: Sendable, Equatable {
     }
 }
 
+/// Shared selected-row and chip text/fill colors for Diagnostic Tools (#883).
+public enum DiagnosticContrastStyle {
+    public static let selectedFill = MinkPalette.selection.color
+
+    public static func primaryText(isSelected: Bool) -> Color {
+        isSelected ? MinkPalette.onSelected.color : MinkPalette.ink.color
+    }
+
+    public static func secondaryText(isSelected: Bool) -> Color {
+        isSelected ? MinkPalette.onSelectedSecondary.color : MinkPalette.sub.color
+    }
+
+    public static func chipFill(isSelected: Bool) -> Color {
+        isSelected ? MinkPalette.selection.color : MinkPalette.controlFace.color
+    }
+
+    public static func chipText(isSelected: Bool) -> Color {
+        isSelected ? MinkPalette.onSelected.color : MinkPalette.sub.color
+    }
+
+    public static func chipBorder(isSelected: Bool) -> Color {
+        isSelected ? MinkPalette.link.color : MinkPalette.controlBorder.color
+    }
+
+    public static func categoryText(isSelected: Bool) -> Color {
+        isSelected ? MinkPalette.onSelected.color : MinkPalette.ink.color
+    }
+}
+
 /// Pure formatting and range-mapping helpers for Diagnostic Tools (#248, #250–#252).
 public enum DiagnosticFormatting {
     public static let allEventCategories: [DiagnosticEventCategory] = [
@@ -588,16 +617,16 @@ public struct DebugDiagnosticToolsView: View {
                         "\(DiagnosticFormatting.formatTimelineTime(range.lowerBound))–\(DiagnosticFormatting.formatTimelineTime(range.upperBound)) · \(range.upperBound - range.lowerBound) ms"
                     )
                     .font(MinkTypography.font(size: 11, weight: .medium, family: .monospaced))
-                    .foregroundStyle(MinkPalette.accent.color)
+                    .foregroundStyle(DiagnosticContrastStyle.chipText(isSelected: true))
 
                     Button {
                         controller.setSelectedTimeRange(nil)
                     } label: {
                         HStack(spacing: 3) {
-                            MinkIcon(.x, size: 10, tint: MinkPalette.accent.color)
+                            MinkIcon(.x, size: 10, tint: DiagnosticContrastStyle.chipText(isSelected: true))
                             Text("Show Full Session")
                                 .font(MinkTypography.font(for: .badge))
-                                .foregroundStyle(MinkPalette.accent.color)
+                                .foregroundStyle(DiagnosticContrastStyle.chipText(isSelected: true))
                         }
                     }
                     .buttonStyle(.plain)
@@ -608,7 +637,7 @@ public struct DebugDiagnosticToolsView: View {
                 .padding(.vertical, 2)
                 .background(
                     Capsule()
-                        .fill(MinkPalette.accent.color.opacity(0.14))
+                        .fill(DiagnosticContrastStyle.chipFill(isSelected: true))
                 )
             }
     }
@@ -1165,16 +1194,16 @@ public struct DebugDiagnosticToolsView: View {
         Button(action: action) {
             Text(title)
                 .font(MinkTypography.font(for: .badge))
-                .foregroundStyle(active ? MinkPalette.accent.color : MinkPalette.sub.color)
+                .foregroundStyle(DiagnosticContrastStyle.chipText(isSelected: active))
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2)
                 .background(
                     Capsule()
-                        .fill(active ? MinkPalette.accent.color.opacity(0.15) : MinkPalette.controlFace.color)
+                        .fill(DiagnosticContrastStyle.chipFill(isSelected: active))
                 )
                 .overlay(
                     Capsule()
-                        .stroke(active ? MinkPalette.accent.color.opacity(0.5) : MinkPalette.controlBorder.color, lineWidth: 1)
+                        .stroke(DiagnosticContrastStyle.chipBorder(isSelected: active), lineWidth: 1)
                 )
         }
         .buttonStyle(.plain)
@@ -1263,30 +1292,37 @@ public struct DebugDiagnosticToolsView: View {
         return HStack(spacing: 8) {
             Text(DiagnosticFormatting.formatTimelineTime(event.relativeMs))
                 .font(MinkTypography.font(size: 11, weight: .regular, family: .monospaced))
-                .foregroundStyle(isSelected ? MinkPalette.onSelectedSecondary.color : MinkPalette.gutter.color)
+                .foregroundStyle(isSelected ? DiagnosticContrastStyle.secondaryText(isSelected: true) : MinkPalette.gutter.color)
                 .frame(width: 68, alignment: .leading)
 
             Text(event.elapsedMs.map { "≤ \($0) ms" } ?? "—")
                 .font(MinkTypography.font(size: 11, weight: .medium, family: .monospaced))
-                .foregroundStyle(isSelected ? MinkPalette.onSelected.color : MinkPalette.pausedBadge.color)
+                .foregroundStyle(isSelected ? DiagnosticContrastStyle.primaryText(isSelected: true) : MinkPalette.pausedBadge.color)
                 .lineLimit(1)
                 .frame(width: 72, alignment: .leading)
 
-            Text(event.category.displayName)
-                .font(MinkTypography.font(for: .badge))
-                .foregroundStyle(eventCategoryColor(event.category))
-                .padding(.horizontal, 5)
-                .padding(.vertical, 1)
-                .background(
-                    RoundedRectangle(cornerRadius: 3)
-                        .fill(eventCategoryColor(event.category).opacity(0.14))
-                )
-                .frame(width: 78, alignment: .center)
+            HStack(spacing: 4) {
+                Circle()
+                    .fill(eventCategoryColor(event.category))
+                    .frame(width: 6, height: 6)
+                    .accessibilityHidden(true)
+                Text(event.category.displayName)
+                    .font(MinkTypography.font(for: .badge))
+                    .foregroundStyle(DiagnosticContrastStyle.categoryText(isSelected: isSelected))
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1)
+            .background(
+                RoundedRectangle(cornerRadius: 3)
+                    .fill(isSelected ? Color.clear : eventCategoryColor(event.category).opacity(0.14))
+            )
+            .frame(width: 78, alignment: .center)
 
             VStack(alignment: .leading, spacing: 1) {
                 Text(event.title)
                     .font(MinkTypography.font(for: .label))
-                    .foregroundStyle(isSelected ? MinkPalette.onSelected.color : MinkPalette.ink.color)
+                    .foregroundStyle(DiagnosticContrastStyle.primaryText(isSelected: isSelected))
                     .lineLimit(1)
                 let isMissingSnapshot = controller.isMissingHistoricalSnapshot(event)
                 if !event.detail.isEmpty || isMissingSnapshot {
@@ -1301,7 +1337,7 @@ public struct DebugDiagnosticToolsView: View {
                         }
                     }
                     .font(MinkTypography.font(size: 11, weight: .regular, family: .monospaced))
-                    .foregroundStyle(isSelected ? MinkPalette.onSelectedSecondary.color : MinkPalette.sub.color)
+                    .foregroundStyle(DiagnosticContrastStyle.secondaryText(isSelected: isSelected))
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1880,30 +1916,30 @@ public struct DebugDiagnosticToolsView: View {
             HStack(spacing: 6) {
                 Text("Snapshot #\(snapshot.snapshotID)")
                     .font(MinkTypography.font(for: .sectionHeader))
-                    .foregroundStyle(MinkPalette.ink.color)
+                    .foregroundStyle(DiagnosticContrastStyle.primaryText(isSelected: isSelected))
                 Spacer(minLength: 4)
                 Text(DiagnosticFormatting.formatTimelineTime(snapshot.relativeMs))
                     .font(MinkTypography.font(size: 10.5, weight: .regular, family: .monospaced))
-                    .foregroundStyle(MinkPalette.sub.color)
+                    .foregroundStyle(DiagnosticContrastStyle.secondaryText(isSelected: isSelected))
             }
 
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Objects (Diff)")
                         .font(MinkTypography.font(for: .badge))
-                        .foregroundStyle(MinkPalette.sub.color)
+                        .foregroundStyle(DiagnosticContrastStyle.secondaryText(isSelected: isSelected))
                     Text("\(snapshot.totalObjects) (\(DiagnosticFormatting.formatSignedCountDiff(snapshot.objectsDiff)))")
                         .font(MinkTypography.font(size: 11.5, weight: .medium, family: .monospaced))
-                        .foregroundStyle(MinkPalette.ink.color)
+                        .foregroundStyle(DiagnosticContrastStyle.primaryText(isSelected: isSelected))
                 }
 
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Heap Size (Diff)")
                         .font(MinkTypography.font(for: .badge))
-                        .foregroundStyle(MinkPalette.sub.color)
+                        .foregroundStyle(DiagnosticContrastStyle.secondaryText(isSelected: isSelected))
                     Text("\(DiagnosticFormatting.formatBytes(snapshot.totalHeapBytes)) (\(DiagnosticFormatting.formatSignedBytesDiff(snapshot.heapBytesDiff)))")
                         .font(MinkTypography.font(size: 11.5, weight: .medium, family: .monospaced))
-                        .foregroundStyle(MinkPalette.ink.color)
+                        .foregroundStyle(DiagnosticContrastStyle.primaryText(isSelected: isSelected))
                 }
             }
 
@@ -1927,7 +1963,7 @@ public struct DebugDiagnosticToolsView: View {
                             : "Compare Baseline…"
                     )
                     .font(MinkTypography.font(for: .badge))
-                    .foregroundStyle(MinkPalette.link.color)
+                    .foregroundStyle(isSelected ? DiagnosticContrastStyle.primaryText(isSelected: true) : MinkPalette.link.color)
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()

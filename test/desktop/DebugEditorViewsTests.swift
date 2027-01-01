@@ -358,19 +358,24 @@ struct DebugEditorViewsTests {
 
     // MARK: - 3. PerfTip Formatting (#253)
 
-    @Test("Formats PerfTip elapsed time for milliseconds and seconds with explanatory tooltip")
+    @Test("Formats PerfTip elapsed time with ≤, checked UInt64 rounding, and I/O tooltip (#253, #883)")
     func perfTipFormatting() {
-        #expect(DebugGutterOverlayHelpers.formatPerfTipText(elapsedMs: 0) == "<= 0 ms elapsed")
-        #expect(DebugGutterOverlayHelpers.formatPerfTipText(elapsedMs: 42) == "<= 42 ms elapsed")
-        #expect(DebugGutterOverlayHelpers.formatPerfTipText(elapsedMs: 999) == "<= 999 ms elapsed")
-        #expect(DebugGutterOverlayHelpers.formatPerfTipText(elapsedMs: 1_000) == "<= 1.00 s elapsed")
-        #expect(DebugGutterOverlayHelpers.formatPerfTipText(elapsedMs: 1_250) == "<= 1.25 s elapsed")
-        #expect(DebugGutterOverlayHelpers.formatPerfTipText(elapsedMs: 12_345) == "<= 12.35 s elapsed")
+        #expect(DebugGutterOverlayHelpers.formatPerfTipText(elapsedMs: 0) == "≤ 0 ms elapsed")
+        #expect(DebugGutterOverlayHelpers.formatPerfTipText(elapsedMs: 42) == "≤ 42 ms elapsed")
+        #expect(DebugGutterOverlayHelpers.formatPerfTipText(elapsedMs: 999) == "≤ 999 ms elapsed")
+        #expect(DebugGutterOverlayHelpers.formatPerfTipText(elapsedMs: 1_000) == "≤ 1.00 s elapsed")
+        #expect(DebugGutterOverlayHelpers.formatPerfTipText(elapsedMs: 1_250) == "≤ 1.25 s elapsed")
+        #expect(DebugGutterOverlayHelpers.formatPerfTipText(elapsedMs: 12_345) == "≤ 12.35 s elapsed")
+        #expect(DebugGutterOverlayHelpers.formatPerfTipText(elapsedMs: UInt64.max) == "≤ 18446744073709551.62 s elapsed")
+        #expect(DebugGutterOverlayHelpers.formatPerfTipText(elapsedMs: UInt64.max - 4) == "≤ 18446744073709551.61 s elapsed")
 
-        let tooltip = DebugGutterOverlayHelpers.perfTipTooltip.lowercased()
-        #expect(tooltip.contains("wall-clock"))
-        #expect(tooltip.contains("excludes"))
-        #expect(tooltip.contains("paused"))
+        let exactTooltip = "Elapsed ≤ 42 ms wall-clock, including I/O and waits"
+        #expect(DebugGutterOverlayHelpers.perfTipTooltip == exactTooltip)
+        #expect(DebugGutterOverlayHelpers.perfTipTooltip(elapsedMs: 42) == exactTooltip)
+        #expect(
+            DebugGutterOverlayHelpers.perfTipTooltip(elapsedMs: 1_250)
+                == "Elapsed ≤ 1.25 s wall-clock, including I/O and waits"
+        )
     }
 
     // MARK: - 4. Breakpoint Settings Peek Validation & Actions (#119)

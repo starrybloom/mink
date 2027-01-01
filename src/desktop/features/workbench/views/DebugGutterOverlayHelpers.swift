@@ -131,7 +131,7 @@ public enum DebugOverlayPalette {
 
     // PerfTip pill beside paused line (#253)
     public static let perfTipFill = MinkColorToken(lightHex: "#EEF2F7", darkHex: "#2C313B")
-    public static let perfTipBorder = MinkColorToken(lightHex: "#CAD3DF", darkHex: "#454C59")
+    public static let perfTipBorder = MinkColorToken(lightHex: "#647183", darkHex: "#8A95A5")
     public static let perfTipText = MinkColorToken(lightHex: "#465466", darkHex: "#B4BECE")
     public static let perfTipIcon = MinkColorToken(lightHex: "#92520B", darkHex: "#EDAB78")
 }
@@ -139,24 +139,33 @@ public enum DebugOverlayPalette {
 // MARK: - Pure Resolvers & PerfTip Formatter
 
 public enum DebugGutterOverlayHelpers {
-    /// Tooltip explaining wall-clock execution time for PerfTips (#253).
-    public static let perfTipTooltip =
-        "Elapsed wall-clock execution time since the previous pause or launch. Excludes time spent paused in the debugger. Click to open Diagnostic Tools."
+    /// Tooltip explaining wall-clock execution time for PerfTips (#253, #883).
+    public static let perfTipTooltip = "Elapsed ≤ 42 ms wall-clock, including I/O and waits"
 
-    /// Formats elapsed milliseconds into a concise PerfTip label (`#253`).
-    public static func formatPerfTipText(elapsedMs: UInt64) -> String {
+    public static func perfTipTooltip(elapsedMs: UInt64) -> String {
+        "Elapsed \(perfTipBoundText(elapsedMs)) wall-clock, including I/O and waits"
+    }
+
+    /// Formats an elapsed bound as `≤ 42 ms` or `≤ 1.25 s`, saturating without overflow (#883).
+    public static func perfTipBoundText(_ elapsedMs: UInt64) -> String {
         if elapsedMs < 1_000 {
-            return "<= \(elapsedMs) ms elapsed"
+            return "≤ \(elapsedMs) ms"
         }
-        let centiseconds = (elapsedMs + 5) / 10
+        // Quotient/remainder rounding never overflows near UInt64.max.
+        let centiseconds = elapsedMs / 10 + (elapsedMs % 10 >= 5 ? 1 : 0)
         let whole = centiseconds / 100
         let fraction = centiseconds % 100
         return String(
-            format: "<= %llu.%02llu s elapsed",
+            format: "≤ %llu.%02llu s",
             locale: Locale(identifier: "en_US_POSIX"),
             whole,
             fraction
         )
+    }
+
+    /// Formats elapsed milliseconds into a concise PerfTip label (`#253`, `#883`).
+    public static func formatPerfTipText(elapsedMs: UInt64) -> String {
+        "\(perfTipBoundText(elapsedMs)) elapsed"
     }
 
     /// Classifies a `SessionBreakpoint` into its gutter glyph kind, taking
