@@ -146,7 +146,8 @@ public final class DebugController {
             if command != nil { return .running }
             return .paused
         case .running:
-            if let command, Self.isStepCommand(command) { return .stepping }
+            // `activeStep` outlives the request, until the next stop (#840).
+            if session.activeStep != nil || command.map(Self.isStepCommand) == true { return .stepping }
             if session.ownership == .attached { return .attached }
             return .running
         case .ready:
@@ -1411,10 +1412,15 @@ public final class DebugController {
         backend.continueExecution(sessionID: current.sessionId)
     }
 
+    /// Break All rule shared by the toolbar, menu and shortcut: running with no
+    /// request pending. A running step does not block it (#840).
+    public var canPause: Bool {
+        guard !isHistoricalMode, let session = activeSession, session.stage == .running else { return false }
+        return effectiveInFlightCommand(for: session) == nil
+    }
+
     public func pauseExecution() {
-        guard let session = activeSession, session.stage == .running else { return }
-        guard effectiveInFlightCommand(for: session) == nil else { return }
-        guard let backend else { return }
+        guard canPause, let session = activeSession, let backend else { return }
         localInFlightCommand = "pause"
         localInFlightSessionID = session.sessionId
         backend.pause(sessionID: session.sessionId)
@@ -1921,11 +1927,13 @@ public final class DebugController {
            loadedStack.contains(where: { $0.frameID == current }) {
             return current
         }
+        // A source-less top frame can be folded into an `[External Code]` row, whose
+        // negative ID must never reach the backend, so keep the real frame (#840).
         if let activeFrameID = session.activeFrameId,
-           loadedStack.contains(where: { $0.frameID == activeFrameID }) {
+           loadedStack.contains(where: { $0.frameID == activeFrameID }) || (loadedStack.first?.frameID ?? 0) < 0 {
             return activeFrameID
         }
-        if let firstFrame = loadedStack.first {
+        if let firstFrame = loadedStack.first(where: { $0.frameID >= 0 }) {
             return firstFrame.frameID
         }
         return selectedThreadID == session.activeThreadId ? session.activeFrameId : nil
@@ -2180,7 +2188,7 @@ public final class DebugController {
     }
 
     public func selectFrame(_ frameID: Int64, navigateToSource: Bool = true) {
-        guard let frame = callStack.first(where: { $0.frameID == frameID }) else { return }
+        guard frameID >= 0, let frame = callStack.first(where: { $0.frameID == frameID }) else { return }
         if !isHistoricalMode && selectedFrameID != frameID {
             locals = []
             autos = []

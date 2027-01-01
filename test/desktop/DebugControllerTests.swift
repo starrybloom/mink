@@ -1689,6 +1689,7 @@ private func makeSnapshot(
     currentColumn: UInt32? = 9,
     elapsedSinceResumeMs: UInt64? = 420,
     inFlightCommand: String? = nil,
+    activeStep: String? = nil,
     hotReloadSupported: Bool = true,
     functionBreakpointsSupported: Bool = true,
     exceptionFiltersSupported: Bool = true,
@@ -1714,6 +1715,7 @@ private func makeSnapshot(
         currentColumn: currentColumn,
         elapsedSinceResumeMs: elapsedSinceResumeMs,
         inFlightCommand: inFlightCommand,
+        activeStep: activeStep,
         hotReloadSupported: hotReloadSupported,
         functionBreakpointsSupported: functionBreakpointsSupported,
         exceptionFiltersSupported: exceptionFiltersSupported,
@@ -2261,6 +2263,59 @@ struct DebugControllerLifecycleTests {
         backend.emit(.sessionUpdated(makeSnapshot(stage: .exited, stopGeneration: 7)))
         await settleMainActor()
         #expect(controller.toolbarDisplayState == .unavailable)
+    }
+
+    @Test("Break All stays available while an accepted step runs (#840)", arguments: ["stepOver", "stepIn", "stepOut", "runToLocation"])
+    func pauseDuringStep(step: String) async {
+        let backend = MockDebugBackend()
+        backend.setSession(makeSnapshot(sessionID: 1, stage: .paused))
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        controller.selectSession(sessionID: 1)
+
+        backend.emit(.sessionUpdated(makeSnapshot(
+            stage: .running, stopGeneration: 2, activeThreadID: nil, activeFrameID: nil, activeStep: step
+        )))
+        await settleMainActor()
+        #expect(controller.toolbarDisplayState == .stepping)
+        #expect(controller.canPause)
+        controller.pauseExecution()
+        controller.pauseExecution()
+        #expect(backend.pauseCalls == [1])
+        #expect(controller.canPause == false)
+    }
+
+    @Test("A source-less pause never sends the folded external row as a frame (#840)")
+    func sourcelessPause() async {
+        let backend = MockDebugBackend()
+        let paused = makeSnapshot(sessionID: 1, activeFrameID: 900, currentFile: nil, currentLine: nil, currentColumn: nil)
+        backend.setSession(paused)
+        backend.setCallStack([
+            makeFrame(frameID: -1, moduleName: "", methodSignature: "[External Code]",
+                      sourceFile: nil, sourceLine: nil, sourceColumn: nil, isExternalCode: true),
+            makeFrame(frameID: 901),
+        ], forThread: 10)
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        var opened = 0
+        controller.onOpenLocation = { _, _, _ in opened += 1 }
+        controller.selectSession(sessionID: 1)
+        await settleMainActor()
+
+        #expect(controller.selectedFrameID == 900)
+        #expect(opened == 0)
+        controller.selectFrame(-1)
+        #expect(controller.selectedFrameID == 900)
+        let rows = DebugCallStackSupport.buildDisplayItems(
+            frames: controller.callStack, activeFrame: controller.activeExecutionFrame,
+            selectedCallerFrame: controller.selectedCallerFrame, showExternalCode: false
+        )
+        guard case .collapsedExternal = rows.first else {
+            Issue.record("The folded row must stay folded")
+            return
+        }
+        controller.selectFrame(901)
+        #expect(controller.selectedFrameID == 901)
     }
 
     @Test("launch passes controller preferences and activates the launched session")
