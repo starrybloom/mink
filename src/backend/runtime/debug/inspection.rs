@@ -352,6 +352,7 @@ fn into_stack_frame(
         source_column: classified.raw.source_column,
         is_external_code: classified.is_external,
         has_source: classified.has_source,
+        collapsed_frame_count: 0,
     }
 }
 
@@ -391,10 +392,11 @@ pub fn fetch_call_stack(
     let mut used_ids: HashSet<i64> = classified.iter().map(|frame| frame.raw.id).collect();
     let mut next_synthetic_id: i64 = -1;
     let mut frames = Vec::new();
-    let mut pending_external = false;
+    let mut pending_external_count: u32 = 0;
 
     let mut push_external_row = |frames: &mut Vec<DebugStackFrame>,
-                                 used_ids: &mut HashSet<i64>| {
+                                 used_ids: &mut HashSet<i64>,
+                                 collapsed_frame_count: u32| {
         while used_ids.contains(&next_synthetic_id) {
             next_synthetic_id -= 1;
         }
@@ -412,22 +414,23 @@ pub fn fetch_call_stack(
             source_column: None,
             is_external_code: true,
             has_source: false,
+            collapsed_frame_count,
         });
     };
 
     for frame in classified {
         if frame.is_external {
-            pending_external = true;
+            pending_external_count = pending_external_count.saturating_add(1);
         } else {
-            if pending_external {
-                push_external_row(&mut frames, &mut used_ids);
-                pending_external = false;
+            if pending_external_count > 0 {
+                push_external_row(&mut frames, &mut used_ids, pending_external_count);
+                pending_external_count = 0;
             }
             frames.push(into_stack_frame(frame, stop_generation, thread_id));
         }
     }
-    if pending_external {
-        push_external_row(&mut frames, &mut used_ids);
+    if pending_external_count > 0 {
+        push_external_row(&mut frames, &mut used_ids, pending_external_count);
     }
     Ok(frames)
 }
