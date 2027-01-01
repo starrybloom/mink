@@ -66,11 +66,7 @@ public struct DebugToolbarClusterView: View {
 
     private var canContinue: Bool { controller.canContinueDebugging }
 
-    private var canPause: Bool {
-        guard !isTransitionInFlight, !controller.isHistoricalMode else { return false }
-        guard let session = activeSession else { return false }
-        return session.stage == .running && displayState.allowsPause
-    }
+    private var canPause: Bool { controller.canPause }
 
     private var canDisconnect: Bool {
         if !isAttachedSession { return controller.canStopDebugging }
