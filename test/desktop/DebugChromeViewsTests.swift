@@ -84,6 +84,31 @@ extension DesktopAppKitTestSuite {
         private let bannerSize = CGSize(width: 1080, height: 56)
         private let settingsSize = CGSize(width: 832, height: 701)
 
+        @Test("Toolbar thread selector follows the controller selection and only shows when paused (#881)")
+        func toolbarThreadSelector() {
+            let (controller, backend) = makeControllerWithBackend()
+            let threads = [
+                DebugThreadInfo(id: 1, name: "Kestrel Worker", topFrameLocation: nil, isActive: true),
+                DebugThreadInfo(id: 2, name: "", topFrameLocation: nil, isActive: false),
+                DebugThreadInfo(id: 3, name: String(repeating: "Long ", count: 12), topFrameLocation: nil, isActive: false),
+            ]
+            backend.setThreads(threads)
+            activateSession(makeChromeSession(id: 1), in: controller, backend: backend)
+            let toolbar = DebugToolbarClusterView(controller: controller)
+
+            #expect(toolbar.showsThreadSelector)
+            #expect(toolbar.threadSelectorTitle == "#1 · Kestrel Worker")
+            controller.selectThread(3)
+            controller.selectThread(2)
+            #expect(toolbar.threadSelectorTitle == "#2")
+            controller.selectThread(3)
+            #expect(toolbar.threadSelectorShortTitle.count == 28)
+            #expect(toolbar.threadSelectorShortTitle.hasSuffix("…"))
+
+            activateSession(makeChromeSession(id: 2, stage: .running), in: controller, backend: backend)
+            #expect(toolbar.showsThreadSelector == false)
+        }
+
         private func audit<V: View>(
             _ view: V,
             size: CGSize,
