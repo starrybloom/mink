@@ -180,14 +180,15 @@ final class AccessibilityAuditHelper {
     /// SwiftUI lazily builds its accessibility nodes through the AppKit event
     /// loop. Pumping events once materializes nodes, and draining `.defaultMode`
     /// afterward clears the pending stop so Swift Testing keeps running.
-    private static func pumpApplicationEvents(hostingView: NSView) {
+    static func pumpApplicationEvents(hostingView: NSView) {
         if !didFinishLaunching {
             didFinishLaunching = true
-            NSApp.finishLaunching()
+            NSApplication.shared.finishLaunching()
             // A self-query activates SwiftUI accessibility even without an external AX client.
             var windows: CFTypeRef?
             AXUIElementCopyAttributeValue(AXUIElementCreateApplication(getpid()), kAXWindowsAttribute as CFString, &windows)
         }
+        TestHostQuitGuard.shared.install()
         for _ in 0..<10 {
             let until = Date(timeIntervalSinceNow: 0.005)
             while let event = NSApp.nextEvent(
