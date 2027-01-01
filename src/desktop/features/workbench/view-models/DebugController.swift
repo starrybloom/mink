@@ -1,3 +1,4 @@
+import Accessibility
 import Foundation
 import Observation
 
@@ -418,6 +419,8 @@ public final class DebugController {
     }
     @ObservationIgnored private var sessionCaches: [UInt64: SessionCache] = [:]
     @ObservationIgnored private var evictedSessionIDs: Set<UInt64> = []
+    /// Set while the viewed session's data is gone and the user has not moved on.
+    public private(set) var clearedSession: ClearedDebugSession?
     @ObservationIgnored private var stackRevision: UInt64 = 0
     @ObservationIgnored private var frameRevision: UInt64 = 0
     @ObservationIgnored private var expandedRoots: (session: UInt64, method: String, names: Set<String>)?
@@ -576,6 +579,7 @@ public final class DebugController {
         consoleEntries = []
         sessionCaches.removeAll()
         evictedSessionIDs.removeAll()
+        clearedSession = nil
         timelineEvents = []
         timelineEvictedCount = 0
         timelineRetainedFromMs = nil
@@ -688,13 +692,15 @@ public final class DebugController {
     private func handleSessionEvicted(_ sessionID: UInt64) {
         evictedSessionIDs.insert(sessionID)
         sessionCaches.removeValue(forKey: sessionID)
+        let evicted = sessions.first { $0.sessionId == sessionID }
         sessions.removeAll { $0.sessionId == sessionID }
         guard activeSessionID == sessionID else { return }
-        if let next = liveSessions.first ?? sessions.last {
-            selectSession(sessionID: next.sessionId)
-        } else {
-            clearEvictedActiveSession()
-        }
+        // Never switch for the user: say what happened and let them choose.
+        clearEvictedActiveSession()
+        guard let evicted else { return }
+        let notice = ClearedDebugSession(cleared: evicted, kept: sessions.last { $0.stage.isTerminal })
+        clearedSession = notice
+        AccessibilityNotification.Announcement("\(ClearedDebugSession.title). \(notice.message)").post()
     }
 
     private func clearEvictedActiveSession() {
@@ -753,9 +759,15 @@ public final class DebugController {
         let previousActive = activeSession
         let previousSignature = currentAIContextSignature()
         let wasActive = snapshot.sessionId == activeSessionID
+        // With cleared data on screen only a new session takes over, not a running one.
+        let isKnown = sessions.contains { $0.sessionId == snapshot.sessionId }
         let shouldAdopt = !snapshot.stage.isTerminal
             && (activeSessionID == nil || previousActive?.stage.isTerminal == true)
             && !wasActive
+            && (clearedSession == nil || !isKnown)
+        if snapshot.stage.isTerminal, clearedSession != nil, clearedSession?.kept == nil {
+            clearedSession?.kept = snapshot
+        }
 
         upsertSession(snapshot)
 
@@ -922,6 +934,7 @@ public final class DebugController {
     ) {
         let sessionID = snapshot.sessionId
         expandedRoots = nil
+        clearedSession = nil
         activeSessionID = sessionID
         localInFlightCommand = nil
         localInFlightSessionID = nil
@@ -2845,6 +2858,24 @@ public final class DebugController {
         timelineEvents = all.filter { matchesTimelineFilters($0) }
         if let selected = selectedTimelineEventID, !timelineEvents.contains(where: { $0.id == selected }) {
             selectedTimelineEventID = nil
+        }
+    }
+
+    /// A stop whose history was never saved, or has since been dropped (#850).
+    /// The latest stop of a paused session may still be capturing, so it waits.
+    public func isMissingHistoricalSnapshot(_ event: DiagnosticTimelineEvent) -> Bool {
+        guard event.snapshotId == nil, Self.isStopEvent(event) else { return false }
+        guard sessions.first(where: { $0.sessionId == event.sessionId })?.stage == .paused else { return true }
+        let events = sessionCaches[event.sessionId]?.timeline ?? timelineEvents
+        return events.last(where: Self.isStopEvent)?.id != event.id
+    }
+
+    /// The timeline rows Rust records for a debugger stop.
+    private static func isStopEvent(_ event: DiagnosticTimelineEvent) -> Bool {
+        switch event.category {
+        case .breakpoint, .step, .exception: true
+        case .lifecycle: event.title == "Paused at entry" || event.title == "Debugger paused"
+        default: false
         }
     }
 

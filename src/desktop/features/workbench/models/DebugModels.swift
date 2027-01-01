@@ -1122,6 +1122,27 @@ public struct MemoryHeapTypeRow: Identifiable, Sendable, Equatable, Hashable {
     }
 }
 
+/// The viewed ended session was evicted because another one ended (#860).
+public struct ClearedDebugSession: Sendable, Equatable {
+    public var cleared: DebugSessionSnapshot
+    /// The ended session Rust kept instead. Nil until Swift has seen it end.
+    public var kept: DebugSessionSnapshot?
+
+    public static let title = "Session data cleared"
+
+    public var message: String {
+        let reason = kept.map { "\(Self.name($0)) ended" } ?? "another session ended"
+        return "\(Self.name(cleared)) was cleared because \(reason). Mink keeps data for one ended session."
+    }
+
+    /// Includes the PID because a restart gives two sessions the same name.
+    public static func name(_ session: DebugSessionSnapshot) -> String {
+        let project = session.projectName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = project.isEmpty ? session.processName : project
+        return session.pid.map { "\(name) (PID \($0))" } ?? name
+    }
+}
+
 public struct MemorySnapshotSummary: Identifiable, Sendable, Equatable, Hashable {
     public var snapshotID: UInt64
     public var sessionID: UInt64

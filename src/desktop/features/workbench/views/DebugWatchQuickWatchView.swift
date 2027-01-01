@@ -112,6 +112,7 @@ public struct DebugWatchView: View {
         .background(MinkPalette.canvas.color)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("debug.watch.view")
+        .showsClearedSession(controller)
     }
 
     // MARK: - Header & Columns
