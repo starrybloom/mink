@@ -80,7 +80,8 @@ public enum DebugCallStackSupport {
                 activeFrame: activeFrame,
                 selectedCallerFrame: selectedCallerFrame
             )
-            let shouldCollapse = !showExternalCode && frame.isExternalCode && ind == .none
+            // A folded row (negative ID) stays folded even as the top of the stack.
+            let shouldCollapse = !showExternalCode && frame.isExternalCode && (ind == .none || frame.frameID < 0)
             if shouldCollapse {
                 if externalFirstFrame == nil {
                     externalFirstFrame = frame

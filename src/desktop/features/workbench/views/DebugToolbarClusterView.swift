@@ -70,11 +70,7 @@ public struct DebugToolbarClusterView: View {
         return session.stage == .paused && displayState.allowsContinue
     }
 
-    private var canPause: Bool {
-        guard !isTransitionInFlight, !controller.isHistoricalMode else { return false }
-        guard let session = activeSession else { return false }
-        return session.stage == .running && displayState.allowsPause
-    }
+    private var canPause: Bool { controller.canPause }
 
     private var canDisconnect: Bool {
         guard let session = activeSession, !session.stage.isTerminal else { return false }

@@ -415,7 +415,7 @@ public struct MinkCommands: Commands {
                 shellState?.breakAllDebugExecution()
             }
             .keyboardShortcut(".", modifiers: [.control, .command])
-            .disabled(!(isRunning && !isTransitioning))
+            .disabled(debug?.canPause != true)
 
             Divider()
 
