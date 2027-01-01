@@ -943,7 +943,7 @@ private struct Domain13OrderSourceEditorView: View {
             // circled-check test outcome.
             WorkbenchLabel(
                 text: "12 references",
-                x: 73,
+                x: 80,
                 y: 173,
                 font: WorkbenchNSFonts.ui12Regular,
                 color: MinkPalette.sub.color
@@ -953,11 +953,11 @@ private struct Domain13OrderSourceEditorView: View {
             Rectangle()
                 .fill(MinkPalette.sub.color)
                 .frame(width: 1, height: 12)
-                .offset(x: 168, y: 175)
+                .offset(x: 175, y: 175)
 
             WorkbenchIcon(
                 .circleCheck,
-                x: 186,
+                x: 193,
                 y: 173,
                 width: 14,
                 height: 14,
@@ -965,7 +965,7 @@ private struct Domain13OrderSourceEditorView: View {
             )
             WorkbenchLabel(
                 text: "4 tests passed",
-                x: 206,
+                x: 213,
                 y: 173,
                 font: WorkbenchNSFonts.ui12Regular,
                 color: MinkPalette.sub.color
@@ -1035,7 +1035,7 @@ private struct Domain13OrderSourceEditorView: View {
                         )
 
                         for token in line.tokens {
-                            let tokenX = 73 + CGFloat(token.column) * 9
+                            let tokenX = 80 + CGFloat(token.column) * 9
                             let color = tokenColors[token.kind] ?? gutterCG
                             drawText(
                                 token.text,

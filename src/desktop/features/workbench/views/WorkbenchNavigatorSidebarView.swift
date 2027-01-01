@@ -305,14 +305,12 @@ public struct WorkbenchNavigatorSidebarView: View {
                 }
 
                 if !isCompact {
-                    WorkbenchIcon(
-                        .circleDot,
-                        x: revealX,
-                        y: headerIconY,
-                        width: 15,
-                        height: 15,
-                        tint: WorkbenchColors.sidebarHeaderText
-                    )
+                    Image(systemName: "scope")
+                        .font(.system(size: 13))
+                        .foregroundStyle(WorkbenchColors.sidebarHeaderText)
+                        .frame(width: 15, height: 15)
+                        .offset(x: revealX, y: headerIconY)
+                        .accessibilityHidden(true)
                 }
                 WorkbenchIcon(
                     .plus,
