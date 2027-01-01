@@ -34,6 +34,10 @@ use crate::debug::resolver;
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
 const CAPABILITIES_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Session IDs are matched across the process-wide event bus, so they must be
+/// unique across every WorkspaceTools/DebugSessionManager instance (#1042).
+static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
+
 type LaunchLauncher =
     Arc<dyn Fn(&DebugLaunchRequest, Option<&Path>) -> Result<DapClient, String> + Send + Sync>;
 type AttachLauncher =
@@ -1496,7 +1500,6 @@ fn handle_thread_event(session: &Arc<DebugSession>, event: DapThreadEvent) {
 
 struct ManagerState {
     sessions: BTreeMap<u64, Arc<DebugSession>>,
-    next_session_id: u64,
 }
 
 pub struct DebugSessionManager {
@@ -1524,7 +1527,6 @@ impl DebugSessionManager {
             storage_dir,
             state: Arc::new(Mutex::new(ManagerState {
                 sessions: BTreeMap::new(),
-                next_session_id: 1,
             })),
             active_session_id: Arc::new(AtomicU64::new(0)),
             launch_launcher: Mutex::new(None),
@@ -1598,10 +1600,7 @@ impl DebugSessionManager {
     }
 
     fn allocate_session_id(&self) -> u64 {
-        let mut state = lock(&self.state);
-        let id = state.next_session_id;
-        state.next_session_id += 1;
-        id
+        NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed)
     }
 
     fn sessions_snapshot(&self) -> Vec<Arc<DebugSession>> {
