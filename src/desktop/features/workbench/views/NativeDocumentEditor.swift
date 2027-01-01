@@ -1689,6 +1689,11 @@ final class NativeDocumentTextView: NSTextView {
         askAI.target = self
         askAI.isEnabled = controller.canAskAIAboutFrame
         menu.addItem(askAI)
+        // The menu re-enables any item with an action as it opens, so an unavailable one has none (#848).
+        for item in [toggleBreakpoint, breakpointConditions, runToCursor, addWatch, quickWatch, pinDataTip, askAI]
+        where !item.isEnabled {
+            item.action = nil
+        }
         return menu
     }
 

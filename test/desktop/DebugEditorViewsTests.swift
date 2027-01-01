@@ -2018,6 +2018,8 @@ struct DebugEditorViewsTests {
         )
         func menuItems() throws -> [String: NSMenuItem] {
             let menu = try #require(hosted.session.textView.menu(for: event))
+            // What AppKit does as the menu opens; it must not re-enable items (#848).
+            menu.update()
             var items: [String: NSMenuItem] = [:]
             for item in menu.items where !item.isSeparatorItem {
                 items[item.title] = item
