@@ -40,8 +40,8 @@ struct SourceActionsTests {
         let doc = LspDocument(uri: "file:///Harbor/OrderService.cs", languageId: "csharp", version: 1, text: text)
         let offset = (text as NSString).range(of: "FindAsync").location + 2
         controller.pointerDidHover(characterOffset: offset, document: doc, commandPressed: true)
-        let resolved = await waitForWorkspaceToolsCondition { controller.isPresented }
-        try #require(resolved)
+        await controller.requestTask?.value
+        try #require(controller.isPresented)
         #expect(controller.isCommandHover)
         #expect(controller.info?.signature == "Task<Order?> IOrderRepository.FindAsync(Guid id)")
         #expect(controller.definitionDestinationLabel == "Harbor.Core / Repositories / IOrderRepository.cs · 12")
