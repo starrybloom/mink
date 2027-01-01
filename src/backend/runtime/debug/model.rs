@@ -202,30 +202,45 @@ pub struct FunctionBreakpointSpec {
     pub condition: Option<String>,
 }
 
-/// Canonical breakpoint record emitted to the UI.
+/// Saved breakpoint definition. What an adapter made of it lives in
+/// [`BreakpointBinding`], one per session.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct BreakpointRecord {
     pub id: String,
     pub kind: BreakpointKind,
     pub canonical_path: Option<String>,
     pub requested_line: Option<u32>,
-    pub bound_line: Option<u32>,
     pub function_name: Option<String>,
     pub enabled: bool,
     pub condition: Option<String>,
     pub hit_count_operator: Option<HitCountOperator>,
     pub hit_count_value: Option<u32>,
-    pub verification_state: BreakpointVerificationState,
-    pub verification_message: Option<String>,
-    pub session_id: Option<u64>,
+    /// Why the definition cannot be sent to any adapter.
+    pub validation_error: Option<String>,
+}
+
+/// How one debug session bound a breakpoint.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BreakpointBinding {
+    pub breakpoint_id: String,
+    pub session_id: u64,
+    pub state: BreakpointVerificationState,
+    pub bound_line: Option<u32>,
+    pub message: Option<String>,
+    /// Source file a function breakpoint resolved to.
+    pub source_path: Option<String>,
 }
 
 /// Payload for [`crate::events::Event::DebugBreakpointsUpdated`].
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct BreakpointUpdateEvent {
     pub workspace_path: String,
+    /// Session whose bindings changed, if the update came from one.
     pub session_id: Option<u64>,
     pub breakpoints: Vec<BreakpointRecord>,
+    /// Bindings of every live session. A breakpoint without an entry for a
+    /// session is not bound in it.
+    pub bindings: Vec<BreakpointBinding>,
     pub warning_message: Option<String>,
 }
 
