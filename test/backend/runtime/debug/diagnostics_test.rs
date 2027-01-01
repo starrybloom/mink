@@ -2102,6 +2102,8 @@ class LeakyNode {
     public LeakyNode Next;
     public LeakyNode(string name) { Name = name; }
 }
+class Box<T> { public T Value; public Box(T value) { Value = value; } }
+class GlobalThing { }
 class Program {
     static int HotPath(int x) {
         int acc = 0;
@@ -2122,6 +2124,8 @@ class Program {
             if (i > 0) keep[i - 1].Next = node;
             keep.Add(node);
         }
+        var box = new Box<int>(42);
+        var globals = new GlobalThing[] { new GlobalThing() };
         new Thread(Idle) { IsBackground = true }.Start();
         new Thread(Spin) { IsBackground = true }.Start();
         Console.WriteLine("READY");
@@ -2138,6 +2142,8 @@ class Program {
             Thread.Sleep(40);
             GC.KeepAlive(retained);
             GC.KeepAlive(keep);
+            GC.KeepAlive(box);
+            GC.KeepAlive(globals);
         }
     }
 }
@@ -2974,5 +2980,82 @@ fn live_heap_snapshots_keep_type_names_while_telemetry_runs() {
         );
     }
     collector.stop_collector(7);
+    fixture.stop();
+}
+
+
+
+// #1022: framework types such as nested `RuntimeTypeCache` or generic
+// `Entry[...]` arrive from BulkType without namespaces. Hide System Types must
+// classify them by their defining framework module, while keeping application
+// types without a namespace (including app generics and arrays) visible.
+#[test]
+fn live_heap_hide_system_types_uses_defining_module_and_keeps_app_generics_and_arrays() {
+    let mut fixture = DotnetFixture::build_and_start_mode("hide-system", false, "net10.0");
+    let pid = fixture.pid();
+    wait_for_socket(pid, Duration::from_secs(10));
+    let memory = MemorySnapshotManager::new();
+    let snapshot = memory.take_snapshot(9, pid, 1);
+    assert_eq!(snapshot.status, "complete", "{:?}", snapshot.error_message);
+
+    let all = memory
+        .compare_snapshots(9, snapshot.snapshot_id, None, None, false)
+        .rows;
+    for name in [
+        "RuntimeTypeCache",
+        "OverrideEventProvider",
+        "Entry[System.Int32,System.Diagnostics.Tracing.EventSource+EventMetadata][]",
+        "System.String",
+    ] {
+        let row = all
+            .iter()
+            .find(|row| row.type_name == name)
+            .unwrap_or_else(|| panic!("missing row {name}; rows={all:?}"));
+        assert!(row.is_system_type, "{name} must be a system type");
+    }
+    for name in [
+        "LeakyNode",
+        "LeakyNode[]",
+        "Box`1[System.Int32]",
+        "GlobalThing[]",
+    ] {
+        let row = all
+            .iter()
+            .find(|row| row.type_name == name)
+            .unwrap_or_else(|| panic!("missing row {name}; rows={all:?}"));
+        assert!(!row.is_system_type, "{name} must stay visible");
+    }
+
+    let hidden = memory
+        .compare_snapshots(9, snapshot.snapshot_id, None, None, true)
+        .rows;
+    assert!(
+        hidden.iter().all(|row| !row.is_system_type),
+        "Hide System Types returned system rows: {hidden:?}"
+    );
+    for name in [
+        "RuntimeTypeCache",
+        "OverrideEventProvider",
+        "System.String",
+    ] {
+        assert!(
+            hidden.iter().all(|row| row.type_name != name),
+            "{name} must be hidden"
+        );
+    }
+    assert!(!hidden
+        .iter()
+        .any(|row| row.type_name.starts_with("Entry[") || row.type_name.starts_with("Slot[")));
+    for name in [
+        "LeakyNode",
+        "LeakyNode[]",
+        "Box`1[System.Int32]",
+        "GlobalThing[]",
+    ] {
+        assert!(
+            hidden.iter().any(|row| row.type_name == name),
+            "{name} must stay visible; hidden rows={hidden:?}"
+        );
+    }
     fixture.stop();
 }
