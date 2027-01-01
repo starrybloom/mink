@@ -241,7 +241,7 @@ extension DesktopAppKitTestSuite {
             let (controller, backend) = makeControllerWithBackend()
             activateSession(makeChromeSession(id: 1, stage: .starting), in: controller, backend: backend)
             for appearance in [NSAppearance.Name.darkAqua, .aqua] {
-                let elements = audit(DebugToolbarClusterView(controller: controller), size: CGSize(width: 720, height: 52), appearance: appearance)
+                let elements = audit(DebugToolbarClusterView(controller: controller), size: toolbarSize, appearance: appearance)
                 #expect(elements.first { $0.identifier == "debug.toolbar.stop" }?.isEnabled == true)
                 #expect(elements.first { $0.identifier == "debug.toolbar.restart" }?.isEnabled == false)
                 let image = try VisualSnapshotHarness().renderView(DebugToolbarClusterView(controller: controller), size: toolbarSize, appearance: appearance)
@@ -897,6 +897,109 @@ extension DesktopAppKitTestSuite {
 
             controller.returnToLiveDebugging()
             #expect(controller.isHistoricalMode == false)
+        }
+
+        @Test("Narrow historical banner keeps title, position, step controls and return-to-live; secondary details move to help (#868)")
+        func historicalBannerCompactLayout() throws {
+            let (controller, backend) = makeControllerWithBackend()
+            activateSession(makeChromeSession(id: 1, stage: .paused), in: controller, backend: backend)
+            let snap = DebugHistoricalSnapshot(
+                snapshotID: 7,
+                sessionID: 1,
+                stopGeneration: 3,
+                timestampMs: 5_000,
+                reason: .step,
+                sourceFile: "/ws/OrderService.cs",
+                sourceLine: 51,
+                elapsedMs: 24,
+                activeThreadID: 1,
+                frames: []
+            )
+            let explanation = "True reverse execution is unavailable for netcoredbg; viewing read-only stop snapshots."
+            backend.setHistoricalSnapshots([snap], for: 1)
+            backend.setHistoricalNavigationState(
+                HistoricalNavigationState(
+                    activeSnapshotIndex: 0,
+                    totalSnapshots: 4,
+                    evictedCount: 2,
+                    liveReverseExecutionSupported: false,
+                    liveReverseExplanation: explanation
+                ),
+                for: 1
+            )
+            backend.setStepBackwardHandler { _ in snap }
+            controller.stepBackward()
+            #expect(controller.isHistoricalMode)
+
+            let elements = audit(DebugHistoricalBannerView(controller: controller), size: CGSize(width: 600, height: 46))
+            let ids = Set(elements.compactMap(\.identifier))
+            let text = allText(in: elements)
+            #expect(ids.contains("debug.historical.banner"))
+            #expect(ids.contains("debug.historical.position"))
+            #expect(ids.contains("debug.historical.stepBackward"))
+            #expect(ids.contains("debug.historical.stepForward"))
+            #expect(ids.contains("debug.historical.returnToLive"))
+            #expect(ids.contains("debug.historical.liveReverseInfo"))
+            #expect(!ids.contains("debug.historical.location"))
+            #expect(!ids.contains("debug.historical.elapsed"))
+            #expect(!ids.contains("debug.historical.evictedNotice"))
+            #expect(text.contains("1 / 4"))
+            #expect(text.contains("read-only"))
+            #expect(text.contains("OrderService.cs:51"))
+            #expect(text.contains("24 ms"))
+            #expect(text.contains(explanation))
+            #expect(elements.first { $0.identifier == "debug.historical.stepBackward" }?.isEnabled == false)
+            #expect(elements.first { $0.identifier == "debug.historical.stepForward" }?.isEnabled == true)
+            #expect(elements.first { $0.identifier == "debug.historical.returnToLive" }?.isEnabled == true)
+            let banner = try #require(elements.first { $0.identifier == "debug.historical.banner" })
+            #expect(banner.frame.height <= 46)
+        }
+
+        @Test("Narrow toolbar keeps core controls, moves Restart/Hot Reload to overflow, and shortens the thread selector (#868)")
+        func toolbarNarrowLayout() throws {
+            let (controller, backend) = makeControllerWithBackend()
+            backend.setThreads([
+                DebugThreadInfo(id: 1, name: "Kestrel Worker", topFrameLocation: nil, isActive: true),
+                DebugThreadInfo(id: 12, name: "Worker 12", topFrameLocation: nil, isActive: false),
+            ])
+            activateSession(makeChromeSession(id: 1, stage: .paused), in: controller, backend: backend)
+            controller.selectThread(12)
+
+            let elements = audit(DebugToolbarClusterView(controller: controller), size: CGSize(width: 900, height: 52))
+            let ids = Set(elements.compactMap(\.identifier))
+            #expect(ids.contains("debug.toolbar.overflow"))
+            #expect(ids.contains("debug.toolbar.statusPill"))
+            #expect(ids.contains("debug.toolbar.continue"))
+            #expect(ids.contains("debug.toolbar.stop"))
+            #expect(ids.contains("debug.toolbar.stepInto"))
+            #expect(ids.contains("debug.toolbar.stepOver"))
+            #expect(ids.contains("debug.toolbar.stepOut"))
+            #expect(!ids.contains("debug.toolbar.restart"))
+            #expect(!ids.contains("debug.toolbar.hotReload"))
+            #expect(!ids.contains("debug.toolbar.hotReloadMenu"))
+            let thread = try #require(elements.first { $0.identifier == "debug.toolbar.threadSelector" })
+            #expect((thread.value ?? "").contains("#12"))
+            #expect(!(thread.value ?? "").contains("Worker 12"))
+
+            let compact = DebugToolbarLayout(availableWidth: 900, hasThreadSelector: true)
+            #expect(compact.isCompact)
+            #expect(compact.showsInlineThreadSelector)
+            #expect(compact.usesShortThreadLabel)
+            let tooNarrow = DebugToolbarLayout(availableWidth: 760, hasThreadSelector: true)
+            #expect(tooNarrow.isCompact)
+            #expect(!tooNarrow.showsInlineThreadSelector)
+            let wide = DebugToolbarLayout(availableWidth: 980, hasThreadSelector: true)
+            #expect(!wide.isCompact)
+            #expect(wide.showsInlineThreadSelector)
+            #expect(!wide.usesShortThreadLabel)
+
+            let veryNarrowElements = audit(
+                DebugToolbarClusterView(controller: controller),
+                size: CGSize(width: 760, height: 52)
+            )
+            let veryNarrowIDs = Set(veryNarrowElements.compactMap(\.identifier))
+            #expect(veryNarrowIDs.contains("debug.toolbar.overflow"))
+            #expect(!veryNarrowIDs.contains("debug.toolbar.threadSelector"))
         }
 
         // MARK: - 7. DebuggerSettingsView (#116, #259, #250, #490)

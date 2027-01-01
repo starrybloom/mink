@@ -117,6 +117,56 @@ public enum DebugEditorOverlayHostLayout {
         return CGPoint(x: x, y: y)
     }
 
+    /// Placement of a floating editor overlay after shared clamping/flipping (#868).
+    public struct DebugOverlayPlacement: Equatable, Sendable {
+        public let origin: CGPoint
+        public let size: CGSize
+        public let flippedAbove: Bool
+
+        public init(origin: CGPoint, size: CGSize, flippedAbove: Bool) {
+            self.origin = origin
+            self.size = size
+            self.flippedAbove = flippedAbove
+        }
+    }
+
+    /// Shared clamp-and-flip placement for inline cards anchored to an editor line.
+    /// Breakpoint Settings and the Exception Helper both use measured content sizes.
+    public static func clampedFlippedOrigin(
+        anchorLineY: CGFloat,
+        lineHeight: CGFloat,
+        gap: CGFloat = 4,
+        proposedX: CGFloat,
+        overlaySize: CGSize,
+        viewportSize: CGSize,
+        padding: CGFloat = 12
+    ) -> DebugOverlayPlacement {
+        let size = CGSize(
+            width: min(max(0, overlaySize.width), max(0, viewportSize.width - padding * 2)),
+            height: min(max(0, overlaySize.height), max(0, viewportSize.height - padding * 2))
+        )
+        let belowY = anchorLineY + lineHeight + gap
+        let aboveY = anchorLineY - gap - size.height
+        let fitsBelow = belowY + size.height <= viewportSize.height - padding
+        let fitsAbove = aboveY >= padding
+        let flippedAbove = !fitsBelow && fitsAbove
+        let proposedY: CGFloat
+        if fitsBelow {
+            proposedY = belowY
+        } else if fitsAbove {
+            proposedY = aboveY
+        } else {
+            proposedY = belowY
+        }
+        let origin = clampedOrigin(
+            proposed: CGPoint(x: proposedX, y: proposedY),
+            overlaySize: size,
+            viewportSize: viewportSize,
+            padding: padding
+        )
+        return DebugOverlayPlacement(origin: origin, size: size, flippedAbove: flippedAbove)
+    }
+
     /// Places a hover DataTip tightly below `tokenRect`, flipping above if the
     /// bottom edge would clip, and clamping comfortably within `viewportSize`.
     public static func dataTipOrigin(
@@ -300,6 +350,8 @@ public struct DebugEditorOverlayHostView: View {
     public let onInspectInlineValue: ((String, UInt32, CGRect) -> Void)?
 
     @State private var measuredDataTipSize = CGSize(width: 300, height: 34)
+    @State private var measuredBreakpointPeekSize = CGSize.zero
+    @State private var measuredExceptionHelperSize = CGSize.zero
     @State private var localControlHeld = false
     @State private var controlMonitor: Any?
     @State private var isHoveringDataTip = false
@@ -611,40 +663,84 @@ public struct DebugEditorOverlayHostView: View {
                     }
                 }
 
-                // 6. Inline Breakpoint Settings peek beneath breakpoint line (#119)
+                // 6. Inline Breakpoint Settings peek beneath breakpoint line (#119, #868)
                 if let bpLine = DebugEditorOverlayHostLayout.breakpointPeekLine(controller: controller, filePath: filePath),
                    let lineY = lineYPosition(bpLine) {
-                    let peekWidth = min(DebugBreakpointSettingsPeekView.preferredWidth, max(340, viewport.width - 24))
-                    let origin = DebugEditorOverlayHostLayout.clampedOrigin(
-                        proposed: CGPoint(x: gutterWidth + 8, y: lineY + lineHeight + 4),
-                        overlaySize: CGSize(width: peekWidth, height: 220),
+                    let overlayPadding: CGFloat = 12
+                    let maxOverlayHeight = max(160, viewport.height - overlayPadding * 2)
+                    let peekWidth = min(
+                        DebugBreakpointSettingsPeekView.preferredWidth,
+                        max(340, viewport.width - overlayPadding * 2)
+                    )
+                    let measuredPeek = measuredBreakpointPeekSize.width > 0 && measuredBreakpointPeekSize.height > 0
+                        ? measuredBreakpointPeekSize
+                        : CGSize(
+                            width: peekWidth,
+                            height: min(maxOverlayHeight, max(120, viewport.height * 0.45))
+                        )
+                    let placement = DebugEditorOverlayHostLayout.clampedFlippedOrigin(
+                        anchorLineY: lineY,
+                        lineHeight: lineHeight,
+                        gap: 4,
+                        proposedX: gutterWidth + 8,
+                        overlaySize: CGSize(width: min(measuredPeek.width, peekWidth), height: measuredPeek.height),
                         viewportSize: viewport,
-                        padding: 12
+                        padding: overlayPadding
                     )
                     DebugBreakpointSettingsPeekView(
                         controller: controller,
-                        availableWidth: viewport.width
+                        availableWidth: viewport.width,
+                        maxHeight: maxOverlayHeight
                     )
-                    .padding(.leading, max(0, origin.x))
-                    .padding(.top, max(0, origin.y))
+                    .onGeometryChange(for: CGSize.self) { $0.size } action: { newSize in
+                        guard newSize.width > 0, newSize.height > 0 else { return }
+                        if abs(newSize.width - measuredBreakpointPeekSize.width) > 0.5
+                            || abs(newSize.height - measuredBreakpointPeekSize.height) > 0.5 {
+                            measuredBreakpointPeekSize = newSize
+                        }
+                    }
+                    .padding(.leading, max(0, placement.origin.x))
+                    .padding(.top, max(0, placement.origin.y))
                 }
 
-                // 7. Inline Exception Helper card beside throwing line (#819)
+                // 7. Inline Exception Helper card beside throwing line (#819, #868)
                 if let helper = controller.activeExceptionHelper,
                    let exLine = DebugEditorOverlayHostLayout.exceptionHelperLine(controller: controller, filePath: filePath),
                    let lineY = lineYPosition(exLine) {
-                    let origin = DebugEditorOverlayHostLayout.clampedOrigin(
-                        proposed: CGPoint(x: gutterWidth + 24, y: lineY + lineHeight + 6),
-                        overlaySize: CGSize(width: DebugExceptionHelperCardView.preferredWidth, height: 260),
+                    let overlayPadding: CGFloat = 12
+                    let maxOverlayHeight = max(160, viewport.height - overlayPadding * 2)
+                    let measuredHelper = measuredExceptionHelperSize.width > 0 && measuredExceptionHelperSize.height > 0
+                        ? measuredExceptionHelperSize
+                        : CGSize(
+                            width: DebugExceptionHelperCardView.preferredWidth,
+                            height: min(maxOverlayHeight, max(120, viewport.height * 0.45))
+                        )
+                    let placement = DebugEditorOverlayHostLayout.clampedFlippedOrigin(
+                        anchorLineY: lineY,
+                        lineHeight: lineHeight,
+                        gap: 6,
+                        proposedX: gutterWidth + 24,
+                        overlaySize: measuredHelper,
                         viewportSize: viewport,
-                        padding: 12
+                        padding: overlayPadding
                     )
-                    DebugExceptionHelperCardView(controller: controller, helper: helper)
-                        .opacity(effectiveControlTransparent ? 0.15 : 1.0)
-                        .allowsHitTesting(!effectiveControlTransparent)
-                        .animation(.easeOut(duration: 0.12), value: effectiveControlTransparent)
-                        .padding(.leading, max(0, origin.x))
-                        .padding(.top, max(0, origin.y))
+                    DebugExceptionHelperCardView(
+                        controller: controller,
+                        helper: helper,
+                        maxHeight: maxOverlayHeight
+                    )
+                    .onGeometryChange(for: CGSize.self) { $0.size } action: { newSize in
+                        guard newSize.width > 0, newSize.height > 0 else { return }
+                        if abs(newSize.width - measuredExceptionHelperSize.width) > 0.5
+                            || abs(newSize.height - measuredExceptionHelperSize.height) > 0.5 {
+                            measuredExceptionHelperSize = newSize
+                        }
+                    }
+                    .opacity(effectiveControlTransparent ? 0.15 : 1.0)
+                    .allowsHitTesting(!effectiveControlTransparent)
+                    .animation(.easeOut(duration: 0.12), value: effectiveControlTransparent)
+                    .padding(.leading, max(0, placement.origin.x))
+                    .padding(.top, max(0, placement.origin.y))
                 }
 
                 // 8. Token-anchored hover DataTip popover (#823)

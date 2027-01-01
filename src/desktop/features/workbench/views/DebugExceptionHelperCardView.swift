@@ -60,20 +60,25 @@ public struct DebugExceptionHelperCardView: View {
     @Bindable private var controller: DebugController
     public let helper: ExceptionHelperInfo
     public let onCopyDetails: ((String) -> Void)?
+    public let maxHeight: CGFloat?
 
     @State private var isDetailsExpanded = false
     @State private var isSettingsExpanded = false
     @State private var didCopyDetails = false
+    @State private var stackTraceContentHeight: CGFloat = 0
 
     public static let preferredWidth: CGFloat = 460
+    private static let nonStackChromeHeight: CGFloat = 240
 
     public init(
         controller: DebugController,
         helper: ExceptionHelperInfo,
+        maxHeight: CGFloat? = nil,
         onCopyDetails: ((String) -> Void)? = nil
     ) {
         self.controller = controller
         self.helper = helper
+        self.maxHeight = maxHeight
         self.onCopyDetails = onCopyDetails
     }
 
@@ -123,6 +128,8 @@ public struct DebugExceptionHelperCardView: View {
             exceptionSettingsSection
         }
         .frame(width: Self.preferredWidth, alignment: .leading)
+        .frame(maxHeight: maxHeight, alignment: .top)
+        .clipped()
         .background(MinkPalette.popoverSurface.color)
         .overlay {
             RoundedRectangle(cornerRadius: 7, style: .continuous)
@@ -209,22 +216,40 @@ public struct DebugExceptionHelperCardView: View {
 
             if let detail = displayed.detail?.trimmingCharacters(in: .whitespacesAndNewlines),
                !detail.isEmpty {
-                Text(detail)
-                    .font(MinkTypography.font(size: 11.5, weight: .regular, family: .monospaced))
-                    .foregroundStyle(MinkPalette.popoverTextSecondary.color)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 6)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .fill(MinkPalette.console.color)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .strokeBorder(MinkPalette.popoverSeparator.color, lineWidth: 1)
-                    )
-                    .accessibilityIdentifier("debug.exceptionHelper.failureDetail")
+                let maxStackHeight = maxHeight.map { max(44, $0 - Self.nonStackChromeHeight) }
+                let naturalStackHeight = stackTraceContentHeight > 0
+                    ? stackTraceContentHeight
+                    : (maxStackHeight.map { min($0, 120) } ?? 0)
+                ScrollView(.vertical) {
+                    Text(detail)
+                        .font(MinkTypography.font(size: 11.5, weight: .regular, family: .monospaced))
+                        .foregroundStyle(MinkPalette.popoverTextSecondary.color)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                            if height > 0, abs(height - stackTraceContentHeight) > 0.5 {
+                                stackTraceContentHeight = height
+                            }
+                        }
+                        .accessibilityIdentifier("debug.exceptionHelper.failureDetail")
+                }
+                .frame(
+                    maxWidth: .infinity,
+                    alignment: .leading
+                )
+                .frame(height: maxStackHeight.map { min(naturalStackHeight, $0) })
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .background(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(MinkPalette.console.color)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .strokeBorder(MinkPalette.popoverSeparator.color, lineWidth: 1)
+                )
+                .accessibilityIdentifier("debug.exceptionHelper.stackTrace")
             }
         }
         .padding(12)
