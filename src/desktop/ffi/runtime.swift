@@ -5031,12 +5031,14 @@ public func FfiConverterTypeDebugTimelineBatchAppended_lift(_ buf: RustBuffer) t
 public struct DebugTimelineEvictionInfo: Equatable, Hashable {
     public var evictedCount: UInt64
     public var retainedFromMs: UInt64?
+    public var outputRetainedFromMs: UInt64?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(evictedCount: UInt64, retainedFromMs: UInt64?) {
+    public init(evictedCount: UInt64, retainedFromMs: UInt64?, outputRetainedFromMs: UInt64? = nil) {
         self.evictedCount = evictedCount
         self.retainedFromMs = retainedFromMs
+        self.outputRetainedFromMs = outputRetainedFromMs
     }
 
     
@@ -5056,13 +5058,15 @@ public struct FfiConverterTypeDebugTimelineEvictionInfo: FfiConverterRustBuffer 
         return
             try DebugTimelineEvictionInfo(
                 evictedCount: FfiConverterUInt64.read(from: &buf), 
-                retainedFromMs: FfiConverterOptionUInt64.read(from: &buf)
+                retainedFromMs: FfiConverterOptionUInt64.read(from: &buf), 
+                outputRetainedFromMs: FfiConverterOptionUInt64.read(from: &buf)
         )
     }
 
     public static func write(_ value: DebugTimelineEvictionInfo, into buf: inout [UInt8]) {
         FfiConverterUInt64.write(value.evictedCount, into: &buf)
         FfiConverterOptionUInt64.write(value.retainedFromMs, into: &buf)
+        FfiConverterOptionUInt64.write(value.outputRetainedFromMs, into: &buf)
     }
 }
 
