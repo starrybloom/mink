@@ -92,6 +92,12 @@ public struct DebugConsoleImmediateView: View {
         )
     }
 
+    /// Below this height the Application Input block folds into one row, so output
+    /// and the Immediate prompt stay on screen at the default panel height (#542).
+    nonisolated static let compactInputHeight: CGFloat = 320
+
+    @State private var isShort = false
+
     public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             toolbar
@@ -113,12 +119,13 @@ public struct DebugConsoleImmediateView: View {
                 .clipped()
             MinkHairlineDivider()
             if controller.applicationInputStatus != nil {
-                DebugApplicationInputView(controller: controller)
+                DebugApplicationInputView(controller: controller, compact: isShort)
                 MinkHairlineDivider()
             }
             immediatePromptSection
         }
         .background(MinkPalette.console.color)
+        .onGeometryChange(for: Bool.self) { $0.size.height < Self.compactInputHeight } action: { isShort = $0 }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("debug.console.view")
         .showsClearedSession(controller)

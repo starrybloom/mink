@@ -167,6 +167,20 @@ extension DesktopAppKitTestSuite {
             #expect(DebugDiagnosticToolsView.selectedEventPaneWidth(panelWidth: 1080, hasSelection: false) == 300)
         }
 
+        @Test("A short Debug Console folds Application Input into one row (#542)")
+        func shortConsoleCompactsApplicationInput() async {
+            let (controller, backend) = makeControllerWithBackend()
+            backend.setApplicationInput(ApplicationInputStatus(sessionId: 1, state: .available, processGeneration: 3, processId: 1234, message: ""))
+            activateSession(makeChromeSession(id: 1), in: controller, backend: backend)
+            await drainMainActorEvents()
+            controller.refreshApplicationInput()
+            let tall = allText(in: audit(DebugConsoleImmediateView(controller: controller), size: CGSize(width: 900, height: 420)))
+            let short = allText(in: audit(DebugConsoleImmediateView(controller: controller), size: CGSize(width: 900, height: 175)))
+            #expect(tall.contains("Return sends one line"))
+            #expect(!short.contains("Return sends one line"))
+            #expect(short.contains("Send Input"))
+        }
+
         @Test("Diagnostic Tools shows scoped label and interval-aware empty states across tabs")
         func diagnosticScopedEmptyStates() {
             let (controller, backend) = makeControllerWithBackend()
