@@ -1212,18 +1212,33 @@ struct StopInspectionState {
     frame_variables: HashMap<(u64, u64, i64, i64), CachedFrameVariables>,
 }
 
+#[derive(Debug, Default)]
+struct SessionInspectionCache {
+    state: Mutex<StopInspectionState>,
+}
+
 /// Per-stop adapter read cache shared by live inspection and historical
 /// snapshot capture. Holds the raw call stack per `(session, stop, thread)` and
 /// the variable load per `(session, stop, thread, frame)` so both readers get
-/// one adapter load and one result.
+/// one adapter load and one result. Each session has its own wait lock so a
+/// slow adapter in one session cannot block inspection in another session.
 #[derive(Debug, Default)]
 pub struct StopInspectionCache {
-    state: Mutex<StopInspectionState>,
+    sessions: Mutex<HashMap<u64, Arc<SessionInspectionCache>>>,
 }
 
 impl StopInspectionCache {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    fn session_cache(&self, session_id: u64) -> Arc<SessionInspectionCache> {
+        let mut sessions = super::lock(&self.sessions);
+        Arc::clone(
+            sessions
+                .entry(session_id)
+                .or_insert_with(|| Arc::new(SessionInspectionCache::default())),
+        )
     }
 
     fn raw_stack_locked(
@@ -1268,7 +1283,8 @@ impl StopInspectionCache {
         show_external_code: bool,
         inspector: &dyn DapInspector,
     ) -> Result<Vec<DebugStackFrame>, String> {
-        let mut state = self.state.lock().unwrap();
+        let session = self.session_cache(session_id);
+        let mut state = super::lock(&session.state);
         let raw = Self::raw_stack_locked(
             &mut state,
             session_id,
@@ -1307,7 +1323,8 @@ impl StopInspectionCache {
         tracker: &VariableChangeTracker,
         inspector: &dyn DapInspector,
     ) -> Result<DebugVariablesSnapshot, String> {
-        let mut state = self.state.lock().unwrap();
+        let session = self.session_cache(session_id);
+        let mut state = super::lock(&session.state);
         if inspector.current_stop_generation() != stop_generation {
             return Err(stale_error(session_id, stop_generation));
         }
@@ -1408,12 +1425,32 @@ impl StopInspectionCache {
         Ok(snapshot)
     }
 
-    pub fn clear_session(&self, session_id: u64) {
-        let mut state = self.state.lock().unwrap();
-        state.raw_stacks.retain(|(id, _, _), _| *id != session_id);
+    /// Drops cached adapter data for one stop after a mutation (Set Value,
+    /// side-effecting evaluate) so the next read reloads fresh values.
+    pub fn invalidate_stop(&self, session_id: u64, stop_generation: u64) {
+        let session = super::lock(&self.sessions).get(&session_id).cloned();
+        let Some(session) = session else {
+            return;
+        };
+        let mut state = super::lock(&session.state);
+        state
+            .raw_stacks
+            .retain(|(id, generation, _), _| *id != session_id || *generation != stop_generation);
         state
             .frame_variables
-            .retain(|(id, _, _, _), _| *id != session_id);
+            .retain(|(id, generation, _, _), _| {
+                *id != session_id || *generation != stop_generation
+            });
+    }
+
+    /// Drops all cached data for a session without waiting on an in-flight
+    /// adapter request from that session.
+    pub fn invalidate_session(&self, session_id: u64) {
+        super::lock(&self.sessions).remove(&session_id);
+    }
+
+    pub fn clear_session(&self, session_id: u64) {
+        self.invalidate_session(session_id);
     }
 }
 

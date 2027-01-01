@@ -465,6 +465,8 @@ impl DebugState {
         let result = self
             .hot_reload
             .apply_code_changes(session_id, updated_sources, None);
+        // Hot Reload can change live values; drop cached stop reads.
+        self.stop_cache.invalidate_session(session_id);
         crate::events::dispatch(result.clone());
         let sink = self.sink();
         let title = if result.applied {
@@ -1406,6 +1408,20 @@ mod stop_inspection_tests {
                                 ),
                             );
                         }
+                        "setVariable" => {
+                            let name = request["arguments"]["name"].as_str().unwrap_or("");
+                            let value = request["arguments"]["value"].as_str().unwrap_or("");
+                            if name == "x" {
+                                model_thread.lock().unwrap().x_value = value.to_string();
+                            }
+                            write_frame(
+                                &writer_thread,
+                                &response(
+                                    &request,
+                                    json!({"value": value, "type": "int", "variablesReference": 0}),
+                                ),
+                            );
+                        }
                         "evaluate" => write_frame(
                             &writer_thread,
                             &response(&request, json!({"result": "0", "type": "int", "variablesReference": 0})),
@@ -1717,6 +1733,39 @@ mod stop_inspection_tests {
         assert_eq!(server.full_stack_trace_count(), 2);
         assert_eq!(server.count("scopes"), 2);
         assert_eq!(server.count("variables"), 2);
+
+        // Set Value must invalidate the cached stop; the next read reloads the
+        // adapter value while keeping the earlier-stop change baseline.
+        let set = crate::debug::inspection::set_variable_value(
+            session_id,
+            snapshot.stop_generation,
+            100,
+            "x",
+            "140",
+            &inspector,
+        )
+        .expect("set variable");
+        assert_eq!(set.value, "140");
+        state.virtual_variables.invalidate_values(session_id);
+        state
+            .stop_cache
+            .invalidate_stop(session_id, snapshot.stop_generation);
+        let reread = state
+            .stop_cache
+            .load_variables(
+                session_id,
+                snapshot.stop_generation,
+                thread_id,
+                frame_id,
+                snapshot.current_file.as_deref(),
+                snapshot.current_line.unwrap_or(0),
+                None,
+                &state.change_tracker,
+                &inspector,
+            )
+            .unwrap();
+        assert_eq!(reread.locals[0].value, "140");
+        assert!(reread.locals[0].changed, "changed compares to earlier stop");
 
         // Third stop evicts snapshot 1 and clears its timeline link.
         assert!(state.sessions.continue_session(session_id).unwrap());
