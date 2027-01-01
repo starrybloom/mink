@@ -249,6 +249,9 @@ public struct DebugEditorOverlayHostView: View {
     public let isControlTransparent: Bool
     public let sourceText: String
     public let showModalSheets: Bool
+    private var inlineValues: DebugInlineValuesCache?
+    private var textRevision = 0
+    private var lineStarts: (@MainActor () -> [Int]?)?
     public let onDataTipHoverChange: ((Bool) -> Void)?
     public let onDataTipFrameChange: ((CGRect) -> Void)?
     public let onDataTipInteractionLockChange: ((Bool) -> Void)?
@@ -277,6 +280,9 @@ public struct DebugEditorOverlayHostView: View {
         isControlTransparent: Bool = false,
         sourceText: String = "",
         showModalSheets: Bool = true,
+        inlineValues: DebugInlineValuesCache? = nil,
+        textRevision: Int = 0,
+        lineStarts: (@MainActor () -> [Int]?)? = nil,
         onDataTipHoverChange: ((Bool) -> Void)? = nil,
         onDataTipFrameChange: ((CGRect) -> Void)? = nil,
         onDataTipInteractionLockChange: ((Bool) -> Void)? = nil,
@@ -298,6 +304,9 @@ public struct DebugEditorOverlayHostView: View {
         self.isControlTransparent = isControlTransparent
         self.sourceText = sourceText
         self.showModalSheets = showModalSheets
+        self.inlineValues = inlineValues
+        self.textRevision = textRevision
+        self.lineStarts = lineStarts
         self.onDataTipHoverChange = onDataTipHoverChange
         self.onDataTipFrameChange = onDataTipFrameChange
         self.onDataTipInteractionLockChange = onDataTipInteractionLockChange
@@ -338,12 +347,21 @@ public struct DebugEditorOverlayHostView: View {
               DiagnosticTargetIdentity.pathsMatch(frameFile, filePath) else {
             return [:]
         }
-        return DebugInlineValuesResolver.resolve(
-            sourceText: sourceText,
-            pausedLine: frameLine,
-            locals: controller.locals,
-            autos: controller.autos
+        let resolve = {
+            DebugInlineValuesResolver.resolve(
+                sourceText: sourceText,
+                lineStarts: lineStarts?(),
+                pausedLine: frameLine,
+                locals: controller.locals,
+                autos: controller.autos
+            )
+        }
+        guard let inlineValues else { return resolve() }
+        let key = DebugInlineValuesCache.Key(
+            textRevision: textRevision, filePath: filePath, pausedLine: frameLine,
+            locals: controller.locals, autos: controller.autos
         )
+        return inlineValues.annotations(for: key, resolve: resolve)
     }
 
     public var body: some View {
