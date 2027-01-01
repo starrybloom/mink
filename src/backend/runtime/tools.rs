@@ -1435,16 +1435,18 @@ impl WorkspaceTools {
             return Vec::new();
         };
         let inspector = crate::debug::SessionDapInspector::new(session);
-        crate::debug::inspection::fetch_call_stack(
-            session_id,
-            stop_generation,
-            thread_id,
-            Path::new(&state.workspace_path),
-            just_my_code,
-            show_external_code,
-            &inspector,
-        )
-        .unwrap_or_default()
+        state
+            .stop_cache
+            .fetch_call_stack(
+                session_id,
+                stop_generation,
+                thread_id,
+                Path::new(&state.workspace_path),
+                just_my_code,
+                show_external_code,
+                &inspector,
+            )
+            .unwrap_or_default()
     }
 
     /// Fetches locals and autos for one frame. `source_text` is the live open
@@ -1460,18 +1462,30 @@ impl WorkspaceTools {
     ) -> Option<DebugVariablesSnapshot> {
         let state = lock(&self.inner).debug.clone();
         let session = state.sessions.get_session(session_id)?;
+        let thread_id = session.snapshot().active_thread_id.unwrap_or(0);
         let inspector = crate::debug::SessionDapInspector::new(session);
-        let mut snapshot = crate::debug::inspection::fetch_variables(
+        let mut snapshot = state
+            .stop_cache
+            .load_variables(
+                session_id,
+                stop_generation,
+                thread_id,
+                frame_id,
+                source_file.as_deref(),
+                paused_line.unwrap_or(0),
+                source_text.as_deref(),
+                &state.change_tracker,
+                &inspector,
+            )
+            .ok()?;
+        // Keep the saved historical snapshot aligned with a live-buffer read
+        // so live and historical Autos/locals show the same values.
+        crate::tools::lock(&state.history_store).update_snapshot_variables(
             session_id,
             stop_generation,
-            frame_id,
-            source_file.as_deref(),
-            paused_line.unwrap_or(0),
-            source_text.as_deref(),
-            &state.change_tracker,
-            &inspector,
-        )
-        .ok()?;
+            &snapshot.locals,
+            &snapshot.autos,
+        );
         crate::debug::inspection::enrich_variables_snapshot(
             session_id,
             stop_generation,
@@ -1963,7 +1977,13 @@ impl WorkspaceTools {
     /// Updates the per-session historical snapshot budget.
     pub fn debug_set_historical_budget(&self, limit: u32) {
         let state = lock(&self.inner).debug.clone();
-        crate::tools::lock(&state.history_store).set_budget(limit as usize);
+        let evicted = crate::tools::lock(&state.history_store).set_budget(limit as usize);
+        if !evicted.is_empty() {
+            let mut timeline = crate::tools::lock(&state.timeline_store);
+            for (session_id, snapshot_id) in evicted {
+                timeline.clear_snapshot_links(session_id, snapshot_id);
+            }
+        }
     }
 
     /// Queries one session's Diagnostic Tools timeline.

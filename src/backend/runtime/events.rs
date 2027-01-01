@@ -3,8 +3,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use crate::debug::{
-    BreakpointUpdateEvent, DebugConsoleEntry, DebugSessionSnapshot, DiagnosticTelemetrySample,
-    DiagnosticTimelineEvent, ExceptionHelperInfo, HotReloadApplyResult,
+    BreakpointUpdateEvent, DebugConsoleEntry, DebugHistoricalSnapshotRecorded,
+    DebugSessionSnapshot, DiagnosticTelemetrySample, DiagnosticTimelineEvent, ExceptionHelperInfo,
+    HotReloadApplyResult,
 };
 use crate::dotnet::diagnostics::ParsedBuildDiagnostic;
 use crate::dotnet::transcript::OutputStreamKind;
@@ -338,6 +339,7 @@ pub enum Event {
     DebugConsoleAppended(DebugConsoleEntry),
     DebugExceptionPaused(ExceptionHelperInfo),
     DebugTimelineEventAppended(DiagnosticTimelineEvent),
+    DebugHistoricalSnapshotRecorded(DebugHistoricalSnapshotRecorded),
     DebugTelemetrySampled(DiagnosticTelemetrySample),
     DebugHotReloadUpdated(HotReloadApplyResult),
 }
@@ -482,6 +484,12 @@ impl IntoEvent for ExceptionHelperInfo {
 impl IntoEvent for DiagnosticTimelineEvent {
     fn into_event(self) -> Event {
         Event::DebugTimelineEventAppended(self)
+    }
+}
+
+impl IntoEvent for DebugHistoricalSnapshotRecorded {
+    fn into_event(self) -> Event {
+        Event::DebugHistoricalSnapshotRecorded(self)
     }
 }
 

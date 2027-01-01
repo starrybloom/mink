@@ -159,6 +159,34 @@ impl EventsTimelineStore {
         event
     }
 
+    /// Links a saved historical snapshot to its timeline event in place.
+    pub fn link_snapshot(&mut self, session_id: u64, event_id: u64, snapshot_id: u64) -> bool {
+        let Some(timeline) = self.sessions.get_mut(&session_id) else {
+            return false;
+        };
+        let Some(event) = timeline.events.iter_mut().find(|event| event.id == event_id) else {
+            return false;
+        };
+        event.snapshot_id = Some(snapshot_id);
+        true
+    }
+
+    /// Clears all timeline event links to an evicted snapshot; returns the
+    /// number of links cleared.
+    pub fn clear_snapshot_links(&mut self, session_id: u64, snapshot_id: u64) -> usize {
+        let Some(timeline) = self.sessions.get_mut(&session_id) else {
+            return 0;
+        };
+        let mut cleared = 0;
+        for event in timeline.events.iter_mut() {
+            if event.snapshot_id == Some(snapshot_id) {
+                event.snapshot_id = None;
+                cleared += 1;
+            }
+        }
+        cleared
+    }
+
     /// Queries one session's retained timeline in chronological order.
     pub fn query(
         &self,
