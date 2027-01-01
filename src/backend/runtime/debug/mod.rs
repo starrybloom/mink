@@ -14,6 +14,7 @@ use std::thread;
 
 use crate::tools::Inner;
 
+pub mod app_input;
 pub mod breakpoints;
 mod cpu_source;
 pub mod dap;
@@ -31,6 +32,7 @@ pub mod profiler;
 pub mod resolver;
 pub mod session;
 
+pub use app_input::{ApplicationInputResult, ApplicationInputState, ApplicationInputStatus};
 pub use model::*;
 
 use breakpoints::{ExceptionSettingsStore, canonicalize_or_normalize};
@@ -466,6 +468,35 @@ impl DebugState {
         let _ = self.sessions.stop_session(session_id);
         if let Some(session) = self.sessions.get_session(session_id) {
             self.sink().finish_session(&session, "stopped");
+        }
+    }
+
+    pub(crate) fn application_input(&self, session_id: u64) -> ApplicationInputStatus {
+        match self.sessions.get_session(session_id) {
+            Some(session) => session.application_input(),
+            None => ApplicationInputStatus {
+                session_id,
+                state: ApplicationInputState::Exited,
+                process_generation: 0,
+                process_id: None,
+                message: "That debug session has ended.".to_string(),
+            },
+        }
+    }
+
+    pub(crate) fn send_input(
+        &self,
+        session_id: u64,
+        process_generation: u64,
+        line: &str,
+    ) -> ApplicationInputResult {
+        match self.sessions.get_session(session_id) {
+            Some(session) => session.send_input(process_generation, line),
+            None => ApplicationInputResult {
+                accepted: false,
+                state: ApplicationInputState::Exited,
+                message: "That debug session has ended.".to_string(),
+            },
         }
     }
 
@@ -1731,6 +1762,7 @@ mod stop_inspection_tests {
             diagnostic_tools_enabled: false,
             bundled_debugger_dir: None,
             bundled_hot_reload_dir: None,
+            application_input: false,
         }
     }
 
