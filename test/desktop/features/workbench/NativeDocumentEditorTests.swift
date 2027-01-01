@@ -34,12 +34,18 @@ struct NativeDocumentEditorTests {
             zoomPercent: zoomPercent,
             isFocused: isFocused
         )
+        pumpMainRunLoop()
+    }
+
+    private func pumpMainRunLoop() {
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.005))
     }
 
     private func settle(
         _ scrollView: NativeEditorScrollView,
         _ coordinator: DocumentEditorCoordinator
     ) {
+        pumpMainRunLoop()
         scrollView.tile()
         scrollView.layoutSubtreeIfNeeded()
         coordinator.layoutDidChange()
@@ -344,6 +350,67 @@ struct NativeDocumentEditorTests {
             Notification(name: NSText.didChangeNotification, object: textView)
         )
         #expect(emitted.last == committed)
+    }
+
+    // MARK: - Document view swap and first-open gutter (#862)
+
+    @Test("Document view swaps are deferred to the next main-loop turn and stale sessions are dropped (#862)")
+    func deferredDocumentViewSwap() {
+        let coordinator = DocumentEditorCoordinator()
+        let scrollView = coordinator.makeScrollView()
+        defer { coordinator.dismantle(scrollView: scrollView) }
+        let sessionA = DocumentEditorSession()
+        let sessionB = DocumentEditorSession()
+        func update(_ session: DocumentEditorSession, id: String) {
+            coordinator.update(
+                session: session,
+                documentId: id,
+                text: "let value = 1",
+                isEditable: true,
+                lineEnding: "LF",
+                cursorLine: 1,
+                cursorColumn: 1,
+                scrollOffset: 0,
+                zoomPercent: 100,
+                isFocused: false
+            )
+        }
+        update(sessionA, id: "a")
+        #expect(scrollView.documentView !== sessionA.textView)
+        update(sessionB, id: "b")
+        #expect(scrollView.documentView !== sessionB.textView)
+        pumpMainRunLoop()
+        #expect(scrollView.documentView === sessionB.textView)
+        #expect(scrollView.documentView !== sessionA.textView)
+        #expect(coordinator.session === sessionB)
+
+        // Updating with the session already shown does not swap or detach it.
+        let delegate = sessionB.textView.delegate
+        update(sessionB, id: "b")
+        pumpMainRunLoop()
+        #expect(scrollView.documentView === sessionB.textView)
+        #expect(sessionB.textView.delegate === delegate)
+    }
+
+    @Test("Gutter is upright and attached on first open after the deferred swap (#862)")
+    func gutterUprightOnFirstOpen() throws {
+        let coordinator = DocumentEditorCoordinator()
+        let scrollView = coordinator.makeScrollView()
+        scrollView.frame = NSRect(x: 0, y: 0, width: 360, height: 180)
+        let session = DocumentEditorSession()
+        let text = (1...80).map { "line \($0)" }.joined(separator: "\n")
+        apply(coordinator, session: session, documentId: "doc", text: text)
+        scrollView.tile()
+        scrollView.layoutSubtreeIfNeeded()
+
+        let ruler = try #require(coordinator.rulerView)
+        #expect(scrollView.documentView === session.textView)
+        #expect(ruler.clientView === session.textView)
+        #expect(ruler.isFlipped)
+        #expect(ruler.bounds.height > 0)
+        let origin = ruler.convert(NSPoint.zero, from: session.textView)
+        #expect(abs(origin.y) < 0.5)
+        #expect(ruler.lineStarts.count == 80)
     }
 
     // MARK: - Appearance, zoom, focus

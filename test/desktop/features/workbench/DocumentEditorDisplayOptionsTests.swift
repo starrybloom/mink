@@ -42,12 +42,14 @@ struct DocumentEditorDisplayOptionsTests {
             softWrap: softWrap,
             showsWhitespace: showsWhitespace
         )
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.005))
     }
 
     private func settle(
         _ scrollView: NativeEditorScrollView,
         _ coordinator: DocumentEditorCoordinator
     ) {
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.005))
         scrollView.tile()
         scrollView.layoutSubtreeIfNeeded()
         coordinator.layoutDidChange()
