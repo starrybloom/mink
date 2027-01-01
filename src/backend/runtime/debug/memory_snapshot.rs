@@ -18,6 +18,7 @@ use crate::debug::diagnostics_ipc::{
 use crate::debug::model::{
     MemoryHeapTypeRow, MemorySnapshotComparison, MemorySnapshotSummary,
 };
+use crate::debug::resolver::{HOT_RELOAD_DELTA_DLL, HOT_RELOAD_HOOK_DLL};
 
 pub const GC_KEYWORD: u64 = 0x1;
 pub const TYPE_KEYWORD: u64 = 0x80_000;
@@ -605,10 +606,12 @@ fn framework_shared_root(modules: &HashMap<u64, String>) -> Option<String> {
 
 fn module_is_system(path: &str, shared_root: Option<&str>) -> bool {
     let normalized = normalize_module_path(path);
-    if normalized
-        .rsplit('/')
-        .next()
-        .is_some_and(|name| name == "system.private.corelib.dll")
+    let file_name = normalized.rsplit('/').next().unwrap_or("");
+    // Mink injects these helper assemblies into the debuggee; their
+    // compiler-generated closure types are not app code (#1030).
+    if file_name == "system.private.corelib.dll"
+        || file_name.eq_ignore_ascii_case(HOT_RELOAD_HOOK_DLL)
+        || file_name.eq_ignore_ascii_case(HOT_RELOAD_DELTA_DLL)
     {
         return true;
     }
@@ -1318,6 +1321,29 @@ mod tests {
                 "{name} should stay hidden by the name rule from an app module"
             );
         }
+        assert!(
+            !is_system_type_with_module("<>c__DisplayClass3_0", app, Some(&root)),
+            "an app closure type must stay visible"
+        );
+
+        let hook = Some("/private/tmp/mink/hot-reload/MinkHotReloadHook.dll");
+        for name in ["StartupHook", "<>c__DisplayClass2_0"] {
+            assert!(
+                is_system_type_with_module(name, hook, Some(&root)),
+                "{name} from MinkHotReloadHook.dll must be hidden"
+            );
+        }
+        let app_folder_hook = Some("/private/tmp/app/MinkHotReloadHook.dll");
+        assert!(is_system_type_with_module(
+            "<>c__DisplayClass2_0",
+            app_folder_hook,
+            Some(&root)
+        ));
+        assert!(!is_system_type_with_module(
+            "<>c__DisplayClass2_0",
+            app,
+            Some(&root)
+        ));
 
         let mut windows = HashMap::new();
         windows.insert(
