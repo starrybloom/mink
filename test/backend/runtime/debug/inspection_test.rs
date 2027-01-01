@@ -2311,6 +2311,52 @@ fn enriches_and_expands_list_with_count_object_previews_and_raw_view() {
 }
 
 #[test]
+fn list_elements_and_their_members_are_named_through_the_indexer() {
+    let named = |name: &str, value: &str, reference: u64, evaluate: &str| RawDapVariable {
+        evaluate_name: Some(evaluate.to_string()),
+        ..raw_var(name, value, None, reference)
+    };
+    let mock = MockDapInspector::new(3);
+    mock.set_variables(
+        2,
+        vec![
+            named("_items", "{Order[4]}", 4, "orders._items"),
+            named("_size", "1", 0, "orders._size"),
+        ],
+    );
+    mock.set_variables(4, vec![named("[0]", "{Order}", 10, "orders._items[0]")]);
+    mock.set_variables(
+        10,
+        vec![named("Lines", "{List}", 11, "orders._items[0].Lines")],
+    );
+    mock.set_variables(
+        11,
+        vec![
+            named("_items", "{int[4]}", 12, "orders._items[0].Lines._items"),
+            named("_size", "1", 0, "orders._items[0].Lines._size"),
+        ],
+    );
+    mock.set_variables(
+        12,
+        vec![named("[0]", "7", 0, "orders._items[0].Lines._items[0]")],
+    );
+
+    let store = VirtualVariableStore::new();
+    let tracker = VariableChangeTracker::new();
+    let first = |reference: u64| {
+        expand_variable_children_enriched(1, 3, reference, &[], &tracker, &store, &mock)
+            .unwrap()
+            .remove(0)
+            .evaluate_name
+            .unwrap()
+    };
+
+    assert_eq!(first(2), "orders[0]");
+    assert_eq!(first(10), "orders[0].Lines");
+    assert_eq!(first(11), "orders[0].Lines[0]");
+}
+
+#[test]
 fn enriches_and_expands_dictionary_entries_with_key_value_and_raw_view() {
     let mock = MockDapInspector::new(4);
     mock.set_variables(
