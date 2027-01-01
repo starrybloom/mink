@@ -28,7 +28,7 @@ final class CompanionDiagnosticsService {
         }
         if providerEvaluator != nil {
             if let model,
-               model.languageWorkspace?.managedSession(for: document.documentLanguage) != nil {
+               model.languageWorkspace?.managedSession(for: document) != nil {
                 return false
             }
             return true

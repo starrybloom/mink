@@ -28,7 +28,9 @@ final class AppCoordinator: ObservableObject {
     init(
         dependencies: DependencyContainer = .live,
         arguments: [String] = CommandLine.arguments,
-        reviewDrafts: Bool = true
+        reviewDrafts: Bool = true,
+        typeScriptLifecycle: TypeScriptLifecycleRegistry? = nil,
+        typeScriptWindow: UUID? = nil
     ) {
         self.dependencies = dependencies
         _ = Self.runtimeDiagnostic
@@ -77,6 +79,9 @@ final class AppCoordinator: ObservableObject {
         // Live launches resolve the first visible surface synchronously via the
         // shell's async opening engine and perform filesystem work off the
         // main actor (`#804–#809`).
+        if let typeScriptLifecycle, let typeScriptWindow {
+            shellState.attachTypeScriptLifecycle(typeScriptLifecycle, window: typeScriptWindow)
+        }
         shellState.launch(request: request, reviewDrafts: reviewDrafts)
     }
 }
