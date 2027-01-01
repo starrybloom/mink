@@ -427,10 +427,21 @@ class Program {
     request.project_path = workspace.join("App.csproj").to_string_lossy().into_owned();
     request.target_path = workspace.join("App.csproj").to_string_lossy().into_owned();
     request.working_dir = workspace.to_string_lossy().into_owned();
-    request.hot_reload_enabled = true;
+    let hot_reload_provisioned = ["MinkHotReloadHook.dll", "MinkHotReloadDelta.dll"]
+        .iter()
+        .all(|dll| bundled_hot_reload.join(dll).is_file());
+    if hot_reload_provisioned {
+        request.hot_reload_enabled = true;
+        request.bundled_hot_reload_dir = Some(bundled_hot_reload.to_string_lossy().into_owned());
+    } else {
+        eprintln!(
+            "skipping Hot Reload assertions: bundled MinkHotReloadHook.dll or MinkHotReloadDelta.dll is not provisioned at {}",
+            bundled_hot_reload.display()
+        );
+        request.hot_reload_enabled = false;
+    }
     request.diagnostic_tools_enabled = true;
     request.bundled_debugger_dir = Some(bundled_debugger.to_string_lossy().into_owned());
-    request.bundled_hot_reload_dir = Some(bundled_hot_reload.to_string_lossy().into_owned());
     let result = tools.debug_launch(request);
     assert!(result.started, "launch failed: {}", result.message);
     let session_id = result.session_id.expect("session id");
@@ -451,7 +462,9 @@ class Program {
         .unwrap();
     assert_eq!(snapshot.current_line, Some(breakpoint_line));
     assert_eq!(snapshot.stop_reason, Some(DebugStopReason::Breakpoint));
-    assert!(snapshot.hot_reload_supported, "hot reload should be supported: {snapshot:?}");
+    if hot_reload_provisioned {
+        assert!(snapshot.hot_reload_supported, "hot reload should be supported: {snapshot:?}");
+    }
     // A normal breakpoint stop must never fabricate an Exception Helper payload.
     assert!(
         tools
