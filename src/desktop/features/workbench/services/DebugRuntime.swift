@@ -381,10 +381,8 @@ public final class LiveDebugBackend: DebugBackend, @unchecked Sendable {
             Bundle.minkFeatures.resourceURL?.appendingPathComponent("hot-reload", isDirectory: true),
         ]
         for case let directory? in candidates {
-            let hook = directory.appendingPathComponent("MinkHotReloadHook.dll")
             let delta = directory.appendingPathComponent("MinkHotReloadDelta.dll")
-            if fileManager.fileExists(atPath: hook.path)
-                && fileManager.fileExists(atPath: delta.path) {
+            if fileManager.fileExists(atPath: delta.path) {
                 return directory.path
             }
         }
