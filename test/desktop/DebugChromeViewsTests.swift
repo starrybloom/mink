@@ -100,6 +100,7 @@ extension DesktopAppKitTestSuite {
             #expect(toolbar.threadSelectorTitle == "#1 · Kestrel Worker")
             controller.selectThread(3)
             controller.selectThread(2)
+            #expect(DebugToolbarClusterView.threadLabel(id: 7, name: "<No name>") == "#7")
             #expect(toolbar.threadSelectorTitle == "#2")
             controller.selectThread(3)
             #expect(toolbar.threadSelectorShortTitle.count == 28)

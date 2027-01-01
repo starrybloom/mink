@@ -283,35 +283,59 @@ public struct WorkbenchToolbarView: View {
             } else {
                 legacyToolbarContent(width: width)
             }
-            if showsDebugToolbarCluster {
-                HStack(spacing: 0) {
-                    Spacer(minLength: 0)
-                    DebugToolbarClusterView(
-                        controller: viewModel.debugController,
-                        onApplyCodeChanges: {
-                            viewModel.debugController.applyCodeChanges(
-                                updatedFiles: viewModel.collectHotReloadUpdatedFiles()
-                            )
-                        },
-                        onOpenDebuggerSettings: {
-                            NotificationCenter.default.post(
-                                name: Notification.Name("MinkShowDebuggerSettings"),
-                                object: nil
-                            )
-                        },
-                        onOpenAttachDialog: {
-                            viewModel.debugController.openAttachProcessDialog()
-                        },
-                        onStartDebugging: {
-                            viewModel.debugController.requestStartDebugging()
-                        }
-                    )
-                    Spacer(minLength: 0)
-                }
-                .frame(width: width, height: toolbarHeight)
-            }
         }
         .frame(width: width, height: toolbarHeight, alignment: .topLeading)
+    }
+
+    /// Where the drawn workspace title, path or branch ends.
+    private func titleEndX(titleX: CGFloat, maxWidth: CGFloat, showsBranch: Bool) -> CGFloat {
+        guard !viewModel.workspaceTitle.isEmpty else { return titleX }
+        let title = MinkTypography.measuredTextWidth(viewModel.workspaceTitle, font: WorkbenchNSFonts.ui14Semibold)
+        let detail = showsBranch
+            ? MinkTypography.measuredTextWidth(viewModel.branchName, font: WorkbenchNSFonts.ui12Regular) + 35
+            : MinkTypography.measuredTextWidth(trimmedWorkspaceLocationPath, font: WorkbenchNSFonts.ui12Regular)
+        return titleX + min(maxWidth, ceil(max(title, detail)))
+    }
+
+    /// Centred, but moved right rather than covering the workspace title and path (#881).
+    @ViewBuilder
+    private func debugToolbarOverlay(width: CGFloat, titleEndX: CGFloat) -> some View {
+        if showsDebugToolbarCluster {
+            // A window too narrow for both keeps the toolbar centred and on screen;
+            // how its controls collapse there is #868.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 0) {
+                    Spacer(minLength: titleEndX + 12)
+                    debugToolbarCluster
+                    Spacer(minLength: 12)
+                }
+                debugToolbarCluster
+            }
+            .frame(width: width, height: toolbarHeight)
+        }
+    }
+
+    private var debugToolbarCluster: some View {
+        DebugToolbarClusterView(
+            controller: viewModel.debugController,
+            onApplyCodeChanges: {
+                viewModel.debugController.applyCodeChanges(
+                    updatedFiles: viewModel.collectHotReloadUpdatedFiles()
+                )
+            },
+            onOpenDebuggerSettings: {
+                NotificationCenter.default.post(
+                    name: Notification.Name("MinkShowDebuggerSettings"),
+                    object: nil
+                )
+            },
+            onOpenAttachDialog: {
+                viewModel.debugController.openAttachProcessDialog()
+            },
+            onStartDebugging: {
+                viewModel.debugController.requestStartDebugging()
+            }
+        )
     }
 
     // MARK: - Build / Toolbar section 42 (`m9d3CY`)
@@ -1038,6 +1062,11 @@ public struct WorkbenchToolbarView: View {
                 destinationName: destinationName,
                 showsFramework: showsFramework
             )
+
+            debugToolbarOverlay(
+                width: width,
+                titleEndX: titleEndX(titleX: layout.titleX, maxWidth: titleMaxWidth, showsBranch: layout.showsBranch)
+            )
         }
         .frame(width: width, height: toolbarHeight, alignment: .topLeading)
         .clipped()
@@ -1588,6 +1617,11 @@ public struct WorkbenchToolbarView: View {
 
             // Transparent hit targets with VoiceOver labels
             toolbarHitTargets(layout: layout)
+
+            debugToolbarOverlay(
+                width: width,
+                titleEndX: titleEndX(titleX: layout.titleX, maxWidth: titleMaxWidth, showsBranch: layout.showsBranch)
+            )
         }
         .frame(width: width, height: toolbarHeight, alignment: .topLeading)
         .clipped()

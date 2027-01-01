@@ -16,6 +16,7 @@ public struct DebugToolbarClusterView: View {
 
     @State private var isSessionSwitcherOpen = false
     @State private var isHotReloadMenuOpen = false
+    @State private var isThreadMenuOpen = false
 
     public init(
         controller: DebugController,
@@ -149,7 +150,8 @@ public struct DebugToolbarClusterView: View {
 
     public var body: some View {
         HStack(spacing: 8) {
-            cluster
+            // Only the thread name gives up width in a narrow window.
+            cluster.fixedSize()
             if showsThreadSelector {
                 threadSelector
             }
@@ -205,7 +207,8 @@ public struct DebugToolbarClusterView: View {
     }
 
     static func threadLabel(id: Int64, name: String?) -> String {
-        guard let name, !name.isEmpty else { return "#\(id)" }
+        // netcoredbg sends the literal "<No name>" for an unnamed thread.
+        guard let name, !name.isEmpty, name != "<No name>" else { return "#\(id)" }
         return "#\(id) · \(name)"
     }
 
@@ -214,35 +217,83 @@ public struct DebugToolbarClusterView: View {
         return Self.threadLabel(id: id, name: controller.threads.first { $0.id == id }?.name)
     }
 
-    /// A pop-up button ignores a label frame, so long names are shortened here.
+    /// Caps a long name; a narrow window truncates it further.
     var threadSelectorShortTitle: String {
         let title = threadSelectorTitle
         return title.count > 28 ? "\(title.prefix(27))…" : title
     }
 
-    /// Reads and writes the controller's selection, so the Threads window stays in step.
+    /// The flat pill of design `L4biU`. Reads and writes the controller's selection,
+    /// so the Threads window stays in step.
     private var threadSelector: some View {
-        Menu {
-            ForEach(controller.threads) { thread in
-                Toggle(
-                    Self.threadLabel(id: thread.id, name: thread.name),
-                    isOn: Binding(
-                        get: { selectedThread == thread.id },
-                        set: { _ in controller.selectThread(thread.id) }
-                    )
-                )
-            }
+        Button {
+            isThreadMenuOpen.toggle()
         } label: {
-            Text(threadSelectorShortTitle)
-                .font(MinkTypography.font(size: 12, weight: .medium, family: .ui))
-                .lineLimit(1)
+            HStack(spacing: 6) {
+                MinkIcon(.gitFork, size: 12, tint: MinkPalette.sub.color)
+                    .accessibilityHidden(true)
+                Text(threadSelectorShortTitle)
+                    .font(MinkTypography.font(size: 12, weight: .medium, family: .ui))
+                    .foregroundStyle(MinkPalette.ink.color)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                MinkIcon(.chevronDown, size: 12, tint: MinkPalette.sub.color)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 28)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(MinkPalette.toolbarPillBackground.color)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(MinkPalette.controlBorder.color, lineWidth: 1)
+            )
+            .contentShape(Rectangle())
         }
-        .menuStyle(.button)
-        .fixedSize()
+        .buttonStyle(.plain)
         .help(threadSelectorTitle)
         .accessibilityLabel("Thread")
         .accessibilityValue(threadSelectorTitle)
         .accessibilityIdentifier("debug.toolbar.threadSelector")
+        .popover(isPresented: $isThreadMenuOpen, arrowEdge: .bottom) {
+            threadSelectorPopover
+        }
+    }
+
+    private var threadSelectorPopover: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(controller.threads) { thread in
+                    let isSelected = selectedThread == thread.id
+                    Button {
+                        isThreadMenuOpen = false
+                        controller.selectThread(thread.id)
+                    } label: {
+                        HStack(spacing: 6) {
+                            MinkIcon(.check, size: 12, tint: MinkPalette.ink.color)
+                                .opacity(isSelected ? 1 : 0)
+                                .accessibilityHidden(true)
+                            Text(Self.threadLabel(id: thread.id, name: thread.name))
+                                .font(MinkTypography.font(size: 12, weight: .regular, family: .ui))
+                                .foregroundStyle(MinkPalette.ink.color)
+                                .lineLimit(1)
+                            Spacer(minLength: 8)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+                }
+            }
+            .padding(6)
+        }
+        .frame(width: 260)
+        .frame(maxHeight: 320)
+        .fixedSize(horizontal: false, vertical: controller.threads.count <= 12)
     }
 
     // MARK: - Session Switcher (#126)
