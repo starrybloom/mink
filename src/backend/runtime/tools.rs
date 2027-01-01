@@ -1642,31 +1642,32 @@ impl WorkspaceTools {
     }
 
     /// Adds a watch expression.
+    /// Watch edits only change the list; `debug_list_watches` evaluates it.
     pub fn debug_add_watch(&self, expression: String) -> Vec<DebugWatchEntry> {
         let state = lock(&self.inner).debug.clone();
         let _ = state.watch_store.add_watch(&expression);
-        debug_active_watch_rows(&state)
+        state.watch_store.list_watches()
     }
 
     /// Updates a watch expression.
     pub fn debug_update_watch(&self, id: String, expression: String) -> Vec<DebugWatchEntry> {
         let state = lock(&self.inner).debug.clone();
         let _ = state.watch_store.update_watch(&id, &expression);
-        debug_active_watch_rows(&state)
+        state.watch_store.list_watches()
     }
 
     /// Removes one watch expression.
     pub fn debug_remove_watch(&self, id: String) -> Vec<DebugWatchEntry> {
         let state = lock(&self.inner).debug.clone();
         let _ = state.watch_store.remove_watch(&id);
-        debug_active_watch_rows(&state)
+        state.watch_store.list_watches()
     }
 
     /// Clears every watch expression.
     pub fn debug_clear_watches(&self) -> Vec<DebugWatchEntry> {
         let state = lock(&self.inner).debug.clone();
         state.watch_store.clear_watches();
-        debug_active_watch_rows(&state)
+        state.watch_store.list_watches()
     }
 
     /// Why Make Object ID and Delete Object ID are unavailable (#826).
@@ -1754,16 +1755,20 @@ impl WorkspaceTools {
     }
 
     /// Lists pinned DataTips, refreshing them against the paused session.
+    /// `current_file` and `current_method` are the selected frame's source
+    /// file and name; a pin is evaluated only when both match.
+    #[uniffi::method(default(current_method = None))]
     pub fn debug_list_pinned_datatips(
         &self,
         session_id: Option<u64>,
         stop_generation: Option<u64>,
         frame_id: Option<i64>,
         current_file: Option<String>,
+        current_method: Option<String>,
     ) -> Vec<PinnedDataTipRecord> {
         let state = lock(&self.inner).debug.clone();
         let resolved_session = session_id.or_else(|| state.sessions.active_session_id());
-        let mut records = if let (Some(session_id), Some(stop_generation)) =
+        if let (Some(session_id), Some(stop_generation)) =
             (resolved_session, stop_generation)
             && let Some(session) = state.sessions.get_session(session_id)
         {
@@ -1777,6 +1782,11 @@ impl WorkspaceTools {
                 stop_generation,
                 resolved_frame,
                 current_file.as_deref(),
+                current_method.as_deref(),
+                // The stop line describes the active frame only.
+                snapshot
+                    .current_line
+                    .filter(|_| snapshot.active_frame_id == Some(resolved_frame)),
                 snapshot.stage == DebugSessionStage::Paused,
                 &state.change_tracker,
                 &inspector,
@@ -1795,25 +1805,23 @@ impl WorkspaceTools {
             state.pinned_datatips.list_for_file(file)
         } else {
             state.pinned_datatips.list_all()
-        };
-        if let Some(file) = current_file.as_deref().filter(|file| !file.trim().is_empty()) {
-            let canonical = crate::debug::breakpoints::canonicalize_or_normalize(file);
-            records.retain(|record| record.canonical_path == canonical);
         }
-        records
     }
 
-    /// Pins a DataTip expression to a source location.
+    /// Pins a DataTip expression to a source location. `method` is the frame
+    /// name, passed only while paused in that file.
+    #[uniffi::method(default(method = None))]
     pub fn debug_pin_datatip(
         &self,
         canonical_path: String,
         line: u32,
         expression: String,
+        method: Option<String>,
     ) -> Vec<PinnedDataTipRecord> {
         let state = lock(&self.inner).debug.clone();
         let _ = state
             .pinned_datatips
-            .pin(&canonical_path, line, &expression);
+            .pin(&canonical_path, line, &expression, method.as_deref());
         state.pinned_datatips.list_all()
     }
 
@@ -2336,22 +2344,6 @@ fn debug_watch_rows(
                 .invalidate_stop(session_id, stop_generation);
         }
         return rows;
-    }
-    state.watch_store.list_watches()
-}
-
-fn debug_active_watch_rows(state: &crate::debug::DebugState) -> Vec<DebugWatchEntry> {
-    if let Some(snapshot) = state
-        .sessions
-        .active_session_snapshot()
-        .filter(|snapshot| snapshot.stage == DebugSessionStage::Paused)
-    {
-        return debug_watch_rows(
-            state,
-            Some(snapshot.session_id),
-            Some(snapshot.stop_generation),
-            snapshot.active_frame_id,
-        );
     }
     state.watch_store.list_watches()
 }

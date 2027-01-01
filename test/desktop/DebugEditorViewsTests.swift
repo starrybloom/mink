@@ -186,7 +186,7 @@ struct DebugEditorViewsTests {
         backend.setWatches(watches)
         backend.setExceptionHelper(exceptionHelper)
         for tip in pinned {
-            _ = backend.pinDatatip(canonicalPath: tip.canonicalPath, line: tip.line, expression: tip.expression)
+            _ = backend.pinDatatip(canonicalPath: tip.canonicalPath, line: tip.line, expression: tip.expression, method: nil)
         }
         let controller = DebugController()
         controller.attachBackend(backend, workspaceRoot: "/workspace")

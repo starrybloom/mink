@@ -201,7 +201,7 @@ fn debug_persistence_surfaces_work_while_restricted_and_round_trip() {
     assert!(tools.debug_remove_watch(watch_id).is_empty());
     assert!(tools.debug_clear_watches().is_empty());
 
-    let pinned = tools.debug_pin_datatip(canonical_source.clone(), 1, "x".to_string());
+    let pinned = tools.debug_pin_datatip(canonical_source.clone(), 1, "x".to_string(), None);
     assert_eq!(pinned.len(), 1);
     let pin_id = pinned[0].id.clone();
     let updated_pin = tools.debug_update_pinned_datatip(
@@ -216,7 +216,7 @@ fn debug_persistence_surfaces_work_while_restricted_and_round_trip() {
     assert!(updated_pin[0].collapsed);
     assert_eq!(
         tools
-            .debug_list_pinned_datatips(None, None, None, Some(canonical_source.clone()))
+            .debug_list_pinned_datatips(None, None, None, Some(canonical_source.clone()), None)
             .len(),
         1
     );

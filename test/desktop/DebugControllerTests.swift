@@ -125,6 +125,7 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
         let stopGeneration: UInt64?
         let frameID: Int64?
         let currentFile: String?
+        let currentMethod: String?
     }
 
     struct PinnedUpdateCall: Equatable {
@@ -1168,6 +1169,8 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
     // MARK: Pinned DataTips
 
     private var pinnedDataTipsStorage: [PinnedDataTipRecord] = []
+    private var pinDatatipMethodsStorage: [String?] = []
+    var pinDatatipMethods: [String?] { locked { pinDatatipMethodsStorage } }
     private var listPinnedCallsStorage: [PinnedListCall] = []
     private var pinDatatipCallsStorage: [(String, UInt32, String)] = []
     private var unpinDatatipCallsStorage: [String] = []
@@ -1189,7 +1192,8 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
         sessionID: UInt64?,
         stopGeneration: UInt64?,
         frameID: Int64?,
-        currentFile: String?
+        currentFile: String?,
+        currentMethod: String?
     ) -> [PinnedDataTipRecord] {
         locked {
             listPinnedCallsStorage.append(
@@ -1197,7 +1201,8 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
                     sessionID: sessionID,
                     stopGeneration: stopGeneration,
                     frameID: frameID,
-                    currentFile: currentFile
+                    currentFile: currentFile,
+                    currentMethod: currentMethod
                 )
             )
             return pinnedDataTipsStorage
@@ -1207,10 +1212,12 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
     func pinDatatip(
         canonicalPath: String,
         line: UInt32,
-        expression: String
+        expression: String,
+        method: String?
     ) -> [PinnedDataTipRecord] {
         locked {
             pinDatatipCallsStorage.append((canonicalPath, line, expression))
+            pinDatatipMethodsStorage.append(method)
             let record = PinnedDataTipRecord(
                 id: "pin-\(nextPinnedID)",
                 canonicalPath: canonicalPath,
@@ -5785,5 +5792,92 @@ struct LiveDebugBackendThreadingTests {
         }
         #expect(controller.breakpoints.count == 1)
         #expect(controller.adapterResolution != nil)
+    }
+}
+
+@Suite("Debug watches and pinned DataTips across stops (#842, #843, #844)")
+@MainActor
+struct DebugLiveValueScopeTests {
+    private func pausedController(_ backend: MockDebugBackend) async -> DebugController {
+        backend.setWatches([makeWatch()])
+        backend.setPinnedDataTips([makePinned()])
+        backend.setCallStack([makeFrame(), makeFrame(frameID: 101, sourceFile: "/work/Caller.cs")])
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.emit(.sessionUpdated(makeSnapshot()))
+        await settleMainActor()
+        return controller
+    }
+
+    @Test("Leaving a paused stop keeps the rows and marks them not current",
+          arguments: [DebugSessionStage.running, .exited])
+    func leavingPauseDimsValues(stage: DebugSessionStage) async {
+        let backend = MockDebugBackend()
+        let controller = await pausedController(backend)
+        defer { controller.detachBackend() }
+
+        backend.emit(.sessionUpdated(makeSnapshot(stage: stage)))
+        await settleMainActor()
+
+        #expect(controller.watches.map(\.id) == ["watch-1"])
+        #expect(!controller.watches.contains { !$0.isStale })
+        #expect(controller.pinnedDataTips.map(\.id) == ["pin-1"])
+        #expect(!controller.pinnedDataTips.contains { $0.isAvailable || $0.changed || $0.variablesReference != 0 })
+    }
+
+    @Test("A watch change reads values for the selected caller frame")
+    func watchChangeUsesSelectedFrame() async {
+        let backend = MockDebugBackend()
+        let controller = await pausedController(backend)
+        defer { controller.detachBackend() }
+        controller.selectFrame(101, navigateToSource: false)
+        await settleMainActor()
+
+        controller.addWatch("total")
+        await settleMainActor()
+
+        #expect(backend.listWatchesCalls.last?.frameID == 101)
+        #expect(controller.watches.map(\.expression).contains("total"))
+    }
+
+    @Test("Editing a pinned DataTip keeps its value and evaluates nothing")
+    func pinEditKeepsValues() async throws {
+        let backend = MockDebugBackend()
+        let controller = await pausedController(backend)
+        defer { controller.detachBackend() }
+        let before = try #require(controller.pinnedDataTips.first)
+        let reads = backend.listPinnedCalls.count
+
+        controller.updatePinnedDataTipNote(id: "pin-1", note: "check")
+        controller.togglePinnedDataTipCollapsed(id: "pin-1")
+        await settleMainActor()
+
+        let after = try #require(controller.pinnedDataTips.first)
+        #expect(after.value == before.value)
+        #expect(after.isAvailable == before.isAvailable)
+        #expect(backend.listPinnedCalls.count == reads)
+    }
+}
+
+@Suite("Pinned DataTip scope (#845)")
+@MainActor
+struct DebugPinScopeTests {
+    @Test("A paused refresh and a new pin name the selected frame's file and method")
+    func pinScope() async {
+        let backend = MockDebugBackend()
+        backend.setCallStack([makeFrame(), makeFrame(frameID: 101, sourceFile: "/work/Caller.cs")])
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        defer { controller.detachBackend() }
+        backend.emit(.sessionUpdated(makeSnapshot()))
+        await settleMainActor()
+
+        #expect(backend.listPinnedCalls.last?.currentFile == "/work/OrderService.cs")
+        #expect(backend.listPinnedCalls.last?.currentMethod == makeFrame().methodSignature)
+
+        controller.pinDataTip(filePath: "/work/OrderService.cs", line: 25, expression: "order")
+        controller.pinDataTip(filePath: "/work/Other.cs", line: 3, expression: "x")
+        await settleMainActor()
+        #expect(backend.pinDatatipMethods == [makeFrame().methodSignature, nil])
     }
 }

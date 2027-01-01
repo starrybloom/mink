@@ -1118,6 +1118,7 @@ public protocol WorkspaceToolsProtocol: AnyObject, Sendable {
     
     /**
      * Adds a watch expression.
+     * Watch edits only change the list; `debug_list_watches` evaluates it.
      */
     func debugAddWatch(expression: String)  -> [DebugWatchEntry]
     
@@ -1280,8 +1281,10 @@ public protocol WorkspaceToolsProtocol: AnyObject, Sendable {
     
     /**
      * Lists pinned DataTips, refreshing them against the paused session.
+     * `current_file` and `current_method` are the selected frame's source
+     * file and name; a pin is evaluated only when both match.
      */
-    func debugListPinnedDatatips(sessionId: UInt64?, stopGeneration: UInt64?, frameId: Int64?, currentFile: String?)  -> [PinnedDataTipRecord]
+    func debugListPinnedDatatips(sessionId: UInt64?, stopGeneration: UInt64?, frameId: Int64?, currentFile: String?, currentMethod: String?)  -> [PinnedDataTipRecord]
     
     /**
      * Lists local processes available for attach, optionally filtered.
@@ -1309,9 +1312,10 @@ public protocol WorkspaceToolsProtocol: AnyObject, Sendable {
     func debugPause(sessionId: UInt64) 
     
     /**
-     * Pins a DataTip expression to a source location.
+     * Pins a DataTip expression to a source location. `method` is the frame
+     * name, passed only while paused in that file.
      */
-    func debugPinDatatip(canonicalPath: String, line: UInt32, expression: String)  -> [PinnedDataTipRecord]
+    func debugPinDatatip(canonicalPath: String, line: UInt32, expression: String, method: String?)  -> [PinnedDataTipRecord]
     
     /**
      * Queries the Debug Console for one session.
@@ -1822,6 +1826,7 @@ open func debugAddCustomExceptionRule(exceptionType: String) -> [ExceptionRule] 
     
     /**
      * Adds a watch expression.
+     * Watch edits only change the list; `debug_list_watches` evaluates it.
      */
 open func debugAddWatch(expression: String) -> [DebugWatchEntry]  {
     return try!  FfiConverterSequenceTypeDebugWatchEntry.lift(try! rustCall() {
@@ -2261,8 +2266,10 @@ open func debugListMemorySnapshots(sessionId: UInt64) -> [MemorySnapshotSummary]
     
     /**
      * Lists pinned DataTips, refreshing them against the paused session.
+     * `current_file` and `current_method` are the selected frame's source
+     * file and name; a pin is evaluated only when both match.
      */
-open func debugListPinnedDatatips(sessionId: UInt64?, stopGeneration: UInt64?, frameId: Int64?, currentFile: String?) -> [PinnedDataTipRecord]  {
+open func debugListPinnedDatatips(sessionId: UInt64?, stopGeneration: UInt64?, frameId: Int64?, currentFile: String?, currentMethod: String? = nil) -> [PinnedDataTipRecord]  {
     return try!  FfiConverterSequenceTypePinnedDataTipRecord.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_mink_runtime_fn_method_workspacetools_debug_list_pinned_datatips(
@@ -2270,7 +2277,8 @@ open func debugListPinnedDatatips(sessionId: UInt64?, stopGeneration: UInt64?, f
         FfiConverterOptionUInt64.lower(sessionId),
         FfiConverterOptionUInt64.lower(stopGeneration),
         FfiConverterOptionInt64.lower(frameId),
-        FfiConverterOptionString.lower(currentFile),uniffiCallStatus
+        FfiConverterOptionString.lower(currentFile),
+        FfiConverterOptionString.lower(currentMethod),uniffiCallStatus
     )
 })
 }
@@ -2341,16 +2349,18 @@ open func debugPause(sessionId: UInt64)  {try! rustCall() {
 }
     
     /**
-     * Pins a DataTip expression to a source location.
+     * Pins a DataTip expression to a source location. `method` is the frame
+     * name, passed only while paused in that file.
      */
-open func debugPinDatatip(canonicalPath: String, line: UInt32, expression: String) -> [PinnedDataTipRecord]  {
+open func debugPinDatatip(canonicalPath: String, line: UInt32, expression: String, method: String? = nil) -> [PinnedDataTipRecord]  {
     return try!  FfiConverterSequenceTypePinnedDataTipRecord.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_mink_runtime_fn_method_workspacetools_debug_pin_datatip(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(canonicalPath),
         FfiConverterUInt32.lower(line),
-        FfiConverterString.lower(expression),uniffiCallStatus
+        FfiConverterString.lower(expression),
+        FfiConverterOptionString.lower(method),uniffiCallStatus
     )
 })
 }

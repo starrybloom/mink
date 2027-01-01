@@ -546,6 +546,8 @@ public final class DebugController {
     @ObservationIgnored private var loadedInspectionStop: InspectionStop?
     @ObservationIgnored private var hoverDataTipGeneration: UInt64 = 0
     @ObservationIgnored private var watchRevision: UInt64 = 0
+    /// Separate from watches, so a watch edit does not discard a frame load's pins.
+    @ObservationIgnored private var pinRevision: UInt64 = 0
     @ObservationIgnored private var sessionSelectionRevision: UInt64 = 0
     @ObservationIgnored private var isScanningProcesses = false
     @ObservationIgnored private var needsProcessRescan = false
@@ -695,7 +697,7 @@ public final class DebugController {
                 backend.listExceptionRules(search: nil),
                 backend.exceptionCapabilities(sessionID: nil),
                 backend.listWatches(sessionID: nil, stopGeneration: nil, frameID: nil),
-                backend.listPinnedDatatips(sessionID: nil, stopGeneration: nil, frameID: nil, currentFile: nil)
+                backend.listPinnedDatatips(sessionID: nil, stopGeneration: nil, frameID: nil, currentFile: nil, currentMethod: nil)
             )
         }) { controller, loaded in
             controller.breakpointDefinitions = loaded.0
@@ -703,6 +705,7 @@ public final class DebugController {
             if controller.exceptionCapabilities == nil { controller.exceptionCapabilities = loaded.2 }
             controller.watches = loaded.3
             controller.pinnedDataTips = loaded.4
+            if !controller.canShowLiveValues { controller.dimLiveValues() }
         }
         isResettingState = false
         notifyRunStateIfChanged()
@@ -2200,6 +2203,46 @@ public final class DebugController {
         expandingVariableRefs.removeAll()
         variableExpansionErrors.removeAll()
         setVariableError = nil
+        // A reply asked for before this point must not bring live values back.
+        frameRevision &+= 1
+        dimLiveValues()
+    }
+
+    private var canShowLiveValues: Bool {
+        !isHistoricalMode && localInFlightCommand == nil && activeSession?.stage == .paused
+    }
+
+    /// Keeps Watch rows and pinned DataTips on screen, marked as no longer current (#842).
+    private func dimLiveValues() {
+        for index in watches.indices where !watches[index].isStale {
+            watches[index].isStale = true
+        }
+        for index in pinnedDataTips.indices {
+            pinnedDataTips[index].isAvailable = false
+            pinnedDataTips[index].changed = false
+            pinnedDataTips[index].variablesReference = 0
+            pinnedDataTips[index].hasChildren = false
+        }
+    }
+
+    /// The rows as saved, each keeping the value already shown for its ID.
+    private static func pins(
+        _ rows: [PinnedDataTipRecord],
+        liveValuesFrom live: [PinnedDataTipRecord]
+    ) -> [PinnedDataTipRecord] {
+        let byID = Dictionary(live.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return rows.map { row in
+            guard let shown = byID[row.id] else { return row }
+            var row = row
+            row.value = shown.value
+            row.typeName = shown.typeName
+            row.variablesReference = shown.variablesReference
+            row.hasChildren = shown.hasChildren
+            row.changed = shown.changed
+            row.isAvailable = shown.isAvailable
+            row.errorMessage = shown.errorMessage
+            return row
+        }
     }
 
     private func resolveChosenThreadID(
@@ -2384,6 +2427,7 @@ public final class DebugController {
         frameRevision &+= 1
         let revision = frameRevision
         let watches = watchRevision
+        let pins = pinRevision
         let sessionID = session.sessionId
         let stop = session.stopGeneration
         expandedVariableChildren.removeAll()
@@ -2401,7 +2445,10 @@ public final class DebugController {
                     backend.getVariables(sessionID: sessionID, stopGeneration: stop, frameID: $0, sourceFile: file, pausedLine: line, sourceText: sourceText)
                 },
                 backend.listWatches(sessionID: sessionID, stopGeneration: stop, frameID: frameID),
-                backend.listPinnedDatatips(sessionID: sessionID, stopGeneration: stop, frameID: frameID, currentFile: nil)
+                backend.listPinnedDatatips(
+                    sessionID: sessionID, stopGeneration: stop, frameID: frameID,
+                    currentFile: frame == nil ? nil : file, currentMethod: frame?.methodSignature
+                )
             )
         }) { controller, result in
             guard controller.frameRevision == revision,
@@ -2417,8 +2464,10 @@ public final class DebugController {
             // A watch or pin edit made meanwhile is newer than this read.
             if controller.watchRevision == watches {
                 controller.watches = result.1
-                controller.pinnedDataTips = result.2
             }
+            controller.pinnedDataTips = controller.pinRevision == pins
+                ? result.2
+                : Self.pins(controller.pinnedDataTips, liveValuesFrom: result.2)
             defer { controller.expandedRoots = nil }
             if let roots = controller.expandedRoots, roots.session == sessionID, roots.method == frame?.methodSignature {
                 for root in controller.inspectionRoots where root.reference != 0 && roots.names.contains(root.name)
@@ -2727,36 +2776,40 @@ public final class DebugController {
         mutateWatches { $0.clearWatches() }
     }
 
+    /// The rows a change returns are ignored: values are read again for the selected frame (#843).
     private func mutateWatches(_ work: @escaping @Sendable (any DebugBackend) -> [DebugWatchEntry]) {
         watchRevision &+= 1
-        perform(.workspace, work) { $0.watches = $1 }
+        perform(.workspace, work) { controller, _ in controller.reloadWatches() }
     }
 
     public func refreshWatch(id: String) {
         guard !isHistoricalMode else { return }
-        if let session = activeSession, session.stage == .paused {
-            let sessionID = session.sessionId
+        reloadWatches()
+    }
+
+    private func reloadWatches() {
+        let revision = watchRevision
+        let frames = frameRevision
+        let sessionID = activeSessionID
+        if canShowLiveValues, let session = activeSession {
             let stopGeneration = session.stopGeneration
             let frameID = selectedFrameID ?? session.activeFrameId ?? callStack.first?.frameID
-            perform(.inspection(sessionID), {
-                $0.listWatches(sessionID: sessionID, stopGeneration: stopGeneration, frameID: frameID)
+            perform(.inspection(session.sessionId), {
+                $0.listWatches(sessionID: session.sessionId, stopGeneration: stopGeneration, frameID: frameID)
             }) { controller, loaded in
-                guard controller.matchesActivePausedContext(
-                    sessionID: sessionID,
-                    stopGeneration: stopGeneration,
-                    frameID: frameID
-                ) else { return }
+                guard controller.watchRevision == revision, controller.frameRevision == frames,
+                      controller.matchesActivePausedContext(
+                          sessionID: session.sessionId, stopGeneration: stopGeneration, frameID: frameID
+                      ) else { return }
                 controller.watches = loaded
             }
         } else {
-            let sessionID = activeSessionID
             perform(.workspace, {
                 $0.listWatches(sessionID: sessionID, stopGeneration: nil, frameID: nil)
             }) { controller, loaded in
-                if controller.activeSessionID == sessionID,
-                   sessionID == nil || controller.activeSession != nil {
-                    controller.watches = loaded
-                }
+                guard controller.watchRevision == revision, controller.activeSessionID == sessionID else { return }
+                controller.watches = loaded
+                if !controller.canShowLiveValues { controller.dimLiveValues() }
             }
         }
     }
@@ -2931,16 +2984,48 @@ public final class DebugController {
         let trimmed = expression.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !isHistoricalMode else { return }
         let canonical = DiagnosticTargetIdentity.canonicalPath(filePath)
-        mutatePins { $0.pinDatatip(canonicalPath: canonical, line: line, expression: trimmed) }
+        // A pin belongs to the method it was made in, when that file is the one paused.
+        let frame = canShowLiveValues ? callStack.first { $0.frameID == selectedFrameID } : nil
+        let pausedHere = frame?.sourceFile.map(DiagnosticTargetIdentity.canonicalPath) == canonical
+        let method = pausedHere ? frame?.methodSignature : nil
+        mutatePins { $0.pinDatatip(canonicalPath: canonical, line: line, expression: trimmed, method: method) }
     }
 
     public func unpinDataTip(id: String) {
         mutatePins { $0.unpinDatatip(id: id) }
     }
 
+    /// Editing a card keeps the shown values and evaluates nothing; only a new pin is read (#844).
     private func mutatePins(_ work: @escaping @Sendable (any DebugBackend) -> [PinnedDataTipRecord]) {
-        watchRevision &+= 1
-        perform(.workspace, work) { $0.pinnedDataTips = $1 }
+        pinRevision &+= 1
+        perform(.workspace, work) { controller, rows in
+            let known = Set(controller.pinnedDataTips.map(\.id))
+            controller.pinnedDataTips = Self.pins(rows, liveValuesFrom: controller.pinnedDataTips)
+            if rows.contains(where: { !known.contains($0.id) }) {
+                controller.reloadPinValues()
+            }
+        }
+    }
+
+    private func reloadPinValues() {
+        guard canShowLiveValues, let session = activeSession else { return }
+        let frames = frameRevision
+        let stopGeneration = session.stopGeneration
+        let frameID = selectedFrameID ?? session.activeFrameId ?? callStack.first?.frameID
+        // A frame without source leaves every pin unavailable (#845).
+        let frame = callStack.first { $0.frameID == frameID }
+        perform(.inspection(session.sessionId), {
+            $0.listPinnedDatatips(
+                sessionID: session.sessionId, stopGeneration: stopGeneration, frameID: frameID,
+                currentFile: frame?.sourceFile, currentMethod: frame?.methodSignature
+            )
+        }) { controller, loaded in
+            guard controller.frameRevision == frames,
+                  controller.matchesActivePausedContext(
+                      sessionID: session.sessionId, stopGeneration: stopGeneration, frameID: frameID
+                  ) else { return }
+            controller.pinnedDataTips = Self.pins(controller.pinnedDataTips, liveValuesFrom: loaded)
+        }
     }
 
     public func clearAllPinnedDataTips() {
