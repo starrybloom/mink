@@ -1034,6 +1034,8 @@ public struct CpuProfileNode: Identifiable, Sendable, Equatable, Hashable {
     public var isUnresolved: Bool
     public var sourceFile: String?
     public var sourceLine: UInt32?
+    /// Resolved to a source definition only when the frame is opened.
+    public var sourceIdentity: CpuFrameSourceIdentity?
     public var children: [CpuProfileNode]
 
     public init(
@@ -1048,6 +1050,7 @@ public struct CpuProfileNode: Identifiable, Sendable, Equatable, Hashable {
         isUnresolved: Bool = false,
         sourceFile: String? = nil,
         sourceLine: UInt32? = nil,
+        sourceIdentity: CpuFrameSourceIdentity? = nil,
         children: [CpuProfileNode] = []
     ) {
         self.id = id
@@ -1061,6 +1064,7 @@ public struct CpuProfileNode: Identifiable, Sendable, Equatable, Hashable {
         self.isUnresolved = isUnresolved
         self.sourceFile = sourceFile
         self.sourceLine = sourceLine
+        self.sourceIdentity = sourceIdentity
         self.children = children
     }
 }
@@ -1155,6 +1159,12 @@ public struct ClearedDebugSession: Sendable, Equatable {
 
 extension HotReloadApplyOutcome {
     var turnsHotReloadOff: Bool { self == .partiallyApplied || self == .uncertain }
+}
+
+/// Why opening a CPU frame did nothing, shown beside that row.
+public struct CpuFrameNotice: Sendable, Equatable {
+    public var rowID: String
+    public var message: String
 }
 
 /// A capture request that produced no snapshot. Kept apart from the history.

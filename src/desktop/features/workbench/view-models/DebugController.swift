@@ -391,6 +391,8 @@ public final class DebugController {
 
     public private(set) var isCPUProfilingRecording: Bool = false
     public private(set) var cpuProfileSnapshot: CpuProfileSnapshot?
+    public private(set) var cpuFrameNotice: CpuFrameNotice?
+    @ObservationIgnored private var cpuFrameRevision: UInt64 = 0
     public var cpuShowExternalCode: Bool = false {
         didSet {
             guard oldValue != cpuShowExternalCode, !suppressCPUProfileRefresh, backend != nil, activeSessionID != nil else { return }
@@ -714,6 +716,7 @@ public final class DebugController {
         selectedTimeRangeMs = nil
         isCPUProfilingRecording = false
         cpuProfileSnapshot = nil
+        cpuFrameNotice = nil
         memorySnapshots = []
         selectedMemorySnapshotID = nil
         baselineMemorySnapshotID = nil
@@ -1167,6 +1170,8 @@ public final class DebugController {
         restoreConsoleAndHistory(for: sessionID, queryConsoleFromBackend: queryConsoleFromBackend)
         restoreHotReloadState(for: sessionID)
         memorySnapshotFailure = sessionCaches[sessionID]?.memoryFailure
+        cpuFrameNotice = nil
+        cpuFrameRevision &+= 1
         if snapshot.stage == .running {
             clearRunningAppRequirement(for: sessionID)
             clearRunningRequiredResult(for: sessionID)
@@ -3388,6 +3393,37 @@ public final class DebugController {
         }
         if let baseline = baselineMemorySnapshotID, !memorySnapshots.contains(where: { $0.snapshotID == baseline }) {
             baselineMemorySnapshotID = nil
+        }
+    }
+
+    /// Opens a CPU frame's definition, or says beside the row why it cannot.
+    public func openCPUFrame(_ node: CpuProfileNode, rowID: String) {
+        cpuFrameNotice = nil
+        cpuFrameRevision &+= 1
+        if let file = node.sourceFile, let line = node.sourceLine {
+            onOpenLocation?(file, line, nil)
+            return
+        }
+        guard let sessionID = activeSessionID else { return }
+        let revision = cpuFrameRevision
+        let identity = node.sourceIdentity
+        let isExternalCode = node.isExternalCode
+        let isUnresolved = node.isUnresolved
+        perform(.inspection(sessionID), {
+            $0.resolveCPUFrameSource(
+                sessionID: sessionID,
+                identity: identity,
+                isExternalCode: isExternalCode,
+                isUnresolved: isUnresolved
+            )
+        }) { controller, resolution in
+            // A later activation or another session makes this answer stale.
+            guard controller.activeSessionID == sessionID, controller.cpuFrameRevision == revision else { return }
+            if resolution.resolved, let location = resolution.location {
+                controller.onOpenLocation?(location.filePath, location.line, location.column)
+            } else {
+                controller.cpuFrameNotice = CpuFrameNotice(rowID: rowID, message: resolution.message)
+            }
         }
     }
 

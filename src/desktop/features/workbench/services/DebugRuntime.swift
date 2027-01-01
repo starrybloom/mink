@@ -147,6 +147,13 @@ public protocol DebugBackend: AnyObject, Sendable {
     ) -> [DiagnosticTelemetrySample]
     func setTelemetryRecording(sessionID: UInt64, recording: Bool)
     func setCPUProfiling(sessionID: UInt64, enabled: Bool) -> Bool
+    /// Reads the module and its PDB; never call on the main thread.
+    func resolveCPUFrameSource(
+        sessionID: UInt64,
+        identity: CpuFrameSourceIdentity?,
+        isExternalCode: Bool,
+        isUnresolved: Bool
+    ) -> CpuFrameSourceResolution
     func getCPUProfile(
         sessionID: UInt64,
         rangeStartMs: UInt64?,
@@ -842,6 +849,20 @@ public final class LiveDebugBackend: DebugBackend, @unchecked Sendable {
         tools.debugSetCpuProfiling(sessionId: sessionID, enabled: enabled)
     }
 
+    public func resolveCPUFrameSource(
+        sessionID: UInt64,
+        identity: CpuFrameSourceIdentity?,
+        isExternalCode: Bool,
+        isUnresolved: Bool
+    ) -> CpuFrameSourceResolution {
+        tools.debugResolveCpuFrameSource(
+            sessionId: sessionID,
+            identity: identity,
+            isExternalCode: isExternalCode,
+            isUnresolved: isUnresolved
+        )
+    }
+
     public func getCPUProfile(
         sessionID: UInt64,
         rangeStartMs: UInt64?,
@@ -1246,6 +1267,7 @@ public final class LiveDebugBackend: DebugBackend, @unchecked Sendable {
             isUnresolved: node.isUnresolved,
             sourceFile: node.sourceFile,
             sourceLine: node.sourceLine,
+            sourceIdentity: node.sourceIdentity,
             children: node.children.map(convert(node:))
         )
     }

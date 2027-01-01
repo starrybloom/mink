@@ -252,6 +252,46 @@ public enum DiagnosticFormatting {
 /// and Events / CPU Usage / Memory Usage tabs (`Z8Rvpp` / `Jui8b`, `V2FW4x` / `MzZww`,
 /// `i7uxoJ` / `fj8Kb`, #248, #250, #251, #252).
 @MainActor
+/// Selects a CPU frame row and opens it on double-click or Return (#833).
+private struct CpuFrameActivation: ViewModifier {
+    let rowID: String
+    let isSelected: Bool
+    let notice: String?
+    let focus: FocusState<String?>.Binding
+    let select: () -> Void
+    let open: () -> Void
+
+    func body(content: Content) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            content
+                .background(isSelected ? MinkPalette.activeToolTabFill.color : Color.clear)
+                .focusable()
+                .focused(focus, equals: rowID)
+                .onKeyPress(.return) {
+                    open()
+                    return .handled
+                }
+                .onTapGesture(count: 2, perform: open)
+                .simultaneousGesture(TapGesture().onEnded {
+                    focus.wrappedValue = rowID
+                    select()
+                })
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+                .accessibilityAction(named: "Open Source", open)
+            if let notice {
+                Text(notice)
+                    .font(MinkTypography.font(for: .meta))
+                    .foregroundStyle(MinkPalette.warn.color)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 28)
+                    .padding(.vertical, 3)
+                    .accessibilityIdentifier("debug.diagnostics.cpu.notice")
+                    .onAppear { AccessibilityNotification.Announcement(notice).post() }
+            }
+        }
+    }
+}
+
 /// A housekeeping notice under a tab's filter bar. Wraps rather than truncates.
 struct DebugNoticeStrip: View {
     let text: String
@@ -279,6 +319,8 @@ public struct DebugDiagnosticToolsView: View {
     @State private var expandedCpuNodeIDs: Set<String> = []
     @State private var expandedMemoryRootTypeNames: Set<String> = []
     @State private var hoveredRowID: String?
+    @State private var selectedCpuRowID: String?
+    @FocusState private var focusedCpuRowID: String?
 
     public init(controller: DebugController) {
         self.controller = controller
@@ -1058,9 +1100,7 @@ public struct DebugDiagnosticToolsView: View {
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 3)
                                     .contentShape(Rectangle())
-                                    .onTapGesture(count: 2) {
-                                        openCpuNodeSource(node)
-                                    }
+                                    .modifier(cpuFrameActivation(node, rowID: "hot-\(node.id)"))
                                 }
                             }
                             .padding(.top, 8)
@@ -1197,15 +1237,22 @@ public struct DebugDiagnosticToolsView: View {
         .onHover { hovering in
             hoveredRowID = hovering ? "cpu-\(row.id)" : (hoveredRowID == "cpu-\(row.id)" ? nil : hoveredRowID)
         }
-        .onTapGesture(count: 2) {
-            openCpuNodeSource(row.node)
-        }
+        .modifier(cpuFrameActivation(row.node, rowID: "tree-\(row.id)"))
         .accessibilityIdentifier("debug.diagnostics.cpu.row.\(row.id)")
     }
 
-    private func openCpuNodeSource(_ node: CpuProfileNode) {
-        guard let file = node.sourceFile, let line = node.sourceLine else { return }
-        controller.onOpenLocation?(file, line, nil)
+    private func cpuFrameActivation(_ node: CpuProfileNode, rowID: String) -> CpuFrameActivation {
+        CpuFrameActivation(
+            rowID: rowID,
+            isSelected: selectedCpuRowID == rowID,
+            notice: controller.cpuFrameNotice?.rowID == rowID ? controller.cpuFrameNotice?.message : nil,
+            focus: $focusedCpuRowID,
+            select: { selectedCpuRowID = rowID },
+            open: {
+                selectedCpuRowID = rowID
+                controller.openCPUFrame(node, rowID: rowID)
+            }
+        )
     }
 
     // MARK: - Memory Usage Tab (#252)

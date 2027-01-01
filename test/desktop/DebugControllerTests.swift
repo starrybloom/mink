@@ -1476,6 +1476,23 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
     private var takeMemorySnapshotHandlerStorage: ((UInt64) -> MemorySnapshotSummary)?
     private var compareMemoryHandlerStorage: ((UInt64, UInt64, UInt64?, String?, Bool) -> MemorySnapshotComparison)?
     private var memoryCompareCallsStorage: [MemoryCompareCall] = []
+    private var cpuFrameResolutionStorage: CpuFrameSourceResolution?
+    func setCPUFrameResolution(_ resolution: CpuFrameSourceResolution) {
+        locked { cpuFrameResolutionStorage = resolution }
+    }
+    func resolveCPUFrameSource(
+        sessionID: UInt64,
+        identity: CpuFrameSourceIdentity?,
+        isExternalCode: Bool,
+        isUnresolved: Bool
+    ) -> CpuFrameSourceResolution {
+        locked {
+            cpuFrameResolutionStorage ?? CpuFrameSourceResolution(
+                sessionId: sessionID, resolved: false, location: nil,
+                unavailableReason: .externalCode, message: "This frame is external code."
+            )
+        }
+    }
     private var nextMemorySnapshotID: UInt64 = 1
 
     var timelineQueryCalls: [TimelineQueryCall] { locked { timelineQueryCallsStorage } }
@@ -4461,6 +4478,35 @@ struct DebugControllerAdvancedTests {
         controller.takeMemorySnapshot()
         #expect(controller.memorySnapshotFailure == nil)
         #expect(controller.memorySnapshots.map(\.snapshotID) == [1, 3])
+    }
+
+    @Test("opening a CPU frame navigates or explains beside the row (#833)")
+    func cpuFrameNavigation() async {
+        let backend = MockDebugBackend()
+        let running = makeSnapshot(stage: .running, stopGeneration: 1, activeThreadID: nil, activeFrameID: nil)
+        backend.setSession(running)
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.emit(.sessionUpdated(running))
+        await settleMainActor()
+        var opened: [String] = []
+        controller.onOpenLocation = { file, line, column in opened.append("\(file):\(line):\(column ?? 0)") }
+        let node = CpuProfileNode(id: "a", functionName: "App.Run")
+
+        controller.openCPUFrame(node, rowID: "tree-a")
+        #expect(controller.cpuFrameNotice == CpuFrameNotice(rowID: "tree-a", message: "This frame is external code."))
+        #expect(opened.isEmpty)
+
+        backend.setCPUFrameResolution(CpuFrameSourceResolution(
+            sessionId: 1, resolved: true,
+            location: CpuFrameSourceLocation(
+                filePath: "/work/App.cs", line: 7, column: 5, moduleMvid: "m", isAsyncStateMachine: false
+            ),
+            unavailableReason: nil, message: ""
+        ))
+        controller.openCPUFrame(node, rowID: "tree-a")
+        #expect(opened == ["/work/App.cs:7:5"])
+        #expect(controller.cpuFrameNotice == nil)
     }
 
     @Test("Hot Reload waits for a running app and turns off after a partial update (#836, #837)")
