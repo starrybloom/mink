@@ -3192,3 +3192,78 @@ fn live_heap_hide_system_types_hides_injected_hook_closure_and_keeps_app_closure
     );
     fixture.stop();
 }
+
+#[test]
+fn memory_snapshot_first_snapshot_has_no_row_growth_and_real_comparison_tracks_changes() {
+    let manager = MemorySnapshotManager::new();
+    let snap1 = manager.record_parsed_heap_snapshot(
+        1,
+        4242,
+        100,
+        vec![
+            HeapSnapshotObject::new(0x1000, "MyApp.Keep", 10),
+            HeapSnapshotObject::new(0x2000, "MyApp.Removed", 10),
+            HeapSnapshotObject::new(0x2001, "MyApp.Removed", 10),
+        ],
+        Vec::new(),
+        Vec::new(),
+    );
+
+    // First snapshot (no baseline): card and table both show no change.
+    let first = manager.compare_snapshots(1, snap1.snapshot_id, None, None, false);
+    assert_eq!(first.error_message, None);
+    assert_eq!(first.rows.len(), 2);
+    for row in &first.rows {
+        assert_eq!(row.count_diff, 0, "row={row:?}");
+        assert_eq!(row.size_diff, 0, "row={row:?}");
+        assert!(!row.is_new_type, "row={row:?}");
+    }
+    let keep = row_for(&first, "MyApp.Keep").unwrap();
+    assert_eq!(keep.count, 1);
+    assert_eq!(keep.shallow_size_bytes, 10);
+    let removed = row_for(&first, "MyApp.Removed").unwrap();
+    assert_eq!(removed.count, 2);
+    assert_eq!(removed.shallow_size_bytes, 20);
+
+    // Real comparison: unchanged, new, and removed types keep their deltas.
+    let snap2 = manager.record_parsed_heap_snapshot(
+        1,
+        4242,
+        200,
+        vec![
+            HeapSnapshotObject::new(0x1000, "MyApp.Keep", 10),
+            HeapSnapshotObject::new(0x3000, "MyApp.New", 16),
+        ],
+        Vec::new(),
+        Vec::new(),
+    );
+    let diff = manager.compare_snapshots(
+        1,
+        snap2.snapshot_id,
+        Some(snap1.snapshot_id),
+        None,
+        false,
+    );
+    assert_eq!(diff.error_message, None);
+    let keep = row_for(&diff, "MyApp.Keep").unwrap();
+    assert_eq!((keep.count_diff, keep.size_diff, keep.is_new_type), (0, 0, false));
+    let new = row_for(&diff, "MyApp.New").unwrap();
+    assert_eq!((new.count_diff, new.size_diff, new.is_new_type), (1, 16, true));
+    let removed = row_for(&diff, "MyApp.Removed").unwrap();
+    assert_eq!(removed.count, 0);
+    assert_eq!((removed.count_diff, removed.size_diff, removed.is_new_type), (-2, -20, false));
+
+    // Unknown baseline remains an error with no rows (not the first-snapshot bug).
+    let unknown = manager.compare_snapshots(
+        1,
+        snap2.snapshot_id,
+        Some(999),
+        None,
+        false,
+    );
+    assert!(unknown.rows.is_empty());
+    assert!(unknown
+        .error_message
+        .as_deref()
+        .is_some_and(|message| message.contains("Baseline snapshot 999 was not found")));
+}

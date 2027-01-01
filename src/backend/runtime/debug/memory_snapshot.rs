@@ -504,19 +504,28 @@ impl MemorySnapshotManager {
                 .map(|row| row.inclusive_size_bytes)
                 .unwrap_or(0);
             let inclusive_is_partial = current_row.is_some_and(|row| row.inclusive_is_partial);
-            let baseline_count = baseline_row.map(|row| row.count).unwrap_or(0);
-            let baseline_shallow = baseline_row
-                .map(|row| row.shallow_size_bytes)
-                .unwrap_or(0);
-            let is_new_type = current_count > 0 && baseline_row.is_none();
+            let (count_diff, size_diff, is_new_type) = if baseline.is_some() {
+                let baseline_count = baseline_row.map(|row| row.count).unwrap_or(0);
+                let baseline_shallow = baseline_row
+                    .map(|row| row.shallow_size_bytes)
+                    .unwrap_or(0);
+                (
+                    current_count as i64 - baseline_count as i64,
+                    current_shallow as i64 - baseline_shallow as i64,
+                    current_count > 0 && baseline_row.is_none(),
+                )
+            } else {
+                // With no baseline the cards and rows agree on no change.
+                (0, 0, false)
+            };
             rows.push(MemoryHeapTypeRow {
                 type_name,
                 count: current_count,
                 shallow_size_bytes: current_shallow,
                 inclusive_size_bytes: current_inclusive,
                 inclusive_is_partial,
-                count_diff: current_count as i64 - baseline_count as i64,
-                size_diff: current_shallow as i64 - baseline_shallow as i64,
+                count_diff,
+                size_diff,
                 is_new_type,
                 is_system_type,
                 paths_to_root: current_row
