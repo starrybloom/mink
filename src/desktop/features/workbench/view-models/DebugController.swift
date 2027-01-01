@@ -4016,7 +4016,12 @@ public final class DebugController {
                       snapshotID: snapshotID,
                       baselineID: baselineID
                   ) else { return }
-            controller.memoryComparison = comparison
+            var shown = comparison
+            // With nothing to compare against no type is new, and the badges crowd out the names (#1033).
+            if shown.baselineSnapshotID == nil {
+                for index in shown.rows.indices { shown.rows[index].isNewType = false }
+            }
+            controller.memoryComparison = shown
         }
     }
 

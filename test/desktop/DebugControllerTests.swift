@@ -5426,6 +5426,35 @@ struct DebugControllerAdvancedTests {
         #expect(backend.hotReloadCalls.count == calls)
     }
 
+    @Test("types are marked New only against a baseline (#1033)")
+    func newTypeNeedsABaseline() async {
+        let backend = MockDebugBackend()
+        let snapshot = makeSnapshot(stage: .paused, stopGeneration: 1)
+        backend.setSession(snapshot)
+        backend.setMemorySnapshots([
+            makeMemorySnapshot(snapshotID: 1, relativeMs: 100),
+            makeMemorySnapshot(snapshotID: 2, relativeMs: 150),
+        ], for: 1)
+        backend.setCompareMemoryHandler { session, snapshotID, baselineID, _, _ in
+            MemorySnapshotComparison(
+                sessionID: session,
+                snapshotID: snapshotID,
+                baselineSnapshotID: baselineID,
+                rows: [MemoryHeapTypeRow(typeName: "Order", count: 1, shallowSizeBytes: 100, isNewType: true)]
+            )
+        }
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.emit(.sessionUpdated(snapshot))
+        await settleMainActor()
+
+        controller.refreshMemorySnapshots()
+        controller.compareMemorySnapshots(snapshotID: 1, baselineID: nil)
+        #expect(controller.memoryComparison?.rows.map(\.isNewType) == [false])
+        controller.compareMemorySnapshots(snapshotID: 2, baselineID: 1)
+        #expect(controller.memoryComparison?.rows.map(\.isNewType) == [true])
+    }
+
     @Test("memory baseline leaving the interval clears and recomputes; both filtered clears comparison")
     func memoryIntervalBaselineRecompute() async {
         let backend = MockDebugBackend()
