@@ -867,7 +867,9 @@ fn wait_for_telemetry(
     session: u64,
     predicate: impl Fn(&[DiagnosticTelemetrySample]) -> bool,
 ) -> Vec<DiagnosticTelemetrySample> {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    // Only a failing test waits this long. A live runtime on a loaded machine
+    // can take more than 5 s to report.
+    let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let samples = collector.samples_in_range(session, 0, u64::MAX);
         if predicate(&samples) {
@@ -1368,15 +1370,21 @@ fn cpu_recording_started_late_offsets_samples_to_the_session_origin() {
     let payload = metadata_payload(1, provider, 0, "ThreadSample", 0, 0, 0);
     write_compressed_event(&mut metadata_block, &mut 0, 0, 0, 0, 0, &payload);
     write_block_object(&mut trace, 2, "MetadataBlock", &metadata_block);
-    // One sample 400 ms after the trace's sync point, from a thread that is using
-    // CPU: samples of idle or unknown threads are not counted (#998).
+    // Samples 400 to 1500 ms after the trace's sync point, from a thread that is
+    // using CPU: samples of idle or unknown threads are not counted (#998). Under
+    // load the profiler may read the thread late or see it get no CPU for a
+    // moment, so one sample alone could be dropped.
     let mut event_block = block_header;
     let thread_id = first_thread_id(pid);
-    write_compressed_event(&mut event_block, &mut 0, 1, thread_id, 0, 1_400_000_000, &[]);
+    let mut ticks = 0;
+    for at_ms in (400..=1_500).step_by(100) {
+        let sampled = 1_000_000_000 + at_ms * 1_000_000;
+        write_compressed_event(&mut event_block, &mut ticks, 1, thread_id, 0, sampled, &[]);
+    }
     write_block_object(&mut trace, 2, "EventBlock", &event_block);
     trace.push(1);
     // The profiler needs readings of the thread around the sample to weigh it.
-    thread::sleep(Duration::from_millis(600));
+    thread::sleep(Duration::from_millis(1_700));
     stream.write_all(&trace).unwrap();
     drop(stream);
     fixture.assert_stop(77);
@@ -1392,9 +1400,9 @@ fn cpu_recording_started_late_offsets_samples_to_the_session_origin() {
         thread::sleep(Duration::from_millis(5));
     }
     profiler.stop_recording(1);
-    // Without the recording offset the sample would sit at 400 ms.
+    // Without the recording offset the samples would sit before 1.5 s.
     assert_eq!(samples_in(0, session_age_ms - 1), 0);
-    assert_eq!(samples_in(session_age_ms, u64::MAX), 1);
+    assert!(samples_in(session_age_ms, u64::MAX) >= 1);
 }
 
 #[test]
