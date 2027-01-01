@@ -744,7 +744,9 @@ struct DebugEditorViewsTests {
         hosting.frame = NSRect(x: 0, y: 0, width: 360, height: 200)
         window.contentView = hosting
         window.setFrameOrigin(NSPoint(x: -3000, y: -3000))
+        NSApplication.shared.setActivationPolicy(.accessory)
         window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
         defer { window.orderOut(nil); window.close() }
         window.layoutIfNeeded()
         hosting.layoutSubtreeIfNeeded()
@@ -2004,6 +2006,34 @@ struct DebugEditorViewsTests {
         )
         #expect(!suppressedPresented)
         #expect(controller.activeHoverDataTip?.expression == "developers")
+    }
+
+    @Test("A short DataTip hugs its content and a long one stays within the limit (#1000)")
+    func dataTipHugsContent() throws {
+        let (controller, _) = makePausedController()
+        func width(value: String) throws -> CGFloat {
+            let result = DebugEvaluateResult(sessionID: 1, stopGeneration: 1, frameID: 100, expression: "total",
+                value: value, typeName: "int", variablesReference: 0, hasChildren: false)
+            let renderer = ImageRenderer(content: DebugDataTipPopoverView(controller: controller, result: result, anchor: ("/workspace/OrderService.cs", 42)))
+            renderer.proposedSize = ProposedViewSize(width: 800, height: 400)
+            return CGFloat(try #require(renderer.cgImage).width)
+        }
+        let short = try width(value: "5")
+        #expect(short < 340)
+        #expect(short >= DebugDataTipPopoverView.compactMinWidth)
+        #expect(try width(value: String(repeating: "long ", count: 80)) == DebugDataTipPopoverView.compactMaxWidth)
+    }
+
+    @Test("The variable grid leaves keys to a field that is being typed in (#999)")
+    func gridYieldsKeysToFields() {
+        let editing = NSTextView()
+        editing.isEditable = true
+        let readOnly = NSTextView()
+        readOnly.isEditable = false
+        #expect(DebugVariableTreeSupport.isTyping(editing))
+        #expect(!DebugVariableTreeSupport.isTyping(readOnly))
+        #expect(!DebugVariableTreeSupport.isTyping(NSView()))
+        #expect(!DebugVariableTreeSupport.isTyping(nil))
     }
 
     @Test("DebugDataTipPopoverView renders compact, expanded with search, and transparent Ctrl-peek states")
