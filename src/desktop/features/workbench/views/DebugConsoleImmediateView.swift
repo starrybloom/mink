@@ -338,6 +338,7 @@ public struct DebugConsoleImmediateView: View {
                             tint: MinkPalette.sub.color
                         )
                         .frame(width: 14, height: 14)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(isExpanded ? "Collapse result" : "Expand result")
@@ -442,6 +443,7 @@ public struct DebugConsoleImmediateView: View {
                             tint: MinkPalette.sub.color
                         )
                         .frame(width: 12, height: 12)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 } else {
@@ -538,13 +540,13 @@ public struct DebugConsoleImmediateView: View {
                 Text(">")
                     .font(MinkTypography.font(size: 13, weight: .bold, family: .monospaced))
                     .foregroundStyle(
-                        controller.isImmediatePromptEnabled
+                        controller.isImmediatePromptAvailable
                             ? MinkPalette.accent.color
                             : MinkPalette.checkpointDisabledText.color
                     )
 
                 TextField(
-                    controller.isImmediatePromptEnabled
+                    controller.isImmediatePromptAvailable
                         ? "Evaluate C# expression or ? expr"
                         : "Pause execution to evaluate expressions",
                     text: $controller.immediateInput
@@ -552,26 +554,34 @@ public struct DebugConsoleImmediateView: View {
                 .textFieldStyle(.plain)
                 .font(MinkTypography.font(size: 13, weight: .regular, family: .monospaced))
                 .foregroundStyle(
-                    controller.isImmediatePromptEnabled
+                    controller.isImmediatePromptAvailable
                         ? MinkPalette.ink.color
                         : MinkPalette.checkpointDisabledText.color
                 )
                 .focused($isPromptFocused)
-                .disabled(!controller.isImmediatePromptEnabled)
+                .disabled(!controller.isImmediatePromptAvailable)
                 .onSubmit {
                     controller.submitImmediateExpression()
                 }
                 .onKeyPress(.upArrow) {
-                    guard controller.isImmediatePromptEnabled else { return .ignored }
+                    guard controller.isImmediatePromptAvailable else { return .ignored }
                     controller.recallPreviousImmediateCommand()
                     return .handled
                 }
                 .onKeyPress(.downArrow) {
-                    guard controller.isImmediatePromptEnabled else { return .ignored }
+                    guard controller.isImmediatePromptAvailable else { return .ignored }
                     controller.recallNextImmediateCommand()
                     return .handled
                 }
                 .accessibilityIdentifier("debug.console.promptInput")
+
+                if controller.isImmediateEvaluationPending {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .frame(width: 14, height: 14)
+                        .accessibilityLabel("Evaluating")
+                        .accessibilityIdentifier("debug.console.evaluating")
+                }
 
                 HStack(spacing: 2) {
                     Button {
@@ -581,7 +591,7 @@ public struct DebugConsoleImmediateView: View {
                             .frame(width: 18, height: 18)
                     }
                     .buttonStyle(.plain)
-                    .disabled(!controller.isImmediatePromptEnabled || controller.immediateHistory.isEmpty)
+                    .disabled(!controller.isImmediatePromptAvailable || controller.immediateHistory.isEmpty)
                     .help("Previous command (Up Arrow)")
                     .accessibilityLabel("Previous command")
 
@@ -592,7 +602,7 @@ public struct DebugConsoleImmediateView: View {
                             .frame(width: 18, height: 18)
                     }
                     .buttonStyle(.plain)
-                    .disabled(!controller.isImmediatePromptEnabled || controller.immediateHistoryIndex == nil)
+                    .disabled(!controller.isImmediatePromptAvailable || controller.immediateHistoryIndex == nil)
                     .help("Next command (Down Arrow)")
                     .accessibilityLabel("Next command")
                 }

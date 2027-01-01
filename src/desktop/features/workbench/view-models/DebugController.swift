@@ -415,9 +415,19 @@ public final class DebugController {
     public private(set) var immediatePromptError: String?
     public private(set) var immediateHistory: [String] = []
 
+    /// Whether the prompt can be typed in. Unchanged while an evaluation runs, so the field keeps focus (#983).
+    public var isImmediatePromptAvailable: Bool {
+        !isHistoricalMode && activeSession?.stage == .paused
+    }
+
+    /// Whether an expression can be submitted: available and nothing pending.
     public var isImmediatePromptEnabled: Bool {
-        guard !isHistoricalMode, let session = activeSession else { return false }
-        return session.stage == .paused && !pendingImmediateSessionIDs.contains(session.sessionId)
+        guard isImmediatePromptAvailable, let session = activeSession else { return false }
+        return !pendingImmediateSessionIDs.contains(session.sessionId)
+    }
+
+    public var isImmediateEvaluationPending: Bool {
+        activeSessionID.map(pendingImmediateSessionIDs.contains) ?? false
     }
 
     // MARK: - PerfTips (#253)
@@ -3506,10 +3516,13 @@ public final class DebugController {
             immediatePromptError = nil
             return
         }
+        // A second Return while evaluating keeps the typed text and sets no error.
+        if isImmediatePromptAvailable, isImmediateEvaluationPending { return }
         guard isImmediatePromptEnabled, backend != nil, let context = currentLiveStopContext() else {
             immediatePromptError = "Immediate Window requires a paused debug session."
             return
         }
+        let submittedInput = immediateInput
         pendingImmediateSessionIDs.insert(context.sessionID)
         immediatePromptError = nil
         if immediateHistory.last != trimmed {
@@ -3538,7 +3551,10 @@ public final class DebugController {
                     ?? "The expression could not be evaluated."
                 return
             }
-            controller.immediateInput = ""
+            // Keep a next expression typed during the wait.
+            if controller.immediateInput == submittedInput {
+                controller.immediateInput = ""
+            }
             controller.immediatePromptError = nil
             controller.immediateHistoryIndex = nil
         }

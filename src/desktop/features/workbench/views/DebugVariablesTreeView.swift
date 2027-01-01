@@ -677,6 +677,7 @@ public struct DebugVariablesTreeView: View {
                     tint: MinkPalette.sub.color
                 )
                 .frame(width: 14, height: 14)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(row.isExpanded ? "Collapse \(row.node.name)" : "Expand \(row.node.name)")

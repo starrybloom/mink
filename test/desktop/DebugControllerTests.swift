@@ -4509,6 +4509,46 @@ struct DebugControllerAdvancedTests {
         #expect(controller.immediatePromptError != nil)
     }
 
+    @Test("Immediate prompt stays available while evaluating and keeps a next expression (#983)")
+    func immediatePromptDuringEvaluation() async throws {
+        let backend = MockDebugBackend()
+        let paused = makeSnapshot(stage: .paused, stopGeneration: 2, activeFrameID: 100)
+        backend.setSession(paused)
+        backend.setThreads([DebugThreadInfo(id: 10, name: "Main", isActive: true)])
+        backend.setCallStack([makeFrame(stopGeneration: 2, frameID: 100)], forThread: 10)
+        backend.setVariables(DebugVariablesSnapshot(sessionID: 1, stopGeneration: 2, frameID: 100))
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.emit(.sessionUpdated(paused))
+        await settleMainActor()
+
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        backend.setImmediateHandler { session, _, _, expression in
+            _ = release.wait(timeout: .now() + 10)
+            return DebugConsoleEntry(sessionId: session, seq: 5, timestampMs: 5, category: .replOutput, message: expression, variablesReference: 0, hasChildren: false, typeName: nil)
+        }
+        backend.useQueuedCallExecutor()
+        controller.immediateInput = "total + 1"
+        controller.submitImmediateExpression()
+        #expect(controller.isImmediatePromptAvailable)
+        #expect(!controller.isImmediatePromptEnabled)
+        #expect(controller.isImmediateEvaluationPending)
+
+        controller.immediateInput = "total + 2"
+        controller.submitImmediateExpression()
+        #expect(controller.immediatePromptError == nil)
+        #expect(controller.immediateInput == "total + 2")
+
+        release.signal()
+        for _ in 0..<500 where controller.isImmediateEvaluationPending {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(controller.isImmediatePromptEnabled)
+        #expect(controller.immediateInput == "total + 2")
+        #expect(backend.evaluateImmediateCalls.map(\.expression) == ["total + 1"])
+    }
+
     @Test("Immediate ordering keeps input before late result/error batches and retains failed history across sessions")
     func immediateOrderingAndHistoryAcrossSessions() async {
         let backend = MockDebugBackend()

@@ -241,6 +241,7 @@ public struct DebugWatchView: View {
                                 tint: MinkPalette.sub.color
                             )
                             .frame(width: 14, height: 14)
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel(isExpanded ? "Collapse \(entry.expression)" : "Expand \(entry.expression)")
@@ -463,6 +464,7 @@ public struct DebugWatchView: View {
                                 tint: isSelected ? MinkPalette.onSelectedSecondary.color : MinkPalette.sub.color
                             )
                             .frame(width: 14, height: 14)
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                     } else {

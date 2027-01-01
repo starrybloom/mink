@@ -1585,6 +1585,7 @@ public struct DebugDiagnosticToolsView: View {
                             tint: MinkPalette.sub.color
                         )
                         .frame(width: 14, height: 14)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .focusable(false)
@@ -2077,6 +2078,7 @@ public struct DebugDiagnosticToolsView: View {
                                 tint: MinkPalette.sub.color
                             )
                             .frame(width: 14, height: 14)
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel(isExpanded ? "Hide paths to root" : "Show paths to root")
