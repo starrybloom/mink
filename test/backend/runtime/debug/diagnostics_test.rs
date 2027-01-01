@@ -1365,6 +1365,9 @@ fn cpu_profiler_call_tree_self_inclusive_range_external_and_unresolved() {
     assert_eq!(snapshot.range_start_ms, 0);
     assert_eq!(snapshot.range_end_ms, 100);
     assert_eq!(snapshot.total_samples, 4);
+    assert_eq!(snapshot.session_sample_count, 5);
+    let outside = profiler.build_snapshot(1, 500, 600, false, true, &no_resolver);
+    assert_eq!((outside.total_samples, outside.session_sample_count), (0, 5));
 
     let main_node = find_node(&snapshot.call_tree, "MyApp.Main").expect("Main node");
     assert!((main_node.total_cpu_ms - 100.0).abs() < 1e-9);

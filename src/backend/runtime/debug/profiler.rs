@@ -787,7 +787,7 @@ impl CpuProfiler {
         show_external_code: bool,
         source_resolver: &dyn Fn(&str, &str) -> Option<(Option<String>, Option<u32>)>,
     ) -> CpuProfileSnapshot {
-        let (samples, is_recording, module_generations) = {
+        let (samples, session_sample_count, is_recording, module_generations) = {
             let state = self.inner.state.lock().unwrap();
             let samples: Vec<RawCpuSample> = if range_start_ms <= range_end_ms {
                 state
@@ -817,8 +817,10 @@ impl CpuProfiler {
                         .collect::<HashMap<u64, u64>>()
                 })
                 .unwrap_or_default();
+            let recorded = state.samples.get(&session_id).map_or(0, VecDeque::len);
             (
                 samples,
+                recorded as u64,
                 state.active.contains_key(&session_id),
                 module_generations,
             )
@@ -1043,6 +1045,7 @@ impl CpuProfiler {
             range_start_ms,
             range_end_ms,
             total_samples,
+            session_sample_count,
             hot_paths,
             call_tree,
         }

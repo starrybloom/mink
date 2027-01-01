@@ -689,6 +689,10 @@ pub struct CpuProfileSnapshot {
     pub total_samples: u64,
     pub hot_paths: Vec<CpuProfileNode>,
     pub call_tree: Vec<CpuProfileNode>,
+    /// Samples held for the session regardless of the range, so that an empty
+    /// interval can be told apart from no data (#879).
+    #[uniffi(default = 0)]
+    pub session_sample_count: u64,
 }
 
 /// One row in the memory snapshot comparison table.
