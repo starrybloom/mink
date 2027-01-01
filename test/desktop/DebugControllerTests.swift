@@ -5115,3 +5115,58 @@ struct DebugBreakpointBindingTests {
         #expect(invalid.verificationMessage == "Bad condition")
     }
 }
+
+@MainActor
+@Suite("Session eviction and saved history events (#860, #850)")
+struct DebugSessionCacheTests {
+    private func settle() async {
+        for _ in 0..<20 { await Task.yield() }
+    }
+
+    private func entry(_ session: UInt64, seq: UInt64) -> DebugConsoleEntry {
+        DebugConsoleEntry(sessionId: session, seq: seq, timestampMs: seq, category: .stdout, message: "line", variablesReference: 0, hasChildren: false, typeName: nil)
+    }
+
+    @Test("Evicting a session drops its rows and caches and ignores late events")
+    func evictionDropsSessionCache() async {
+        let backend = MockDebugBackend()
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.emit(.sessionUpdated(makeSnapshot(sessionID: 1, stage: .running)))
+        backend.emit(.consoleAppended(entry(1, seq: 1)))
+        await settle()
+        #expect(controller.consoleEntries.count == 1)
+        backend.emit(.sessionUpdated(makeSnapshot(sessionID: 1, stage: .exited)))
+        backend.emit(.sessionEvicted(sessionID: 1))
+        backend.emit(.consoleAppended(entry(1, seq: 2)))
+        await settle()
+
+        #expect(controller.sessions.isEmpty)
+        #expect(controller.activeSessionID == nil)
+        #expect(controller.consoleEntries.isEmpty)
+    }
+
+    @Test("A saved snapshot links its timeline event and updates history navigation")
+    func recordedSnapshotLinksTimelineEvent() async {
+        let backend = MockDebugBackend()
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.emit(.sessionUpdated(makeSnapshot(sessionID: 1, stage: .running)))
+        backend.emit(.timelineEventAppended(
+            makeTimelineEvent(id: 7, relativeMs: 100, category: .breakpoint, title: "Stopped")
+        ))
+        await settle()
+        #expect(controller.timelineEvents.first?.snapshotId == nil)
+
+        backend.emit(.historicalSnapshotRecorded(
+            sessionID: 1,
+            snapshotID: 3,
+            timelineEventID: 7,
+            navigation: HistoricalNavigationState(totalSnapshots: 1, evictedCount: 0)
+        ))
+        await settle()
+
+        #expect(controller.timelineEvents.first?.snapshotId == 3)
+        #expect(controller.historicalNavigationState?.totalSnapshots == 1)
+    }
+}

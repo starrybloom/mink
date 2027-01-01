@@ -1197,6 +1197,13 @@ public struct MemorySnapshotComparison: Sendable, Equatable, Hashable {
 public enum DebugBackendEvent: Sendable, Equatable {
     case sessionUpdated(DebugSessionSnapshot)
     case breakpointsUpdated(BreakpointUpdateEvent)
+    case sessionEvicted(sessionID: UInt64)
+    case historicalSnapshotRecorded(
+        sessionID: UInt64,
+        snapshotID: UInt64,
+        timelineEventID: UInt64,
+        navigation: HistoricalNavigationState
+    )
     case consoleAppended(DebugConsoleEntry)
     case exceptionPaused(ExceptionHelperInfo)
     case timelineEventAppended(DiagnosticTimelineEvent)
