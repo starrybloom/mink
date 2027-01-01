@@ -2602,6 +2602,19 @@ struct DebugEditorViewsTests {
         #expect(try #require(outer.documentView).frame.height > outer.frame.height)
     }
 
+    @Test("QuickWatch is a 720 pt sheet in a large window, not the whole window (#1005)")
+    func quickWatchIsASheet() throws {
+        _ = NSApplication.shared
+        let (controller, _) = makePausedController()
+        controller.openQuickWatch(expression: "orders")
+        let elements = AccessibilityAuditHelper.audit(DebugQuickWatchDialogView(controller: controller),
+            size: CGSize(width: 1440, height: 1124))
+        let dialog = try #require(elements.first { $0.identifier == "debug.quickWatch.dialog" })
+        // The accessibility frame includes the 1 pt border.
+        #expect(abs(dialog.frame.width - 720) <= 2, "width is \(dialog.frame.width)")
+        #expect(dialog.frame.height <= 402, "height is \(dialog.frame.height)")
+    }
+
     @Test("Breakpoint peek with error near bottom edge flips above its line and pins footer (#868)")
     func breakpointPeekFlipsAboveLineNearBottomEdge() throws {
         _ = NSApplication.shared
