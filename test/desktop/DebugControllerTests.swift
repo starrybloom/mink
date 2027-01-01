@@ -1498,6 +1498,7 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
             return ApplicationInputResult(accepted: true, state: .available, message: "Sent.")
         }
     }
+    func objectIDLimitation() -> String { "Object IDs are not supported by this debugger." }
     private var cpuFrameResolutionStorage: CpuFrameSourceResolution?
     func setCPUFrameResolution(_ resolution: CpuFrameSourceResolution) {
         locked { cpuFrameResolutionStorage = resolution }

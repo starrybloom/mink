@@ -572,6 +572,11 @@ public struct DebugWatchView: View {
             Divider()
         }
 
+        DebugObjectIDMenuItems(
+            limitation: controller.objectIDLimitation,
+            variablesReference: entry.variablesReference
+        )
+
         Button("Edit Expression") {
             beginEditExpression(for: entry)
         }
@@ -742,7 +747,8 @@ public struct DebugQuickWatchDialogView: View {
                             },
                             onToggleHexadecimalDisplay: {
                                 controller.hexadecimalDisplay.toggle()
-                            }
+                            },
+                            objectIDLimitation: controller.objectIDLimitation
                         )
                         .frame(minHeight: 160)
                     }

@@ -393,6 +393,7 @@ public final class DebugController {
     public private(set) var cpuProfileSnapshot: CpuProfileSnapshot?
     public private(set) var cpuFrameNotice: CpuFrameNotice?
     public private(set) var applicationInputStatus: ApplicationInputStatus?
+    public private(set) var objectIDLimitation = ""
     public private(set) var applicationInputError: String?
     private var applicationInputDrafts: [UInt64: String] = [:]
     private var sendingInputSessionIDs: Set<UInt64> = []
@@ -673,6 +674,7 @@ public final class DebugController {
         }
         self.breakpointWarningMessage = nil
         let budget = UInt32(Self.clampHistoricalSnapshotLimit(historicalSnapshotLimit))
+        perform(.immediate, { $0.objectIDLimitation() }) { $0.objectIDLimitation = $1 }
         perform(.workspace, { backend in
             backend.setHistoricalBudget(limit: budget)
             return (

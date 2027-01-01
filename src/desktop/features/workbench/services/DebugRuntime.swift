@@ -147,6 +147,8 @@ public protocol DebugBackend: AnyObject, Sendable {
     ) -> [DiagnosticTelemetrySample]
     func setTelemetryRecording(sessionID: UInt64, recording: Bool)
     func setCPUProfiling(sessionID: UInt64, enabled: Bool) -> Bool
+    /// Why Make and Delete Object ID cannot be offered.
+    func objectIDLimitation() -> String
     func applicationInput(sessionID: UInt64) -> ApplicationInputStatus
     /// Can wait on a full pipe; never call on the main thread.
     func sendApplicationInput(sessionID: UInt64, processGeneration: UInt64, line: String) -> ApplicationInputResult
@@ -876,6 +878,10 @@ public final class LiveDebugBackend: DebugBackend, @unchecked Sendable {
         line: String
     ) -> ApplicationInputResult {
         tools.debugSendInput(sessionId: sessionID, processGeneration: processGeneration, line: line)
+    }
+
+    public func objectIDLimitation() -> String {
+        tools.debugObjectIdLimitation()
     }
 
     public func getCPUProfile(

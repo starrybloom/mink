@@ -178,6 +178,7 @@ private struct DebugVariablesWindowContainer: View {
                     onToggleHexadecimalDisplay: {
                         controller.hexadecimalDisplay.toggle()
                     },
+                    objectIDLimitation: controller.objectIDLimitation,
                     onClearSetError: {
                         controller.setVariableError = nil
                     }
