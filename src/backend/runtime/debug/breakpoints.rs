@@ -887,6 +887,65 @@ impl BreakpointStore {
             .cloned()
     }
 
+    /// Gives a hit function breakpoint the location of the frame it stopped
+    /// in, because netcoredbg reports neither a line nor a source for it (#854).
+    /// Returns whether a binding changed.
+    pub fn record_function_stop_location(
+        &mut self,
+        session_id: u64,
+        hit_adapter_ids: &[i64],
+        frame_name: &str,
+        path: &str,
+        line: u32,
+    ) -> bool {
+        let mut hit: Vec<String> = hit_adapter_ids
+            .iter()
+            .filter_map(|id| self.adapter_ids.get(&(session_id, *id)))
+            .filter(|id| {
+                self.records
+                    .get(*id)
+                    .is_some_and(|record| record.kind == BreakpointKind::Function)
+            })
+            .cloned()
+            .collect();
+        // Without adapter ids, match by name unless a source breakpoint on this
+        // line explains the stop.
+        if hit.is_empty()
+            && !self.source_breakpoints_for_path(path).iter().any(|record| {
+                record.enabled
+                    && (record.requested_line == Some(line)
+                        || self
+                            .binding(session_id, &record.id)
+                            .is_some_and(|binding| binding.bound_line == Some(line)))
+            })
+        {
+            hit = self
+                .records
+                .values()
+                .filter(|record| record.kind == BreakpointKind::Function && record.enabled)
+                .filter(|record| {
+                    record
+                        .function_name
+                        .as_deref()
+                        .is_some_and(|name| frame_is_function(frame_name, name))
+                })
+                .map(|record| record.id.clone())
+                .collect();
+        }
+        let mut changed = false;
+        for id in hit {
+            if let Some(binding) = self.bindings.get_mut(&(session_id, id))
+                && (binding.bound_line != Some(line)
+                    || binding.source_path.as_deref() != Some(path))
+            {
+                binding.bound_line = Some(line);
+                binding.source_path = Some(path.to_string());
+                changed = true;
+            }
+        }
+        changed
+    }
+
     pub fn record_client_hit(&mut self, session_id: u64, record_id: &str) -> u32 {
         let count = self
             .client_hit_counts
@@ -1108,7 +1167,8 @@ fn apply_dap_function_status(
         {
             binding.source_path = Some(canonicalize_or_normalize(path));
         }
-        binding.bound_line = function_bound_line(dap);
+        // A later reply without a line keeps the one a stop supplied (#854).
+        binding.bound_line = function_bound_line(dap).or(binding.bound_line);
         binding.state = BreakpointVerificationState::Verified;
         return;
     }
@@ -1141,6 +1201,20 @@ fn apply_dap_function_status(
 
 /// The resolved line of a function breakpoint. netcoredbg reports `line: 0`
 /// when it has none (#854).
+/// Whether a stack frame name such as `App.dll!Lib.Greeter.Greet(int x)` is
+/// the function a breakpoint names, with or without its namespace.
+fn frame_is_function(frame_name: &str, function_name: &str) -> bool {
+    fn bare(name: &str) -> &str {
+        let name = name.split_once('!').map_or(name, |(_, rest)| rest);
+        name.split('(').next().unwrap_or(name).trim()
+    }
+    let function = bare(function_name);
+    !function.is_empty()
+        && bare(frame_name)
+            .strip_suffix(function)
+            .is_some_and(|prefix| prefix.is_empty() || prefix.ends_with('.'))
+}
+
 fn function_bound_line(dap: &DapBreakpoint) -> Option<u32> {
     dap.line.filter(|line| dap.verified && *line > 0)
 }

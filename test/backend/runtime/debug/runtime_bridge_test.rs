@@ -956,3 +956,113 @@ app.Run();
     );
     tools.close();
 }
+
+// #854: netcoredbg reports line 0 and no source for a function breakpoint.
+#[test]
+fn live_function_breakpoint_resolves_its_location_from_the_stop_frame() {
+    use std::process::Command;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+    use mink_runtime::debug::model::{DebugSessionStage, FunctionBreakpointSpec};
+    use mink_runtime::events::{Event, subscribe, unsubscribe};
+
+    let temp = TempDir::new("function-bp");
+    let workspace = temp.path().join("app");
+    fs::create_dir_all(&workspace).unwrap();
+    fs::write(
+        workspace.join("App.csproj"),
+        r#"<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net9.0</TargetFramework>
+  </PropertyGroup>
+</Project>
+"#,
+    )
+    .unwrap();
+    fs::write(
+        workspace.join("NuGet.config"),
+        "<configuration><packageSources><clear /></packageSources></configuration>",
+    )
+    .unwrap();
+    let source = r#"namespace Lib;
+class Greeter {
+    public static void Greet() {
+        System.Console.WriteLine("hi");
+    }
+}
+class Program {
+    static void Main() {
+        Greeter.Greet();
+    }
+}
+"#;
+    fs::write(workspace.join("Greeter.cs"), source).unwrap();
+    let build = Command::new("dotnet")
+        .args(["build", "-c", "Debug", "--nologo", "-v:q"])
+        .current_dir(&workspace)
+        .env("DOTNET_CLI_TELEMETRY_OPTOUT", "1")
+        .output()
+        .expect("dotnet build");
+    assert!(build.status.success(), "dotnet build failed: {build:?}");
+
+    let tools = WorkspaceTools::new(
+        workspace.to_string_lossy().into_owned(),
+        temp.path().join("storage").to_string_lossy().into_owned(),
+    );
+    assert!(tools.grant());
+    tools.debug_upsert_function_breakpoint(FunctionBreakpointSpec {
+        id: None,
+        function_name: "Lib.Greeter.Greet".to_string(),
+        enabled: true,
+        condition: None,
+    });
+
+    let bindings = Arc::new(Mutex::new(Vec::new()));
+    let capture = Arc::clone(&bindings);
+    let subscription = subscribe(move |event| {
+        if let Event::DebugBreakpointsUpdated(update) = event
+            && update.workspace_path.contains("mink-debug-runtime-function-bp-")
+        {
+            *capture.lock().unwrap() = update.bindings.clone();
+        }
+    });
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let mut request =
+        launch_request(&workspace.join("bin/Debug/net9.0/App.dll").to_string_lossy());
+    request.project_path = workspace.join("App.csproj").to_string_lossy().into_owned();
+    request.target_path = request.project_path.clone();
+    request.working_dir = workspace.to_string_lossy().into_owned();
+    request.bundled_debugger_dir = Some(
+        repo_root
+            .join("src/desktop/features/Resources/netcoredbg")
+            .to_string_lossy()
+            .into_owned(),
+    );
+    let result = tools.debug_launch(request);
+    assert!(result.started, "launch failed: {}", result.message);
+    let session_id = result.session_id.expect("session id");
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let location = loop {
+        let resolved = bindings.lock().unwrap().iter().find_map(|binding| {
+            Some((binding.source_path.clone()?, binding.bound_line?))
+        });
+        if resolved.is_some() || Instant::now() >= deadline {
+            break resolved;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    };
+    let snapshot = tools
+        .debug_list_sessions()
+        .into_iter()
+        .find(|session| session.session_id == session_id);
+    tools.debug_stop(session_id);
+    unsubscribe(subscription);
+
+    let snapshot = snapshot.expect("session");
+    assert_eq!(snapshot.stage, DebugSessionStage::Paused, "{snapshot:?}");
+    let (path, line) = location.unwrap_or_else(|| panic!("not resolved: {snapshot:?}"));
+    assert!(path.ends_with("Greeter.cs"), "{path}");
+    assert_eq!(Some(line), snapshot.current_line);
+}
