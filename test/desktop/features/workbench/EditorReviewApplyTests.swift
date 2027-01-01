@@ -89,7 +89,6 @@ struct EditorReviewApplyTests {
             isFocused: true,
             language: model.effectiveLanguage(forDocumentId: documentID)
         )
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.005))
         coordinator.windowDidChange()
         return (coordinator, scrollView)
     }
