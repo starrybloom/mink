@@ -4552,31 +4552,22 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
     }
 
     private func restoreScrollIfNeeded() {
-        guard needsScrollRestore, let scrollView, let session else { return }
-        let textView = session.textView
-        let isAttached = scrollView.documentView === textView
-        // Keep the previous document in place until the deferred swap (#862).
-        // Before the first attach the clip view can still take the saved
-        // logical origin; the deferred attach re-clamps it against layout.
-        if !isAttached, scrollView.documentView != nil { return }
+        guard needsScrollRestore, let scrollView, let session,
+              scrollView.documentView === session.textView else { return }
         let clipView = scrollView.contentView
         let visibleSize = Self.visibleViewportSize(of: clipView)
         guard visibleSize.width > 0 || visibleSize.height > 0 else { return }
+        let textView = session.textView
         let documentSize = textView.frame.size
         let target = session.hasSavedScrollOffset
             ? session.savedScrollOffset
             : NSPoint(x: 0, y: 0)
-        let clamped: NSPoint
-        if isAttached {
-            let maxX = max(0, documentSize.width - visibleSize.width)
-            let maxY = max(0, documentSize.height - visibleSize.height)
-            clamped = NSPoint(
-                x: min(max(0, target.x), maxX),
-                y: min(max(0, target.y), maxY)
-            )
-        } else {
-            clamped = NSPoint(x: max(0, target.x), y: max(0, target.y))
-        }
+        let maxX = max(0, documentSize.width - visibleSize.width)
+        let maxY = max(0, documentSize.height - visibleSize.height)
+        let clamped = NSPoint(
+            x: min(max(0, target.x), maxX),
+            y: min(max(0, target.y), maxY)
+        )
         let targetOrigin = Self.clipOrigin(forLogicalOffset: clamped, in: clipView)
         isApplyingScroll = true
         clipView.scroll(to: targetOrigin)
@@ -4587,9 +4578,7 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         session.hasSavedScrollOffset = true
         lastReportedScrollY = clamped.y
         needsScrollRestore = false
-        if isAttached {
-            isReady = true
-        }
+        isReady = true
     }
 
     // MARK: Cursor/ruler
