@@ -1916,7 +1916,19 @@ public final class DebugController {
 
     public func openBreakpointSettingsPeek(breakpointID: String) {
         guard let record = breakpoints.first(where: { $0.id == breakpointID }) else { return }
+        let path = record.canonicalPath ?? ""
+        let line = record.boundLine ?? record.requestedLine ?? 0
+        guard record.kind == .source, !path.isEmpty, line > 0 else {
+            populateBreakpointPeek(from: record)
+            editingBreakpointError = "This breakpoint has no source location to open."
+            return
+        }
+        onOpenLocation?(path, line, nil)
         populateBreakpointPeek(from: record)
+        let hasInMemorySource = sourceTextForFile?(path) != nil
+        if !hasInMemorySource, !FileManager.default.fileExists(atPath: path) {
+            editingBreakpointError = "The source file for this breakpoint could not be found."
+        }
     }
 
     private func populateBreakpointPeek(from record: SessionBreakpoint) {

@@ -3426,6 +3426,79 @@ struct DebugControllerInspectionTests {
         #expect(controller.editingBreakpointID == nil)
     }
 
+    @Test("breakpoint Conditions opens the source at bound or requested line and reports missing locations (#853)")
+    func breakpointSettingsPeekOpensSource() {
+        let bound = makeBreakpoint(
+            id: "bp-bound",
+            canonicalPath: "/work/OrderService.cs",
+            requestedLine: 25,
+            boundLine: 27,
+            condition: "x > 0",
+            sessionID: 1
+        )
+        let requestedOnly = makeBreakpoint(
+            id: "bp-requested",
+            canonicalPath: "/work/OrderService.cs",
+            requestedLine: 25,
+            boundLine: nil,
+            sessionID: 1
+        )
+        let missing = makeBreakpoint(
+            id: "bp-missing",
+            canonicalPath: "/work/DoesNotExist.cs",
+            requestedLine: 10,
+            boundLine: nil,
+            sessionID: 1
+        )
+        let backend = MockDebugBackend()
+        backend.setSession(makeSnapshot(sessionID: 1, stage: .running))
+        backend.setBreakpoints([bound, requestedOnly, missing])
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        controller.selectSession(sessionID: 1)
+        controller.applyBreakpointUpdate(makeBreakpointEvent(
+            workspacePath: "/work",
+            sessionId: 1,
+            breakpoints: [bound, requestedOnly, missing],
+            warningMessage: nil
+        ))
+        var opened: [(String, UInt32)] = []
+        controller.onOpenLocation = { path, line, _ in opened.append((path, line)) }
+
+        controller.openBreakpointSettingsPeek(breakpointID: "bp-bound")
+        #expect(opened.last?.0 == URL(fileURLWithPath: "/work/OrderService.cs").standardizedFileURL.path)
+        #expect(opened.last?.1 == 27)
+        #expect(controller.editingBreakpointID == "bp-bound")
+        #expect(controller.editingBreakpointLocation?.line == 27)
+        #expect(controller.editingCondition == "x > 0")
+
+        controller.openBreakpointSettingsPeek(breakpointID: "bp-requested")
+        #expect(opened.last?.1 == 25)
+        #expect(controller.editingBreakpointID == "bp-requested")
+        #expect(controller.editingBreakpointLocation?.line == 25)
+
+        controller.openBreakpointSettingsPeek(breakpointID: "bp-missing")
+        #expect(opened.last?.1 == 10)
+        #expect(controller.editingBreakpointID == "bp-missing")
+        #expect(controller.editingBreakpointError?.contains("could not be found") == true)
+
+        let noLocation = makeBreakpoint(
+            id: "bp-no-location",
+            canonicalPath: nil,
+            requestedLine: nil,
+            boundLine: nil,
+            sessionID: 1
+        )
+        backend.setBreakpoints([noLocation])
+        controller.applyBreakpointUpdate(makeBreakpointEvent(
+            workspacePath: "/work", sessionId: nil, breakpoints: [noLocation], warningMessage: nil
+        ))
+        let openedCount = opened.count
+        controller.openBreakpointSettingsPeek(breakpointID: "bp-no-location")
+        #expect(opened.count == openedCount)
+        #expect(controller.editingBreakpointError?.contains("no source location") == true)
+    }
+
     @Test("new function breakpoint dialog validates and submits")
     func newFunctionBreakpointSheet() {
         let backend = MockDebugBackend()
