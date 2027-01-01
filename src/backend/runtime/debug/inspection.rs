@@ -134,12 +134,12 @@ fn stale_error(session_id: u64, stop_generation: u64) -> String {
     )
 }
 
+/// Sentinel for an absent or synthetic (non-adapter) frame in internal APIs.
+pub(crate) const NO_FRAME_ID: i64 = -1;
+
 fn frame_argument(frame_id: i64) -> Option<i64> {
-    if frame_id > 0 {
-        Some(frame_id)
-    } else {
-        None
-    }
+    // DAP frame IDs are non-negative; negative IDs are synthetic collapsed rows.
+    (frame_id >= 0).then_some(frame_id)
 }
 
 fn persist_json_atomic(dir: &Path, file_name: &str, value: &Value) -> Result<(), String> {

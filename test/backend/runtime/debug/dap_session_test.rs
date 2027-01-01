@@ -821,6 +821,33 @@ fn dap_typed_helpers_send_and_parse_expected_payloads() {
 }
 
 #[test]
+fn dap_evaluate_serializes_zero_frame_and_omits_absent_frame_id() {
+    let (client, endpoint) = MockEndpoint::spawn(|request, responder| {
+        responder.respond(
+            request,
+            json!({"result": "1", "type": "int", "variablesReference": 0}),
+        );
+    });
+    client
+        .evaluate("zero", Some(0), Some("watch"))
+        .expect("evaluate zero");
+    client
+        .evaluate("positive", Some(42), Some("watch"))
+        .expect("evaluate positive");
+    client
+        .evaluate("absent", None, Some("repl"))
+        .expect("evaluate absent");
+    assert!(wait_until(
+        || endpoint.requests_of("evaluate").len() == 3,
+        Duration::from_secs(2)
+    ));
+    let requests = endpoint.requests_of("evaluate");
+    assert_eq!(requests[0]["arguments"]["frameId"], 0);
+    assert_eq!(requests[1]["arguments"]["frameId"], 42);
+    assert!(requests[2]["arguments"].get("frameId").is_none());
+}
+
+#[test]
 fn dap_stream_shutdown_sends_disconnect_flag_and_closes() {
     for terminate_debuggee in [false, true] {
         let (client_reader, mut server_writer) = io::pipe().expect("pipe");
@@ -1245,6 +1272,8 @@ struct MockBehavior {
     caps: Value,
     stack_file: String,
     stack_line: i64,
+    stack_frame_id: i64,
+    empty_stack: bool,
     emit_initialized: bool,
     ignore_launch: bool,
     emit_entry_stop: bool,
@@ -1263,6 +1292,8 @@ impl Default for MockBehavior {
             caps: mock_caps_json(),
             stack_file: "/tmp/Program.cs".to_string(),
             stack_line: 10,
+            stack_frame_id: 100,
+            empty_stack: false,
             emit_initialized: true,
             ignore_launch: false,
             emit_entry_stop: false,
@@ -1519,22 +1550,27 @@ fn spawn_mock_bundle() -> (DapClient, MockEndpoint, Arc<Mutex<MockBehavior>>) {
                 json!({"threads": [{"id": 1, "name": "Main Thread"}]}),
             ),
             "stackTrace" => {
-                let (file, line) = {
+                let (file, line, frame_id, empty_stack) = {
                     let guard = behavior_handler.lock().unwrap();
-                    (guard.stack_file.clone(), guard.stack_line)
+                    (
+                        guard.stack_file.clone(),
+                        guard.stack_line,
+                        guard.stack_frame_id,
+                        guard.empty_stack,
+                    )
                 };
-                responder.respond(
-                    request,
-                    json!({
-                        "stackFrames": [{
-                            "id": 100,
-                            "name": "Program.Main()",
-                            "line": line,
-                            "column": 1,
-                            "source": {"path": file, "name": "Program.cs"}
-                        }]
-                    }),
-                );
+                let stack_frames = if empty_stack {
+                    Vec::new()
+                } else {
+                    vec![json!({
+                        "id": frame_id,
+                        "name": "Program.Main()",
+                        "line": line,
+                        "column": 1,
+                        "source": {"path": file, "name": "Program.cs"}
+                    })]
+                };
+                responder.respond(request, json!({"stackFrames": stack_frames}));
             }
             "scopes" => responder.respond(request, json!({"scopes": []})),
             "variables" => responder.respond(request, json!({"variables": []})),
@@ -1870,6 +1906,63 @@ fn session_mock_lifecycle_running_paused_exited_single_terminal() {
     let disconnect = &endpoint.requests_of("disconnect")[0]["arguments"];
     assert_eq!(disconnect["terminateDebuggee"], true);
     endpoint.join();
+}
+
+#[test]
+fn session_stop_preserves_zero_frame_and_omits_negative_or_missing_frames() {
+    let temp = TempDir::new("session-frame-ids");
+    let workspace = temp.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let source_file = workspace.join("Program.cs");
+    std::fs::write(&source_file, "class Program {}\n").unwrap();
+    let manager = Arc::new(DebugSessionManager::new(
+        workspace.to_string_lossy().into_owned(),
+        temp.path().join("storage"),
+    ));
+    let _capture = EventCapture::new(&manager.workspace_path().to_string());
+
+    let cases = [
+        ("zero", 0, false, Some(0)),
+        ("positive", 42, false, Some(42)),
+        ("negative", -1, false, None),
+        ("missing", 100, true, None),
+    ];
+    for (label, frame_id, empty_stack, expected_frame_id) in cases {
+        let (client, endpoint, behavior) = spawn_mock_bundle();
+        {
+            let mut guard = behavior.lock().unwrap();
+            guard.stack_file = source_file.to_string_lossy().into_owned();
+            guard.stack_frame_id = frame_id;
+            guard.empty_stack = empty_stack;
+        }
+        set_launch_queue(&manager, vec![client]);
+        let result = manager.launch_session(sample_launch_request(&workspace));
+        assert!(result.started, "{label}: launch failed: {}", result.message);
+        let session_id = result.session_id.unwrap();
+        wait_for_session(
+            &manager,
+            session_id,
+            |snapshot| snapshot.stage == DebugSessionStage::Running,
+            Duration::from_secs(3),
+        );
+        emit_stopped(&endpoint, &behavior, "breakpoint", 10);
+        let paused = wait_for_session(
+            &manager,
+            session_id,
+            |snapshot| snapshot.stage == DebugSessionStage::Paused,
+            Duration::from_secs(3),
+        );
+        assert_eq!(paused.stop_generation, 1, "{label}");
+        assert_eq!(paused.active_frame_id, expected_frame_id, "{label}");
+        if empty_stack {
+            assert_eq!(paused.current_file, None, "{label}");
+            assert_eq!(paused.current_line, None, "{label}");
+        } else {
+            assert_eq!(paused.current_line, Some(10), "{label}");
+        }
+        assert!(manager.stop_session(session_id).unwrap(), "{label}");
+        endpoint.join();
+    }
 }
 
 #[test]
