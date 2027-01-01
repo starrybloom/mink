@@ -489,7 +489,9 @@ public struct DebugPinnedDataTipCardView: View {
     }
 
     private var dragGesture: some Gesture {
-        DragGesture(minimumDistance: 2)
+        // Global coordinates keep translation equal to pointer travel while the
+        // card's own .offset moves its local coordinate space (#985).
+        DragGesture(minimumDistance: 2, coordinateSpace: .global)
             .onChanged { value in
                 let start = dragStartOffset
                 let proposed = CGPoint(

@@ -711,6 +711,74 @@ struct DebugEditorViewsTests {
         #expect(back == .zero)
     }
 
+    @Test("Dragging a pinned DataTip follows the pointer one-to-one (#985)")
+    func pinnedDataTipDragFollowsPointer() throws {
+        _ = NSApplication.shared
+        if NSApp.activationPolicy() != .regular { NSApp.setActivationPolicy(.regular) }
+        let (controller, _) = makePausedController()
+        controller.pinDataTip(filePath: "/workspace/OrderService.cs", line: 42, expression: "order.Total")
+        let record = try #require(controller.pinnedDataTipsForFile("/workspace/OrderService.cs").first)
+        let baseOrigin = CGPoint(x: 200, y: 100)
+        let viewport = CGSize(width: 800, height: 600)
+        let overlaySize = DebugPinnedDataTipPresentation.overlaySize(collapsed: false)
+        let root = ZStack(alignment: .topLeading) {
+            Color.clear
+            DebugPinnedDataTipCardView(
+                controller: controller,
+                record: record,
+                viewportSize: viewport,
+                baseOrigin: baseOrigin,
+                overlaySize: overlaySize
+            )
+        }
+        .frame(width: 360, height: 200, alignment: .topLeading)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 360, height: 200),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.ignoresMouseEvents = false
+        let hosting = NSHostingView(rootView: root)
+        hosting.frame = NSRect(x: 0, y: 0, width: 360, height: 200)
+        window.contentView = hosting
+        window.setFrameOrigin(NSPoint(x: -3000, y: -3000))
+        window.makeKeyAndOrderFront(nil)
+        defer { window.orderOut(nil); window.close() }
+        window.layoutIfNeeded()
+        hosting.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+
+        let startViewPoint = NSPoint(x: 16, y: hosting.isFlipped ? 13 : 200 - 13)
+        let startWindowPoint = hosting.convert(startViewPoint, to: nil)
+        func event(_ type: NSEvent.EventType, dx: CGFloat, number: Int) throws -> NSEvent {
+            let location = NSPoint(x: startWindowPoint.x + dx, y: startWindowPoint.y)
+            return try #require(NSEvent.mouseEvent(
+                with: type,
+                location: location,
+                modifierFlags: [],
+                timestamp: Double(number) * 0.01,
+                windowNumber: window.windowNumber,
+                context: nil,
+                eventNumber: number,
+                clickCount: 1,
+                pressure: 1
+            ))
+        }
+        window.sendEvent(try event(.leftMouseDown, dx: 0, number: 1))
+        for step in 1...10 {
+            window.sendEvent(try event(.leftMouseDragged, dx: CGFloat(step) * 10, number: step + 1))
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.005))
+        }
+        window.sendEvent(try event(.leftMouseUp, dx: 100, number: 12))
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        let updated = try #require(controller.pinnedDataTipsForFile("/workspace/OrderService.cs").first)
+        #expect(abs(updated.offsetX - 100) < 1.5, "card moved \(updated.offsetX) pt for 100 pt pointer travel")
+        #expect(abs(updated.offsetY) < 1.5)
+    }
+
     // MARK: - 9. AI Context Preview & Agent Context Host (#142)
 
     @Test("AI Context Preview classifies origin, toggles opt-in locals, disables send when stale or unconfigured, and hands off cleanly")
