@@ -777,8 +777,23 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
         }
     }
 
-    func addCustomExceptionRule(exceptionType: String) -> [ExceptionRule] {
+    var addExceptionError: String? {
+        get { locked { addExceptionErrorStorage } }
+        set { locked { addExceptionErrorStorage = newValue } }
+    }
+    func setExceptionCategory(category: String, breakWhenThrown: Bool, breakOnUserUnhandled: Bool) -> [ExceptionRule] {
         locked {
+            for index in exceptionRulesStorage.indices where exceptionRulesStorage[index].category == category {
+                exceptionRulesStorage[index].breakWhenThrown = breakWhenThrown
+                exceptionRulesStorage[index].breakOnUserUnhandled = breakOnUserUnhandled
+            }
+            return exceptionRulesStorage
+        }
+    }
+
+    func addCustomExceptionRule(exceptionType: String) -> (rules: [ExceptionRule], errorMessage: String?) {
+        locked {
+            if let error = addExceptionErrorStorage { return (exceptionRulesStorage, error) }
             addCustomExceptionRuleCallsStorage.append(exceptionType)
             if !exceptionRulesStorage.contains(where: { $0.exceptionType == exceptionType }) {
                 exceptionRulesStorage.append(
@@ -790,7 +805,7 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
                     )
                 )
             }
-            return exceptionRulesStorage
+            return (exceptionRulesStorage, nil)
         }
     }
 
@@ -1171,6 +1186,7 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
     private var pinnedDataTipsStorage: [PinnedDataTipRecord] = []
     private var pinDatatipMethodsStorage: [String?] = []
     var pinDatatipMethods: [String?] { locked { pinDatatipMethodsStorage } }
+    private var addExceptionErrorStorage: String?
     private var listPinnedCallsStorage: [PinnedListCall] = []
     private var pinDatatipCallsStorage: [(String, UInt32, String)] = []
     private var unpinDatatipCallsStorage: [String] = []
@@ -5879,5 +5895,33 @@ struct DebugPinScopeTests {
         controller.pinDataTip(filePath: "/work/Other.cs", line: 3, expression: "x")
         await settleMainActor()
         #expect(backend.pinDatatipMethods == [makeFrame().methodSignature, nil])
+    }
+}
+
+@Suite("Exception settings and helper state (#846, #869)")
+@MainActor
+struct DebugExceptionStateTests {
+    @Test("Unknown capabilities leave rules editable with no banner")
+    func unknownCapabilities() {
+        let unknown = ExceptionCapabilities(
+            supportsThrown: false, supportsUserUnhandled: false, supportsPerTypeFilters: false,
+            explanation: "", isKnown: false)
+        #expect(DebugExceptionSettingsSupport.canToggleThrown(unknown))
+        #expect(DebugExceptionSettingsSupport.canAddCustomExceptions(unknown))
+        #expect(DebugExceptionSettingsSupport.capabilityBannerMessage(for: unknown) == nil)
+    }
+
+    @Test("A refused custom type reports why")
+    func refusedType() async {
+        let backend = MockDebugBackend()
+        backend.addExceptionError = "Invalid exception type name."
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        defer { controller.detachBackend() }
+        var added: Bool?
+        controller.addCustomExceptionRule("My App.Bad") { added = $0 }
+        await settleMainActor()
+        #expect(added == false)
+        #expect(controller.exceptionAddError == "Invalid exception type name.")
     }
 }

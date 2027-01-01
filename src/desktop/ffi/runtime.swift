@@ -1112,9 +1112,10 @@ public protocol WorkspaceToolsProtocol: AnyObject, Sendable {
     func close() 
     
     /**
-     * Adds a custom exception rule.
+     * Adds a custom exception rule, returning the current rules and an
+     * optional validation error when the name is invalid or duplicated.
      */
-    func debugAddCustomExceptionRule(exceptionType: String)  -> [ExceptionRule]
+    func debugAddCustomExceptionRule(exceptionType: String)  -> ExceptionRuleUpdateResult
     
     /**
      * Adds a watch expression.
@@ -1203,7 +1204,8 @@ public protocol WorkspaceToolsProtocol: AnyObject, Sendable {
     
     /**
      * Reports exception filter capabilities for a session (or no active
-     * session when unspecified).
+     * session when unspecified). `is_known` stays false while no session is
+     * available or before the adapter has answered initialize.
      */
     func debugExceptionCapabilities(sessionId: UInt64?)  -> ExceptionCapabilities
     
@@ -1405,6 +1407,12 @@ public protocol WorkspaceToolsProtocol: AnyObject, Sendable {
      * Starts or stops opt-in CPU profiling for a session.
      */
     func debugSetCpuProfiling(sessionId: UInt64, enabled: Bool)  -> Bool
+    
+    /**
+     * Sets both break flags on every exception rule in one category and
+     * pushes changes to live sessions (#846).
+     */
+    func debugSetExceptionCategory(category: String, breakWhenThrown: Bool, breakOnUserUnhandled: Bool)  -> [ExceptionRule]
     
     /**
      * Updates one exception rule and pushes changes to live sessions.
@@ -1812,10 +1820,11 @@ open func close()  {try! rustCall() {
 }
     
     /**
-     * Adds a custom exception rule.
+     * Adds a custom exception rule, returning the current rules and an
+     * optional validation error when the name is invalid or duplicated.
      */
-open func debugAddCustomExceptionRule(exceptionType: String) -> [ExceptionRule]  {
-    return try!  FfiConverterSequenceTypeExceptionRule.lift(try! rustCall() {
+open func debugAddCustomExceptionRule(exceptionType: String) -> ExceptionRuleUpdateResult  {
+    return try!  FfiConverterTypeExceptionRuleUpdateResult_lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_mink_runtime_fn_method_workspacetools_debug_add_custom_exception_rule(
             self.uniffiCloneHandle(),
@@ -2048,7 +2057,8 @@ open func debugEvaluateQuickWatch(sessionId: UInt64, stopGeneration: UInt64, fra
     
     /**
      * Reports exception filter capabilities for a session (or no active
-     * session when unspecified).
+     * session when unspecified). `is_known` stays false while no session is
+     * available or before the adapter has answered initialize.
      */
 open func debugExceptionCapabilities(sessionId: UInt64?) -> ExceptionCapabilities  {
     return try!  FfiConverterTypeExceptionCapabilities_lift(try! rustCall() {
@@ -2602,6 +2612,22 @@ open func debugSetCpuProfiling(sessionId: UInt64, enabled: Bool) -> Bool  {
             self.uniffiCloneHandle(),
         FfiConverterUInt64.lower(sessionId),
         FfiConverterBool.lower(enabled),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Sets both break flags on every exception rule in one category and
+     * pushes changes to live sessions (#846).
+     */
+open func debugSetExceptionCategory(category: String, breakWhenThrown: Bool, breakOnUserUnhandled: Bool) -> [ExceptionRule]  {
+    return try!  FfiConverterSequenceTypeExceptionRule.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_set_exception_category(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(category),
+        FfiConverterBool.lower(breakWhenThrown),
+        FfiConverterBool.lower(breakOnUserUnhandled),uniffiCallStatus
     )
 })
 }
@@ -7096,6 +7122,11 @@ public func FfiConverterTypeDotnetWorkspaceTargets_lift(_ buf: RustBuffer) throw
  * Adapter capability summary for exception filters.
  */
 public struct ExceptionCapabilities: Equatable, Hashable {
+    /**
+     * False while no session exists or before the adapter has initialised;
+     * callers must not treat unknown as unsupported while this is false.
+     */
+    public var isKnown: Bool
     public var supportsThrown: Bool
     public var supportsUserUnhandled: Bool
     public var supportsPerTypeFilters: Bool
@@ -7103,7 +7134,12 @@ public struct ExceptionCapabilities: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(supportsThrown: Bool, supportsUserUnhandled: Bool, supportsPerTypeFilters: Bool, explanation: String) {
+    public init(
+        /**
+         * False while no session exists or before the adapter has initialised;
+         * callers must not treat unknown as unsupported while this is false.
+         */isKnown: Bool = true, supportsThrown: Bool, supportsUserUnhandled: Bool, supportsPerTypeFilters: Bool, explanation: String) {
+        self.isKnown = isKnown
         self.supportsThrown = supportsThrown
         self.supportsUserUnhandled = supportsUserUnhandled
         self.supportsPerTypeFilters = supportsPerTypeFilters
@@ -7126,6 +7162,7 @@ public struct FfiConverterTypeExceptionCapabilities: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ExceptionCapabilities {
         return
             try ExceptionCapabilities(
+                isKnown: FfiConverterBool.read(from: &buf), 
                 supportsThrown: FfiConverterBool.read(from: &buf), 
                 supportsUserUnhandled: FfiConverterBool.read(from: &buf), 
                 supportsPerTypeFilters: FfiConverterBool.read(from: &buf), 
@@ -7134,6 +7171,7 @@ public struct FfiConverterTypeExceptionCapabilities: FfiConverterRustBuffer {
     }
 
     public static func write(_ value: ExceptionCapabilities, into buf: inout [UInt8]) {
+        FfiConverterBool.write(value.isKnown, into: &buf)
         FfiConverterBool.write(value.supportsThrown, into: &buf)
         FfiConverterBool.write(value.supportsUserUnhandled, into: &buf)
         FfiConverterBool.write(value.supportsPerTypeFilters, into: &buf)
@@ -7320,6 +7358,64 @@ public func FfiConverterTypeExceptionRule_lift(_ buf: RustBuffer) throws -> Exce
 #endif
 @Sendable public func FfiConverterTypeExceptionRule_lower(_ value: ExceptionRule) -> RustBuffer {
     return FfiConverterTypeExceptionRule.lower(value)
+}
+
+
+/**
+ * Result of adding a custom exception rule (#846). On failure the current
+ * rules are still returned along with an error message.
+ */
+public struct ExceptionRuleUpdateResult: Equatable, Hashable {
+    public var rules: [ExceptionRule]
+    public var errorMessage: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(rules: [ExceptionRule], errorMessage: String?) {
+        self.rules = rules
+        self.errorMessage = errorMessage
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ExceptionRuleUpdateResult: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeExceptionRuleUpdateResult: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ExceptionRuleUpdateResult {
+        return
+            try ExceptionRuleUpdateResult(
+                rules: FfiConverterSequenceTypeExceptionRule.read(from: &buf), 
+                errorMessage: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ExceptionRuleUpdateResult, into buf: inout [UInt8]) {
+        FfiConverterSequenceTypeExceptionRule.write(value.rules, into: &buf)
+        FfiConverterOptionString.write(value.errorMessage, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeExceptionRuleUpdateResult_lift(_ buf: RustBuffer) throws -> ExceptionRuleUpdateResult {
+    return try FfiConverterTypeExceptionRuleUpdateResult.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeExceptionRuleUpdateResult_lower(_ value: ExceptionRuleUpdateResult) -> RustBuffer {
+    return FfiConverterTypeExceptionRuleUpdateResult.lower(value)
 }
 
 

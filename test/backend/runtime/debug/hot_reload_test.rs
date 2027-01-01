@@ -508,7 +508,9 @@ fn hot_reload_requires_running_and_does_not_queue_during_pause() {
     let baseline_text = fs::read_to_string(&program_path).unwrap();
     let updated_v2 = baseline_text.replace("return \"V1\";", "return \"V2\";");
     let updated_v3 = baseline_text.replace("return \"V1\";", "return \"V3\";");
-    let hot_reload_dir = bundled_hot_reload_dir();
+    let Some(hot_reload_dir) = bundled_hot_reload_dir() else {
+        return;
+    };
     let session = HotReloadSession::new();
 
     // No hook/process is connected for session 50: a non-running check must
@@ -666,7 +668,9 @@ fn hot_reload_reports_uncertain_when_the_acknowledgement_is_lost() {
     let program_path_string = program_path.to_string_lossy().into_owned();
     let baseline_text = fs::read_to_string(&program_path).unwrap();
     let updated_text = baseline_text.replace("return \"V1\";", "return \"V2\";");
-    let hot_reload_dir = bundled_hot_reload_dir();
+    let Some(hot_reload_dir) = bundled_hot_reload_dir() else {
+        return;
+    };
     let session = Arc::new(HotReloadSession::new());
     let env = session
         .prepare_launch_environment(
@@ -751,7 +755,9 @@ fn hot_reload_reports_applied_when_acknowledged_before_a_stop() {
     let program_path_string = program_path.to_string_lossy().into_owned();
     let baseline_text = fs::read_to_string(&program_path).unwrap();
     let updated_text = baseline_text.replace("return \"V1\";", "return \"V2\";");
-    let hot_reload_dir = bundled_hot_reload_dir();
+    let Some(hot_reload_dir) = bundled_hot_reload_dir() else {
+        return;
+    };
     let session = Arc::new(HotReloadSession::new());
     let env = session
         .prepare_launch_environment(
@@ -890,7 +896,7 @@ fn edited(path: &Path, from: &str, to: &str) -> HotReloadSourceFile {
 fn prepare_solution(session: &HotReloadSession, id: u64, project: &Path, program: &Path) -> Vec<mink_runtime::debug::model::DebugEnvVar> {
     let (project, program) = (project.to_path_buf(), program.to_path_buf());
     session
-        .prepare_launch_modules(id, &bundled_hot_reload_dir(), move || {
+        .prepare_launch_modules(id, &bundled_hot_reload_dir().expect("callers skip when unprovisioned"), move || {
             load_project_modules(&project, &program, "Debug", Some("net9.0"))
         })
         .expect("prepare solution")
@@ -898,6 +904,9 @@ fn prepare_solution(session: &HotReloadSession, id: u64, project: &Path, program
 
 #[test]
 fn live_referenced_libraries_reload_atomically_and_repeatedly() {
+    if bundled_hot_reload_dir().is_none() {
+        return;
+    }
     let temp = TempDir::new("solution");
     let (project, program) = build_solution(&temp);
     let session = HotReloadSession::new();
@@ -960,6 +969,9 @@ fn live_referenced_libraries_reload_atomically_and_repeatedly() {
 
 #[test]
 fn a_rejected_second_module_reports_a_partial_update_and_turns_hot_reload_off() {
+    if bundled_hot_reload_dir().is_none() {
+        return;
+    }
     let temp = TempDir::new("partial");
     let (project, program) = build_solution(&temp);
     let session = HotReloadSession::new();

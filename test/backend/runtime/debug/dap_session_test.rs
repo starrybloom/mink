@@ -4261,3 +4261,182 @@ fn launch_arguments_apply_profile_application_url_as_aspnetcore_urls_unless_expl
     );
     let _ = second_manager.stop_session(second_id);
 }
+
+#[test]
+fn exception_capabilities_known_at_running_and_global_category_syncs_global_filter() {
+    let temp = TempDir::new("exception-caps-running");
+    let workspace = temp.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let source_file = workspace.join("Program.cs");
+    std::fs::write(&source_file, "class Program {}\n").unwrap();
+    let manager = Arc::new(DebugSessionManager::new(
+        workspace.to_string_lossy().into_owned(),
+        temp.path().join("storage"),
+    ));
+    let (client, endpoint, behavior) = spawn_mock_bundle();
+    behavior.lock().unwrap().stack_file = source_file.to_string_lossy().into_owned();
+    behavior.lock().unwrap().caps = json!({
+        "supportsConfigurationDoneRequest": true,
+        "supportsExceptionFilterOptions": false,
+        "exceptionBreakpointFilters": [
+            {"filter": "user-unhandled", "label": "user-unhandled"},
+            {"filter": "all", "label": "all"}
+        ]
+    });
+    set_launch_queue(&manager, vec![client]);
+    let result = manager.launch_session(sample_launch_request(&workspace));
+    assert!(result.started, "launch failed: {}", result.message);
+    let session_id = result.session_id.unwrap();
+    wait_for_session(
+        &manager,
+        session_id,
+        |snapshot| snapshot.stage == DebugSessionStage::Running,
+        Duration::from_secs(3),
+    );
+    // Capabilities are known as soon as the session is running, before any pause.
+    let known = manager
+        .get_session(session_id)
+        .unwrap()
+        .known_capabilities()
+        .expect("capabilities known at running before first pause");
+    assert!(!known.supports_exception_filter_options);
+    let capabilities = {
+        let store = manager.exception_settings();
+        let store = store.lock().unwrap();
+        store.compute_capabilities(&known)
+    };
+    assert!(capabilities.is_known);
+    assert!(capabilities.supports_thrown);
+    assert!(capabilities.supports_user_unhandled);
+    assert!(!capabilities.supports_per_type_filters);
+
+    let rules = manager.set_exception_category(
+        "Common Language Runtime Exceptions",
+        true,
+        false,
+    );
+    assert!(!rules.is_empty());
+    assert!(rules
+        .iter()
+        .all(|rule| rule.break_when_thrown && !rule.break_on_user_unhandled));
+    assert!(wait_until(
+        || {
+            endpoint
+                .requests_of("setExceptionBreakpoints")
+                .last()
+                .is_some_and(|request| {
+                    request["arguments"]["filters"]
+                        .as_array()
+                        .is_some_and(|filters| filters.iter().any(|value| value == "all"))
+                })
+        },
+        Duration::from_secs(3)
+    ));
+    let latest = endpoint
+        .requests_of("setExceptionBreakpoints")
+        .last()
+        .cloned()
+        .unwrap();
+    assert!(latest["arguments"]
+        .get("filterOptions")
+        .and_then(Value::as_array)
+        .is_none_or(Vec::is_empty));
+    let _ = manager.stop_session(session_id);
+
+    // Unsupported adapter: known capabilities report no exception filters, while
+    // saved rules remain editable and persist for later sessions.
+    let unsupported_manager = Arc::new(DebugSessionManager::new(
+        workspace.to_string_lossy().into_owned(),
+        temp.path().join("unsupported-storage"),
+    ));
+    let (unsupported_client, _unsupported_endpoint, unsupported_behavior) = spawn_mock_bundle();
+    unsupported_behavior.lock().unwrap().stack_file =
+        source_file.to_string_lossy().into_owned();
+    unsupported_behavior.lock().unwrap().caps = json!({
+        "supportsConfigurationDoneRequest": true
+    });
+    set_launch_queue(&unsupported_manager, vec![unsupported_client]);
+    let result = unsupported_manager.launch_session(sample_launch_request(&workspace));
+    assert!(result.started);
+    let unsupported_id = result.session_id.unwrap();
+    wait_for_session(
+        &unsupported_manager,
+        unsupported_id,
+        |snapshot| snapshot.stage == DebugSessionStage::Running,
+        Duration::from_secs(3),
+    );
+    let unsupported_caps = unsupported_manager
+        .get_session(unsupported_id)
+        .unwrap()
+        .known_capabilities()
+        .expect("unsupported adapter capabilities still known");
+    let computed = {
+        let store = unsupported_manager.exception_settings();
+        let store = store.lock().unwrap();
+        store.compute_capabilities(&unsupported_caps)
+    };
+    assert!(computed.is_known);
+    assert!(!computed.supports_thrown);
+    assert!(!computed.supports_user_unhandled);
+    assert!(!computed.supports_per_type_filters);
+    assert!(computed.explanation.to_lowercase().contains("not support"));
+    let edited = unsupported_manager
+        .set_exception_rule("System.NullReferenceException", true, false)
+        .expect("rules remain editable with unsupported adapter");
+    assert!(edited.break_when_thrown);
+    let _ = unsupported_manager.stop_session(unsupported_id);
+}
+
+#[test]
+fn persisted_exception_rules_are_applied_to_the_next_launch() {
+    let temp = TempDir::new("exception-persist-launch");
+    let workspace = temp.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let source_file = workspace.join("Program.cs");
+    std::fs::write(&source_file, "class Program {}\n").unwrap();
+    let storage = temp.path().join("storage");
+    {
+        let idle_manager = DebugSessionManager::new(
+            workspace.to_string_lossy().into_owned(),
+            &storage,
+        );
+        idle_manager
+            .set_exception_rule("System.NullReferenceException", true, false)
+            .expect("persist rule while idle");
+    }
+    let manager = Arc::new(DebugSessionManager::new(
+        workspace.to_string_lossy().into_owned(),
+        &storage,
+    ));
+    let (client, endpoint, behavior) = spawn_mock_bundle();
+    behavior.lock().unwrap().stack_file = source_file.to_string_lossy().into_owned();
+    set_launch_queue(&manager, vec![client]);
+    let result = manager.launch_session(sample_launch_request(&workspace));
+    assert!(result.started);
+    let session_id = result.session_id.unwrap();
+    wait_for_session(
+        &manager,
+        session_id,
+        |snapshot| snapshot.stage == DebugSessionStage::Running,
+        Duration::from_secs(3),
+    );
+    assert!(wait_until(
+        || {
+            endpoint
+                .requests_of("setExceptionBreakpoints")
+                .last()
+                .is_some_and(|request| {
+                    request["arguments"]["filterOptions"]
+                        .as_array()
+                        .is_some_and(|options| {
+                            options.iter().any(|option| {
+                                option["filterId"] == "all"
+                                    && option["condition"] == "System.NullReferenceException"
+                            })
+                        })
+                })
+        },
+        Duration::from_secs(3)
+    ));
+    let _ = manager.stop_session(session_id);
+}

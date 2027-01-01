@@ -250,6 +250,10 @@ public final class DebugController {
     }
 
     public private(set) var activeExceptionHelper: ExceptionHelperInfo?
+    /// Why the last custom exception type was refused.
+    public var exceptionAddError: String?
+    /// The stop whose helper each session's user dismissed (#869).
+    @ObservationIgnored private var dismissedExceptionStops: [UInt64: UInt64] = [:]
     public var selectedInnerExceptionIndex: Int?
 
     // MARK: - Threads, call stack, variables, watches (#123–#125)
@@ -733,6 +737,8 @@ public final class DebugController {
         exceptionRules = []
         exceptionCapabilities = nil
         activeExceptionHelper = nil
+        exceptionAddError = nil
+        dismissedExceptionStops.removeAll()
         selectedInnerExceptionIndex = nil
         watches = []
         pinnedDataTips = []
@@ -1086,10 +1092,24 @@ public final class DebugController {
                 clearRunningAppRequirement(for: snapshot.sessionId)
                 clearRunningRequiredResult(for: snapshot.sessionId)
             }
+            if snapshot.stage.isTerminal {
+                exceptionCapabilities = nil
+            } else if snapshot.stage == .running && exceptionCapabilities?.isKnown != true {
+                // The adapter has initialised by now; ask once instead of waiting for a pause (#846).
+                refreshExceptionCapabilities(sessionID: snapshot.sessionId)
+            }
+        }
+    }
+
+    private func refreshExceptionCapabilities(sessionID: UInt64) {
+        perform(.inspection(sessionID), { $0.exceptionCapabilities(sessionID: sessionID) }) { controller, loaded in
+            guard controller.activeSessionID == sessionID else { return }
+            controller.exceptionCapabilities = loaded
         }
     }
 
     private func handleExceptionPaused(_ info: ExceptionHelperInfo) {
+        guard dismissedExceptionStops[info.sessionId] != info.stopGeneration else { return }
         updateCache(info.sessionId) { $0.exceptionHelper = info }
         if info.sessionId == activeSessionID {
             if let session = activeSession {
@@ -2122,10 +2142,53 @@ public final class DebugController {
         }
     }
 
-    public func addCustomExceptionRule(_ exceptionType: String) {
+    /// `completion` gets false when the type was refused, with the reason in `exceptionAddError`.
+    public func addCustomExceptionRule(_ exceptionType: String, completion: @escaping @MainActor (Bool) -> Void = { _ in }) {
         let trimmed = exceptionType.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        mutateExceptionRules { $0.addCustomExceptionRule(exceptionType: trimmed) }
+        exceptionAddError = nil
+        perform(.workspace, { $0.addCustomExceptionRule(exceptionType: trimmed) }) { controller, result in
+            controller.exceptionRules = result.rules
+            controller.exceptionAddError = result.errorMessage
+            completion(result.errorMessage == nil)
+        }
+    }
+
+    /// A category checkbox on an adapter without per-type filters sets every rule in it (#846).
+    public func setExceptionCategory(_ category: String, breakWhenThrown: Bool, breakOnUserUnhandled: Bool) {
+        mutateExceptionRules(syncingHelpers: true) {
+            $0.setExceptionCategory(
+                category: category,
+                breakWhenThrown: breakWhenThrown,
+                breakOnUserUnhandled: breakOnUserUnhandled
+            )
+        }
+    }
+
+    /// Restoring or removing rules changes what an open or cached helper's checkbox should say.
+    private func syncExceptionHelpers() {
+        func enabled(_ type: String) -> Bool {
+            exceptionRules.first { $0.exceptionType == type }?.breakWhenThrown ?? false
+        }
+        if var helper = activeExceptionHelper {
+            helper.breakWhenThrownEnabled = enabled(helper.exceptionType)
+            activeExceptionHelper = helper
+        }
+        for sessionID in Array(sessionCaches.keys) {
+            guard var helper = sessionCaches[sessionID]?.exceptionHelper else { continue }
+            helper.breakWhenThrownEnabled = enabled(helper.exceptionType)
+            updateCache(sessionID) { $0.exceptionHelper = helper }
+        }
+    }
+
+    private func mutateExceptionRules(
+        syncingHelpers: Bool,
+        _ work: @escaping @Sendable (any DebugBackend) -> [ExceptionRule]
+    ) {
+        perform(.workspace, work) { controller, rules in
+            controller.exceptionRules = rules
+            if syncingHelpers { controller.syncExceptionHelpers() }
+        }
     }
 
     private func mutateExceptionRules(_ work: @escaping @Sendable (any DebugBackend) -> [ExceptionRule]) {
@@ -2133,11 +2196,11 @@ public final class DebugController {
     }
 
     public func removeCustomExceptionRule(_ exceptionType: String) {
-        mutateExceptionRules { $0.removeCustomExceptionRule(exceptionType: exceptionType) }
+        mutateExceptionRules(syncingHelpers: true) { $0.removeCustomExceptionRule(exceptionType: exceptionType) }
     }
 
     public func restoreDefaultExceptionRules() {
-        mutateExceptionRules { $0.restoreDefaultExceptionRules() }
+        mutateExceptionRules(syncingHelpers: true) { $0.restoreDefaultExceptionRules() }
     }
 
     public func toggleBreakWhenActiveExceptionThrown() {
@@ -2159,6 +2222,10 @@ public final class DebugController {
     }
 
     public func dismissExceptionHelper() {
+        if let helper = activeExceptionHelper {
+            dismissedExceptionStops[helper.sessionId] = helper.stopGeneration
+            updateCache(helper.sessionId) { $0.exceptionHelper = nil }
+        }
         activeExceptionHelper = nil
         selectedInnerExceptionIndex = nil
     }
@@ -2332,7 +2399,7 @@ public final class DebugController {
                 selectedInnerExceptionIndex = nil
                 return false
             }
-            return session.stopReason == .exception
+            return session.stopReason == .exception && dismissedExceptionStops[sessionID] != stopGeneration
         }()
         if !shouldFetchExceptionHelper,
            session.stopReason != .exception,
