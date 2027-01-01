@@ -2258,8 +2258,11 @@ mod stop_inspection_tests {
         let events = lock(&state.timeline_store)
             .query(session_id, None, None, None)
             .events;
-        let linked = events.last().unwrap();
-        assert_eq!(linked.memory_snapshot_id, Some(4));
+        // The stop's own event may be recorded after this one (#992).
+        let linked = events
+            .iter()
+            .find(|event| event.memory_snapshot_id == Some(4))
+            .expect("memory snapshot event");
         assert_eq!(linked.snapshot_id, None);
     }
 
