@@ -252,7 +252,7 @@ fn raw_exception_info(info: DapExceptionInfo) -> RawDapExceptionInfo {
         type_name,
         message: field("message").or(info.description),
         stack_trace: field("stackTrace"),
-        inner_exception: parse_inner_exception(details.get("innerException")),
+        inner_exceptions: parse_inner_exceptions(details.get("innerException")),
     };
     if raw.message.is_none() {
         raw.message = raw.description.clone();
@@ -260,33 +260,18 @@ fn raw_exception_info(info: DapExceptionInfo) -> RawDapExceptionInfo {
     raw
 }
 
-fn parse_inner_exception(value: Option<&serde_json::Value>) -> Option<Box<RawDapExceptionInfo>> {
-    match value? {
-        serde_json::Value::Array(items) => {
-            let mut chain: Option<Box<RawDapExceptionInfo>> = None;
-            for item in items {
-                let Some(next) = parse_exception_detail(item) else {
-                    continue;
-                };
-                chain = Some(match chain {
-                    None => next,
-                    Some(mut head) => {
-                        let mut tail: &mut RawDapExceptionInfo = &mut head;
-                        while tail.inner_exception.is_some() {
-                            tail = tail
-                                .inner_exception
-                                .as_mut()
-                                .expect("inner_exception checked above");
-                        }
-                        tail.inner_exception = Some(next);
-                        head
-                    }
-                });
-            }
-            chain
-        }
-        serde_json::Value::Object(_) => parse_exception_detail(value?),
-        _ => None,
+fn parse_inner_exceptions(
+    value: Option<&serde_json::Value>,
+) -> Vec<Box<RawDapExceptionInfo>> {
+    match value {
+        Some(serde_json::Value::Array(items)) => items
+            .iter()
+            .filter_map(parse_exception_detail)
+            .collect(),
+        Some(serde_json::Value::Object(_)) => parse_exception_detail(value.expect("object checked"))
+            .into_iter()
+            .collect(),
+        _ => Vec::new(),
     }
 }
 
@@ -314,7 +299,7 @@ fn parse_exception_detail(value: &serde_json::Value) -> Option<Box<RawDapExcepti
         type_name,
         message: field("message").or(description),
         stack_trace: field("stackTrace"),
-        inner_exception: parse_inner_exception(value.get("innerException")),
+        inner_exceptions: parse_inner_exceptions(value.get("innerException")),
     }))
 }
 
@@ -2069,13 +2054,17 @@ mod stop_inspection_tests {
             }),
         };
         let raw = raw_exception_info(info);
-        let mut messages = Vec::new();
-        let mut current = raw.inner_exception.as_deref();
-        while let Some(inner) = current {
-            messages.push(inner.message.clone().unwrap_or_default());
-            current = inner.inner_exception.as_deref();
-        }
-        assert_eq!(messages, vec!["one", "nested", "two", "three"]);
+        assert_eq!(raw.inner_exceptions.len(), 3);
+        assert_eq!(raw.inner_exceptions[0].message.as_deref(), Some("one"));
+        assert_eq!(raw.inner_exceptions[0].inner_exceptions.len(), 1);
+        assert_eq!(
+            raw.inner_exceptions[0].inner_exceptions[0]
+                .message
+                .as_deref(),
+            Some("nested")
+        );
+        assert_eq!(raw.inner_exceptions[1].message.as_deref(), Some("two"));
+        assert_eq!(raw.inner_exceptions[2].message.as_deref(), Some("three"));
     }
 
 }

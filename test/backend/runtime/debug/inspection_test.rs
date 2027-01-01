@@ -1561,7 +1561,7 @@ fn raw_exception(
         type_name: type_name.map(str::to_string),
         message: message.map(str::to_string),
         stack_trace: stack_trace.map(str::to_string),
-        inner_exception: inner.map(Box::new),
+        inner_exceptions: inner.into_iter().map(Box::new).collect(),
     }
 }
 
@@ -1687,6 +1687,38 @@ fn build_exception_helper_handles_partial_adapter_and_raw_fallback() {
     assert!(fallback.failure_detail.is_none());
     assert_eq!(fallback.exception_variables_ref, 0);
     assert!(fallback.inner_exceptions.is_empty());
+}
+
+#[test]
+fn build_exception_helper_raw_fallback_keeps_all_sibling_inner_exceptions() {
+    let mut raw = raw_exception(
+        "System.AggregateException",
+        Some("System.AggregateException"),
+        Some("Aggregate"),
+        None,
+        None,
+        None,
+    );
+    raw.inner_exceptions = (1..=12)
+        .map(|index| {
+            Box::new(raw_exception(
+                "System.Exception",
+                Some("System.Exception"),
+                Some(&format!("inner {index}")),
+                None,
+                None,
+                None,
+            ))
+        })
+        .collect();
+    let mock = MockDapInspector::new(1);
+    mock.set_exception_info(Ok(Some(raw)));
+    mock.set_evaluate_error("$exception", "not supported by adapter");
+    let helper =
+        build_exception_helper(1, 1, 2, 3, None, None, &|_| false, &mock).unwrap();
+    assert_eq!(helper.inner_exceptions.len(), 12);
+    assert_eq!(helper.inner_exceptions[0].message, "inner 1");
+    assert_eq!(helper.inner_exceptions[11].message, "inner 12");
 }
 
 #[test]

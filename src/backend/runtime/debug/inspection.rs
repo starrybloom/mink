@@ -78,7 +78,7 @@ pub struct RawDapExceptionInfo {
     pub type_name: Option<String>,
     pub message: Option<String>,
     pub stack_trace: Option<String>,
-    pub inner_exception: Option<Box<RawDapExceptionInfo>>,
+    pub inner_exceptions: Vec<Box<RawDapExceptionInfo>>,
 }
 
 /// Low-level debug-adapter operations used by inspection features.
@@ -2504,19 +2504,22 @@ fn collect_raw_inner_exceptions(
     if depth >= MAX_INNER_EXCEPTION_DEPTH || out.len() >= MAX_INNER_EXCEPTION_SUMMARIES {
         return;
     }
-    let Some(inner) = &info.inner_exception else {
-        return;
-    };
-    out.push(InnerExceptionSummary {
-        exception_type: raw_exception_type(inner),
-        message: raw_exception_message(inner),
-        stack_trace: inner
-            .stack_trace
-            .clone()
-            .filter(|stack| !stack.trim().is_empty()),
-        variables_reference: 0,
-    });
-    collect_raw_inner_exceptions(inner, out, depth + 1);
+    for inner in &info.inner_exceptions {
+        if out.len() >= MAX_INNER_EXCEPTION_SUMMARIES {
+            break;
+        }
+        out.push(InnerExceptionSummary {
+            exception_type: raw_exception_type(inner),
+            message: raw_exception_message(inner),
+            stack_trace: inner
+                .stack_trace
+                .clone()
+                .filter(|stack| !stack.trim().is_empty()),
+            variables_reference: 0,
+        });
+        // Siblings stay at the same depth; only nested children consume depth.
+        collect_raw_inner_exceptions(inner, out, depth + 1);
+    }
 }
 
 fn is_inner_exception_name(name: &str) -> bool {

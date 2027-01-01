@@ -279,6 +279,7 @@ pub struct ExceptionRuleUpdateResult {
 pub struct ExceptionCapabilities {
     /// False while no session exists or before the adapter has initialised;
     /// callers must not treat unknown as unsupported while this is false.
+    #[uniffi(default = true)]
     pub is_known: bool,
     pub supports_thrown: bool,
     pub supports_user_unhandled: bool,

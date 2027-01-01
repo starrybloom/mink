@@ -6543,7 +6543,7 @@ public struct ExceptionCapabilities: Equatable, Hashable {
         /**
          * False while no session exists or before the adapter has initialised;
          * callers must not treat unknown as unsupported while this is false.
-         */isKnown: Bool, supportsThrown: Bool, supportsUserUnhandled: Bool, supportsPerTypeFilters: Bool, explanation: String) {
+         */isKnown: Bool = true, supportsThrown: Bool, supportsUserUnhandled: Bool, supportsPerTypeFilters: Bool, explanation: String) {
         self.isKnown = isKnown
         self.supportsThrown = supportsThrown
         self.supportsUserUnhandled = supportsUserUnhandled
