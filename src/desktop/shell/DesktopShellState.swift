@@ -608,8 +608,16 @@ public final class DesktopShellState {
             hotReloadEnabled: true,
             diagnosticToolsEnabled: workbenchViewModel.debugController.diagnosticToolsEnabled,
             bundledDebuggerDir: nil,
-            bundledHotReloadDir: nil
+            bundledHotReloadDir: nil,
+            applicationInput: Self.readsConsoleInput(target)
         )
+    }
+
+    /// Web and windowed projects do not read a console.
+    static func readsConsoleInput(_ target: BuildRunTarget) -> Bool {
+        target.outputType?.lowercased() != "winexe"
+            && target.sdk?.localizedCaseInsensitiveContains(".web") != true
+            && target.sdk?.localizedCaseInsensitiveContains("blazor") != true
     }
 
     private static func resolveDebugProgramPath(

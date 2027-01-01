@@ -360,6 +360,8 @@ public enum DebugExpressionExtractor {
 }
 
 public struct DebugLaunchRequest: Sendable, Equatable, Hashable {
+    /// Gives a console target a standard input the IDE can write to (#542).
+    public var applicationInput: Bool
     public var projectPath: String
     public var targetPath: String
     public var programPath: String
@@ -393,8 +395,10 @@ public struct DebugLaunchRequest: Sendable, Equatable, Hashable {
         hotReloadEnabled: Bool = false,
         diagnosticToolsEnabled: Bool = false,
         bundledDebuggerDir: String? = nil,
-        bundledHotReloadDir: String? = nil
+        bundledHotReloadDir: String? = nil,
+        applicationInput: Bool = false
     ) {
+        self.applicationInput = applicationInput
         self.projectPath = projectPath
         self.targetPath = targetPath
         self.programPath = programPath

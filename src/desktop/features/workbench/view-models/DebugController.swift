@@ -392,6 +392,25 @@ public final class DebugController {
     public private(set) var isCPUProfilingRecording: Bool = false
     public private(set) var cpuProfileSnapshot: CpuProfileSnapshot?
     public private(set) var cpuFrameNotice: CpuFrameNotice?
+    public private(set) var applicationInputStatus: ApplicationInputStatus?
+    public private(set) var applicationInputError: String?
+    private var applicationInputDrafts: [UInt64: String] = [:]
+    private var sendingInputSessionIDs: Set<UInt64> = []
+    @ObservationIgnored private var applicationInputRevision: UInt64 = 0
+
+    /// The unsent line, kept per session.
+    public var applicationInputDraft: String {
+        get { activeSessionID.flatMap { applicationInputDrafts[$0] } ?? "" }
+        set {
+            guard let activeSessionID else { return }
+            applicationInputDrafts[activeSessionID] = newValue
+        }
+    }
+
+    public var canSendApplicationInput: Bool {
+        guard let sessionID = activeSessionID, !sendingInputSessionIDs.contains(sessionID) else { return false }
+        return applicationInputStatus?.sessionId == sessionID && applicationInputStatus?.state == .available
+    }
     @ObservationIgnored private var cpuFrameRevision: UInt64 = 0
     public var cpuShowExternalCode: Bool = false {
         didSet {
@@ -717,6 +736,10 @@ public final class DebugController {
         isCPUProfilingRecording = false
         cpuProfileSnapshot = nil
         cpuFrameNotice = nil
+        applicationInputStatus = nil
+        applicationInputError = nil
+        applicationInputDrafts = [:]
+        sendingInputSessionIDs = []
         memorySnapshots = []
         selectedMemorySnapshotID = nil
         baselineMemorySnapshotID = nil
@@ -852,6 +875,7 @@ public final class DebugController {
         evictedSessionIDs.insert(sessionID)
         sessionCaches.removeValue(forKey: sessionID)
         hotReloadOffSessionIDs.remove(sessionID)
+        applicationInputDrafts[sessionID] = nil
         let evicted = sessions.first { $0.sessionId == sessionID }
         sessions.removeAll { $0.sessionId == sessionID }
         guard activeSessionID == sessionID else { return }
@@ -962,7 +986,10 @@ public final class DebugController {
         }
         // Background session updates only touch `sessions`; all active views stay untouched.
 
+        // Unsent text never reaches another run.
+        if snapshot.stage.isTerminal { applicationInputDrafts[snapshot.sessionId] = nil }
         if snapshot.sessionId == activeSessionID {
+            refreshApplicationInput()
             invalidateAIContextPreviewIfContextChanged(previousSignature: previousSignature)
         }
         notifyRunStateIfChanged()
@@ -1172,6 +1199,9 @@ public final class DebugController {
         memorySnapshotFailure = sessionCaches[sessionID]?.memoryFailure
         cpuFrameNotice = nil
         cpuFrameRevision &+= 1
+        applicationInputStatus = nil
+        applicationInputError = nil
+        refreshApplicationInput()
         if snapshot.stage == .running {
             clearRunningAppRequirement(for: sessionID)
             clearRunningRequiredResult(for: sessionID)
@@ -3424,6 +3454,44 @@ public final class DebugController {
             } else {
                 controller.cpuFrameNotice = CpuFrameNotice(rowID: rowID, message: resolution.message)
             }
+        }
+    }
+
+    // MARK: - Application input
+
+    public func refreshApplicationInput() {
+        guard let sessionID = activeSessionID else { return }
+        applicationInputRevision &+= 1
+        let revision = applicationInputRevision
+        perform(.immediate, { $0.applicationInput(sessionID: sessionID) }) { controller, status in
+            guard controller.activeSessionID == sessionID,
+                  controller.applicationInputRevision == revision else { return }
+            controller.applicationInputStatus = status
+            if status.state != .available { controller.applicationInputDrafts[sessionID] = nil }
+        }
+    }
+
+    /// Sends the draft as one line, blank included, to the viewed process only.
+    public func sendApplicationInput() {
+        guard canSendApplicationInput, let sessionID = activeSessionID,
+              let generation = applicationInputStatus?.processGeneration else { return }
+        let line = applicationInputDraft
+        guard line.utf8.count <= 1_000 else {
+            applicationInputError = "One line can be up to 1,000 bytes."
+            return
+        }
+        applicationInputError = nil
+        sendingInputSessionIDs.insert(sessionID)
+        perform(.immediate, {
+            $0.sendApplicationInput(sessionID: sessionID, processGeneration: generation, line: line)
+        }) { controller, result in
+            controller.sendingInputSessionIDs.remove(sessionID)
+            if result.accepted, controller.applicationInputDrafts[sessionID] == line {
+                controller.applicationInputDrafts[sessionID] = nil
+            }
+            guard controller.activeSessionID == sessionID else { return }
+            if !result.accepted { controller.applicationInputError = result.message }
+            controller.refreshApplicationInput()
         }
     }
 

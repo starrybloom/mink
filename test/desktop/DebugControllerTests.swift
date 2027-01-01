@@ -1476,6 +1476,28 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
     private var takeMemorySnapshotHandlerStorage: ((UInt64) -> MemorySnapshotSummary)?
     private var compareMemoryHandlerStorage: ((UInt64, UInt64, UInt64?, String?, Bool) -> MemorySnapshotComparison)?
     private var memoryCompareCallsStorage: [MemoryCompareCall] = []
+    private var applicationInputStorage: [UInt64: ApplicationInputStatus] = [:]
+    private var sentInputStorage: [String] = []
+    var sentInput: [String] { locked { sentInputStorage } }
+    func setApplicationInput(_ status: ApplicationInputStatus) {
+        locked { applicationInputStorage[status.sessionId] = status }
+    }
+    func applicationInput(sessionID: UInt64) -> ApplicationInputStatus {
+        locked {
+            applicationInputStorage[sessionID] ?? ApplicationInputStatus(
+                sessionId: sessionID, state: .unsupported, processGeneration: 0,
+                processId: nil, message: "Application input is not available."
+            )
+        }
+    }
+    func sendApplicationInput(
+        sessionID: UInt64, processGeneration: UInt64, line: String
+    ) -> ApplicationInputResult {
+        locked {
+            sentInputStorage.append("\(sessionID):\(processGeneration):\(line)")
+            return ApplicationInputResult(accepted: true, state: .available, message: "Sent.")
+        }
+    }
     private var cpuFrameResolutionStorage: CpuFrameSourceResolution?
     func setCPUFrameResolution(_ resolution: CpuFrameSourceResolution) {
         locked { cpuFrameResolutionStorage = resolution }
@@ -4478,6 +4500,36 @@ struct DebugControllerAdvancedTests {
         controller.takeMemorySnapshot()
         #expect(controller.memorySnapshotFailure == nil)
         #expect(controller.memorySnapshots.map(\.snapshotID) == [1, 3])
+    }
+
+    @Test("application input goes to the viewed process only and is dropped on exit (#542)")
+    func applicationInput() async {
+        let backend = MockDebugBackend()
+        let running = makeSnapshot(stage: .running, stopGeneration: 1, activeThreadID: nil, activeFrameID: nil)
+        backend.setSession(running)
+        backend.setApplicationInput(ApplicationInputStatus(
+            sessionId: 1, state: .available, processGeneration: 3, processId: 1234, message: ""
+        ))
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.emit(.sessionUpdated(running))
+        await settleMainActor()
+
+        controller.applicationInputDraft = "Zoë"
+        controller.sendApplicationInput()
+        controller.sendApplicationInput()
+        #expect(backend.sentInput == ["1:3:Zoë", "1:3:"])
+        #expect(controller.applicationInputDraft.isEmpty)
+
+        controller.applicationInputDraft = "unsent"
+        backend.setApplicationInput(ApplicationInputStatus(
+            sessionId: 1, state: .exited, processGeneration: 3, processId: 1234, message: "The process exited."
+        ))
+        controller.refreshApplicationInput()
+        #expect(controller.applicationInputDraft.isEmpty)
+        #expect(!controller.canSendApplicationInput)
+        controller.sendApplicationInput()
+        #expect(backend.sentInput.count == 2)
     }
 
     @Test("opening a CPU frame navigates or explains beside the row (#833)")

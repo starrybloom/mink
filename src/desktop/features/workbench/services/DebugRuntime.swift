@@ -147,6 +147,9 @@ public protocol DebugBackend: AnyObject, Sendable {
     ) -> [DiagnosticTelemetrySample]
     func setTelemetryRecording(sessionID: UInt64, recording: Bool)
     func setCPUProfiling(sessionID: UInt64, enabled: Bool) -> Bool
+    func applicationInput(sessionID: UInt64) -> ApplicationInputStatus
+    /// Can wait on a full pipe; never call on the main thread.
+    func sendApplicationInput(sessionID: UInt64, processGeneration: UInt64, line: String) -> ApplicationInputResult
     /// Reads the module and its PDB; never call on the main thread.
     func resolveCPUFrameSource(
         sessionID: UInt64,
@@ -863,6 +866,18 @@ public final class LiveDebugBackend: DebugBackend, @unchecked Sendable {
         )
     }
 
+    public func applicationInput(sessionID: UInt64) -> ApplicationInputStatus {
+        tools.debugApplicationInput(sessionId: sessionID)
+    }
+
+    public func sendApplicationInput(
+        sessionID: UInt64,
+        processGeneration: UInt64,
+        line: String
+    ) -> ApplicationInputResult {
+        tools.debugSendInput(sessionId: sessionID, processGeneration: processGeneration, line: line)
+    }
+
     public func getCPUProfile(
         sessionID: UInt64,
         rangeStartMs: UInt64?,
@@ -1020,7 +1035,8 @@ public final class LiveDebugBackend: DebugBackend, @unchecked Sendable {
             hotReloadEnabled: request.hotReloadEnabled,
             diagnosticToolsEnabled: request.diagnosticToolsEnabled,
             bundledDebuggerDir: request.bundledDebuggerDir ?? bundledNetcoredbgDirectory,
-            bundledHotReloadDir: request.bundledHotReloadDir ?? bundledHotReloadDirectory
+            bundledHotReloadDir: request.bundledHotReloadDir ?? bundledHotReloadDirectory,
+            applicationInput: request.applicationInput
         )
     }
 

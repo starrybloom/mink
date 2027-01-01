@@ -98,6 +98,10 @@ public struct DebugConsoleImmediateView: View {
             MinkHairlineDivider()
             outputStream
             MinkHairlineDivider()
+            if controller.applicationInputStatus != nil {
+                DebugApplicationInputView(controller: controller)
+                MinkHairlineDivider()
+            }
             immediatePromptSection
         }
         .background(MinkPalette.console.color)
