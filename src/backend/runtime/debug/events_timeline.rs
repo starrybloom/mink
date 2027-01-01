@@ -21,12 +21,18 @@ pub struct TimelineQueryResult {
     /// Relative timestamp (ms from session start) of the oldest retained event
     /// once older entries had to be evicted; `None` while nothing was evicted.
     pub retained_from_ms: Option<u64>,
+    /// Same for output events alone, which are evicted on their own budget;
+    /// `None` while no output was evicted.
+    pub output_retained_from_ms: Option<u64>,
+    /// The output events included in `evicted_count`.
+    pub output_evicted_count: u64,
 }
 
 struct SessionTimeline {
     events: VecDeque<DiagnosticTimelineEvent>,
     evicted_count: u64,
     retained_from_ms: Option<u64>,
+    output_evicted_count: u64,
     session_start_ms: u64,
     next_event_id: u64,
     output_count: usize,
@@ -39,6 +45,7 @@ impl SessionTimeline {
             events: VecDeque::new(),
             evicted_count: 0,
             retained_from_ms: None,
+            output_evicted_count: 0,
             session_start_ms,
             next_event_id: 1,
             output_count: 0,
@@ -223,6 +230,7 @@ impl EventsTimelineStore {
                 };
                 if is_output_category(removed.category) {
                     timeline.output_count = timeline.output_count.saturating_sub(1);
+                    timeline.output_evicted_count += 1;
                 } else {
                     timeline.important_count = timeline.important_count.saturating_sub(1);
                 }
@@ -239,6 +247,7 @@ impl EventsTimelineStore {
             };
             let _ = timeline.events.remove(index);
             timeline.output_count = timeline.output_count.saturating_sub(1);
+            timeline.output_evicted_count += 1;
             timeline.evicted_count += 1;
         }
         while timeline.important_count > self.important_capacity {
@@ -337,6 +346,16 @@ impl EventsTimelineStore {
             events,
             evicted_count: timeline.evicted_count,
             retained_from_ms: timeline.retained_from_ms,
+            output_evicted_count: timeline.output_evicted_count,
+            output_retained_from_ms: (timeline.output_evicted_count > 0)
+                .then(|| {
+                    timeline
+                        .events
+                        .iter()
+                        .find(|event| is_output_category(event.category))
+                        .map(|event| event.relative_ms)
+                })
+                .flatten(),
         }
     }
 
@@ -354,6 +373,13 @@ impl EventsTimelineStore {
         self.sessions
             .get(&session_id)
             .map(|timeline| timeline.evicted_count)
+            .unwrap_or(0)
+    }
+
+    pub fn session_output_evicted_count(&self, session_id: u64) -> u64 {
+        self.sessions
+            .get(&session_id)
+            .map(|timeline| timeline.output_evicted_count)
             .unwrap_or(0)
     }
 
