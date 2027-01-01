@@ -1517,7 +1517,8 @@ struct DebugEditorViewsTests {
             window: hosted.window
         )
         hosted.session.textView.mouseMoved(with: hover7)
-        try await Task.sleep(for: .milliseconds(420))
+        // Keep the 420 ms sleep budget while letting the dismissal task make progress.
+        await waitUntil(iterations: 84) { hosted.geometry.hoveredEditorLine == nil }
         #expect(hosted.geometry.hoveredEditorLine == nil)
     }
 
