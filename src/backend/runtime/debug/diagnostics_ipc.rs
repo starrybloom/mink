@@ -146,6 +146,13 @@ fn diagnostic_socket_dirs() -> Vec<PathBuf> {
     dirs
 }
 
+/// The first socket for `pid` that answers; a stale file left by an earlier process is skipped.
+pub fn find_live_diagnostic_socket(pid: u32) -> Option<PathBuf> {
+    diagnostic_sockets(pid)
+        .into_iter()
+        .find(|path| probe_diagnostic_socket(path).is_ok())
+}
+
 fn diagnostic_sockets(pid: u32) -> Vec<PathBuf> {
     diagnostic_sockets_in(pid, &diagnostic_socket_dirs())
 }

@@ -2882,3 +2882,33 @@ fn cpu_frame_source_navigation_resolves_live_identity_async_overloads_and_reject
         "replaced module PE identity must be rejected: {replaced_module:?}"
     );
 }
+
+// #995: with live telemetry attached, the runtime stopped naming types after
+// the first snapshot and rows read `Type#0x…`.
+#[test]
+fn live_heap_snapshots_keep_type_names_while_telemetry_runs() {
+    let mut fixture = DotnetFixture::build_and_start("names");
+    let pid = fixture.pid();
+    wait_for_socket(pid, Duration::from_secs(10));
+    let collector = TelemetryCollector::with_interval(Duration::from_millis(150), 100);
+    collector.start_collector(7, pid).expect("start telemetry");
+    wait_for_telemetry(&collector, 7, |samples| samples.iter().any(|sample| !sample.is_gap));
+    let memory = MemorySnapshotManager::new();
+    for round in 0..3 {
+        let snapshot = memory.take_snapshot(9, pid, 1);
+        assert_eq!(snapshot.status, "complete", "{:?}", snapshot.error_message);
+        let rows = memory
+            .compare_snapshots(9, snapshot.snapshot_id, None, None, false)
+            .rows;
+        assert!(
+            rows.iter().any(|row| row.type_name.contains("LeakyNode")),
+            "round {round}: {rows:?}"
+        );
+        assert!(
+            rows.iter().all(|row| !row.type_name.starts_with("Type#")),
+            "round {round}: {rows:?}"
+        );
+    }
+    collector.stop_collector(7);
+    fixture.stop();
+}
