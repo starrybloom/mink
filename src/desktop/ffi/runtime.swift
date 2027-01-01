@@ -1231,9 +1231,10 @@ public protocol WorkspaceToolsProtocol: AnyObject, Sendable {
     func debugGetThreads(sessionId: UInt64, stopGeneration: UInt64)  -> [DebugThreadInfo]
     
     /**
-     * Fetches locals and autos for one frame.
+     * Fetches locals and autos for one frame. `source_text` is the live open
+     * editor buffer; `None` lets the backend fall back to reading the file.
      */
-    func debugGetVariables(sessionId: UInt64, stopGeneration: UInt64, frameId: Int64, sourceFile: String?, pausedLine: UInt32?)  -> DebugVariablesSnapshot?
+    func debugGetVariables(sessionId: UInt64, stopGeneration: UInt64, frameId: Int64, sourceFile: String?, pausedLine: UInt32?, sourceText: String?)  -> DebugVariablesSnapshot?
     
     /**
      * Returns historical snapshot navigation state for a session.
@@ -2098,9 +2099,10 @@ open func debugGetThreads(sessionId: UInt64, stopGeneration: UInt64) -> [DebugTh
 }
     
     /**
-     * Fetches locals and autos for one frame.
+     * Fetches locals and autos for one frame. `source_text` is the live open
+     * editor buffer; `None` lets the backend fall back to reading the file.
      */
-open func debugGetVariables(sessionId: UInt64, stopGeneration: UInt64, frameId: Int64, sourceFile: String?, pausedLine: UInt32?) -> DebugVariablesSnapshot?  {
+open func debugGetVariables(sessionId: UInt64, stopGeneration: UInt64, frameId: Int64, sourceFile: String?, pausedLine: UInt32?, sourceText: String?) -> DebugVariablesSnapshot?  {
     return try!  FfiConverterOptionTypeDebugVariablesSnapshot.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_mink_runtime_fn_method_workspacetools_debug_get_variables(
@@ -2109,7 +2111,8 @@ open func debugGetVariables(sessionId: UInt64, stopGeneration: UInt64, frameId: 
         FfiConverterUInt64.lower(stopGeneration),
         FfiConverterInt64.lower(frameId),
         FfiConverterOptionString.lower(sourceFile),
-        FfiConverterOptionUInt32.lower(pausedLine),uniffiCallStatus
+        FfiConverterOptionUInt32.lower(pausedLine),
+        FfiConverterOptionString.lower(sourceText),uniffiCallStatus
     )
 })
 }

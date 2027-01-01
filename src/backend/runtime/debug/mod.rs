@@ -864,6 +864,7 @@ impl DebugEventSink {
             frame_id,
             snapshot.current_file.as_deref(),
             snapshot.current_line.unwrap_or(0),
+            None,
             &self.change_tracker,
             &inspector,
         )

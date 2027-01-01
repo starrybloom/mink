@@ -251,7 +251,7 @@ fn debug_persistence_surfaces_work_while_restricted_and_round_trip() {
     assert!(missing.message.to_lowercase().contains("restricted"));
     assert!(tools.debug_get_call_stack(999, 1, 1, true, false).is_empty());
     assert!(tools.debug_get_threads(999, 1).is_empty());
-    assert!(tools.debug_get_variables(999, 1, 1, None, None).is_none());
+    assert!(tools.debug_get_variables(999, 1, 1, None, None, None).is_none());
     let set_var = tools.debug_set_variable(999, 1, 100, 1, "x".to_string(), "2".to_string());
     assert!(set_var.error_message.is_some());
     let quick = tools.debug_evaluate_quick_watch(999, 1, 1, "x".to_string());
@@ -529,7 +529,7 @@ class Program {
     );
     let locals = |stop, frame| {
         tools
-            .debug_get_variables(session_id, stop, frame, None, None)
+            .debug_get_variables(session_id, stop, frame, None, None, None)
             .unwrap()
             .locals
     };
