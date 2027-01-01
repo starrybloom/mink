@@ -26,6 +26,8 @@ public typealias ExceptionHelperInfo = MinkRuntime.ExceptionHelperInfo
 public typealias DiagnosticTimelineEvent = MinkRuntime.DiagnosticTimelineEvent
 public typealias DiagnosticTelemetrySample = MinkRuntime.DiagnosticTelemetrySample
 public typealias HotReloadApplyResult = MinkRuntime.HotReloadApplyResult
+public typealias DebugConsoleBatchAppended = MinkRuntime.DebugConsoleBatchAppended
+public typealias DebugTimelineBatchAppended = MinkRuntime.DebugTimelineBatchAppended
 public typealias DebugSessionEvicted = MinkRuntime.DebugSessionEvicted
 public typealias DebugHistoricalSnapshotRecorded = MinkRuntime.DebugHistoricalSnapshotRecorded
 public typealias BreakpointRecord = MinkRuntime.BreakpointRecord
@@ -185,13 +187,13 @@ extension MinkRuntime.BreakpointUpdateEvent: TypedEventPayload {
     public var event: BackendEvent { .debugBreakpointsUpdated(self) }
 }
 
-extension MinkRuntime.DebugConsoleEntry: TypedEventPayload {
+extension MinkRuntime.DebugConsoleBatchAppended: TypedEventPayload {
     public init?(_ event: BackendEvent) {
-        guard case .debugConsoleAppended(let payload) = event else { return nil }
+        guard case .debugConsoleBatchAppended(let payload) = event else { return nil }
         self = payload
     }
 
-    public var event: BackendEvent { .debugConsoleAppended(self) }
+    public var event: BackendEvent { .debugConsoleBatchAppended(self) }
 }
 
 extension MinkRuntime.ExceptionHelperInfo: TypedEventPayload {
@@ -203,13 +205,13 @@ extension MinkRuntime.ExceptionHelperInfo: TypedEventPayload {
     public var event: BackendEvent { .debugExceptionPaused(self) }
 }
 
-extension MinkRuntime.DiagnosticTimelineEvent: TypedEventPayload {
+extension MinkRuntime.DebugTimelineBatchAppended: TypedEventPayload {
     public init?(_ event: BackendEvent) {
-        guard case .debugTimelineEventAppended(let payload) = event else { return nil }
+        guard case .debugTimelineBatchAppended(let payload) = event else { return nil }
         self = payload
     }
 
-    public var event: BackendEvent { .debugTimelineEventAppended(self) }
+    public var event: BackendEvent { .debugTimelineBatchAppended(self) }
 }
 
 extension MinkRuntime.DiagnosticTelemetrySample: TypedEventPayload {
