@@ -362,6 +362,10 @@ public enum DebugExpressionExtractor {
 public struct DebugLaunchRequest: Sendable, Equatable, Hashable {
     /// Gives a console target a standard input the IDE can write to (#542).
     public var applicationInput: Bool
+    /// Web launch profile values; Rust waits for the server and opens the browser (#825).
+    public var applicationUrl: String?
+    public var launchBrowser: Bool
+    public var launchUrl: String?
     public var projectPath: String
     public var targetPath: String
     public var programPath: String
@@ -396,8 +400,14 @@ public struct DebugLaunchRequest: Sendable, Equatable, Hashable {
         diagnosticToolsEnabled: Bool = false,
         bundledDebuggerDir: String? = nil,
         bundledHotReloadDir: String? = nil,
-        applicationInput: Bool = false
+        applicationInput: Bool = false,
+        applicationUrl: String? = nil,
+        launchBrowser: Bool = false,
+        launchUrl: String? = nil
     ) {
+        self.applicationUrl = applicationUrl
+        self.launchBrowser = launchBrowser
+        self.launchUrl = launchUrl
         self.applicationInput = applicationInput
         self.projectPath = projectPath
         self.targetPath = targetPath
@@ -1296,6 +1306,7 @@ public enum DebugBackendEvent: Sendable, Equatable {
     )
     case telemetrySampled(DiagnosticTelemetrySample)
     case hotReloadUpdated(HotReloadApplyResult)
+    case webLaunchUpdated(DebugWebLaunchSnapshot)
 }
 
 // MARK: - Extensions on re-exported backend payloads

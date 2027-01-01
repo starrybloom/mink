@@ -149,6 +149,10 @@ public protocol DebugBackend: AnyObject, Sendable {
     func setCPUProfiling(sessionID: UInt64, enabled: Bool) -> Bool
     /// Why Make and Delete Object ID cannot be offered.
     func objectIDLimitation() -> String
+    /// Nil for launches that are not web launches.
+    func webLaunchState(sessionID: UInt64) -> DebugWebLaunchSnapshot?
+    /// Runs the dev-certificate checks again; never call on the main thread.
+    func recheckWebLaunchCertificate(sessionID: UInt64) -> DebugWebLaunchSnapshot?
     func applicationInput(sessionID: UInt64) -> ApplicationInputStatus
     /// Can wait on a full pipe; never call on the main thread.
     func sendApplicationInput(sessionID: UInt64, processGeneration: UInt64, line: String) -> ApplicationInputResult
@@ -880,6 +884,14 @@ public final class LiveDebugBackend: DebugBackend, @unchecked Sendable {
         tools.debugSendInput(sessionId: sessionID, processGeneration: processGeneration, line: line)
     }
 
+    public func webLaunchState(sessionID: UInt64) -> DebugWebLaunchSnapshot? {
+        tools.debugGetWebLaunchState(sessionId: sessionID)
+    }
+
+    public func recheckWebLaunchCertificate(sessionID: UInt64) -> DebugWebLaunchSnapshot? {
+        tools.debugRecheckWebLaunchCertificate(sessionId: sessionID)
+    }
+
     public func objectIDLimitation() -> String {
         tools.debugObjectIdLimitation()
     }
@@ -1004,6 +1016,9 @@ public final class LiveDebugBackend: DebugBackend, @unchecked Sendable {
         case let .debugHotReloadUpdated(payload):
             guard ownsSession(payload.sessionId) else { return }
             deliver(.hotReloadUpdated(payload))
+        case let .debugWebLaunchUpdated(payload):
+            guard ownsSession(payload.sessionId) else { return }
+            deliver(.webLaunchUpdated(payload))
         default:
             break
         }
@@ -1042,7 +1057,10 @@ public final class LiveDebugBackend: DebugBackend, @unchecked Sendable {
             diagnosticToolsEnabled: request.diagnosticToolsEnabled,
             bundledDebuggerDir: request.bundledDebuggerDir ?? bundledNetcoredbgDirectory,
             bundledHotReloadDir: request.bundledHotReloadDir ?? bundledHotReloadDirectory,
-            applicationInput: request.applicationInput
+            applicationInput: request.applicationInput,
+            applicationUrl: request.applicationUrl,
+            launchBrowser: request.launchBrowser,
+            launchUrl: request.launchUrl
         )
     }
 

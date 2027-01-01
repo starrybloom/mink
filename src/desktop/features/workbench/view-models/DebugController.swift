@@ -394,6 +394,19 @@ public final class DebugController {
     public private(set) var cpuFrameNotice: CpuFrameNotice?
     public private(set) var applicationInputStatus: ApplicationInputStatus?
     public private(set) var objectIDLimitation = ""
+    private var webLaunchStates: [UInt64: DebugWebLaunchSnapshot] = [:]
+    private var webLaunchRequests: [UInt64: DebugLaunchRequest] = [:]
+    public private(set) var isRecheckingWebCertificate = false
+
+    /// The viewed session's browser launch, absent for non-web launches.
+    public var webLaunch: DebugWebLaunchSnapshot? {
+        activeSessionID.flatMap { webLaunchStates[$0] }
+    }
+
+    /// The launch profile values the viewed session started with.
+    public var webLaunchRequest: DebugLaunchRequest? {
+        activeSessionID.flatMap { webLaunchRequests[$0] }
+    }
     public private(set) var applicationInputError: String?
     private var applicationInputDrafts: [UInt64: String] = [:]
     private var sendingInputSessionIDs: Set<UInt64> = []
@@ -742,6 +755,9 @@ public final class DebugController {
         applicationInputError = nil
         applicationInputDrafts = [:]
         sendingInputSessionIDs = []
+        webLaunchStates = [:]
+        webLaunchRequests = [:]
+        isRecheckingWebCertificate = false
         memorySnapshots = []
         selectedMemorySnapshotID = nil
         baselineMemorySnapshotID = nil
@@ -856,6 +872,9 @@ public final class DebugController {
             handleTelemetrySampled(sample)
         case .hotReloadUpdated(let result):
             handleHotReloadUpdated(result)
+        case .webLaunchUpdated(let state):
+            guard !evictedSessionIDs.contains(state.sessionId) else { return }
+            webLaunchStates[state.sessionId] = state
         }
     }
 
@@ -878,6 +897,8 @@ public final class DebugController {
         sessionCaches.removeValue(forKey: sessionID)
         hotReloadOffSessionIDs.remove(sessionID)
         applicationInputDrafts[sessionID] = nil
+        webLaunchStates[sessionID] = nil
+        webLaunchRequests[sessionID] = nil
         let evicted = sessions.first { $0.sessionId == sessionID }
         sessions.removeAll { $0.sessionId == sessionID }
         guard activeSessionID == sessionID else { return }
@@ -1204,6 +1225,7 @@ public final class DebugController {
         applicationInputStatus = nil
         applicationInputError = nil
         refreshApplicationInput()
+        loadWebLaunchState(sessionID: sessionID)
         if snapshot.stage == .running {
             clearRunningAppRequirement(for: sessionID)
             clearRunningRequiredResult(for: sessionID)
@@ -1473,6 +1495,8 @@ public final class DebugController {
     }
 
     private func activateStartedSession(sessionID: UInt64) {
+        webLaunchRequests[sessionID] = lastLaunchRequest
+        loadWebLaunchState(sessionID: sessionID)
         activeSessionID = sessionID
         let progress = CallProgress()
         perform(.workspace, { backend in
@@ -1547,6 +1571,7 @@ public final class DebugController {
         activeVisualizerRequest = nil
         activePerfTipElapsedMs = nil
         if let newID = result.sessionID {
+            webLaunchRequests[newID] = webLaunchRequests[previousSessionID]
             if newID == previousSessionID {
                 perform(.workspace, { $0.selectSession(sessionID: newID) }) { controller, snapshot in
                     guard let snapshot, controller.activeSessionID == newID else { return }
@@ -3456,6 +3481,27 @@ public final class DebugController {
             } else {
                 controller.cpuFrameNotice = CpuFrameNotice(rowID: rowID, message: resolution.message)
             }
+        }
+    }
+
+    // MARK: - Web launch
+
+    /// Catches up on a state announced before the session was known here.
+    private func loadWebLaunchState(sessionID: UInt64) {
+        perform(.immediate, { $0.webLaunchState(sessionID: sessionID) }) { controller, state in
+            guard let state, controller.webLaunchStates[sessionID] == nil,
+                  !controller.evictedSessionIDs.contains(sessionID) else { return }
+            controller.webLaunchStates[sessionID] = state
+        }
+    }
+
+    public func recheckWebLaunchCertificate() {
+        guard let sessionID = activeSessionID, !isRecheckingWebCertificate else { return }
+        isRecheckingWebCertificate = true
+        perform(.immediate, { $0.recheckWebLaunchCertificate(sessionID: sessionID) }) { controller, state in
+            controller.isRecheckingWebCertificate = false
+            guard let state, !controller.evictedSessionIDs.contains(sessionID) else { return }
+            controller.webLaunchStates[sessionID] = state
         }
     }
 

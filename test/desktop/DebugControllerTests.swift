@@ -1498,6 +1498,21 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
             return ApplicationInputResult(accepted: true, state: .available, message: "Sent.")
         }
     }
+    private var webLaunchStorage: [UInt64: DebugWebLaunchSnapshot] = [:]
+    private var webRechecksStorage: [UInt64] = []
+    var webRechecks: [UInt64] { locked { webRechecksStorage } }
+    func setWebLaunch(_ state: DebugWebLaunchSnapshot) {
+        locked { webLaunchStorage[state.sessionId] = state }
+    }
+    func webLaunchState(sessionID: UInt64) -> DebugWebLaunchSnapshot? {
+        locked { webLaunchStorage[sessionID] }
+    }
+    func recheckWebLaunchCertificate(sessionID: UInt64) -> DebugWebLaunchSnapshot? {
+        locked {
+            webRechecksStorage.append(sessionID)
+            return webLaunchStorage[sessionID]
+        }
+    }
     func objectIDLimitation() -> String { "Object IDs are not supported by this debugger." }
     private var cpuFrameResolutionStorage: CpuFrameSourceResolution?
     func setCPUFrameResolution(_ resolution: CpuFrameSourceResolution) {
@@ -4501,6 +4516,35 @@ struct DebugControllerAdvancedTests {
         controller.takeMemorySnapshot()
         #expect(controller.memorySnapshotFailure == nil)
         #expect(controller.memorySnapshots.map(\.snapshotID) == [1, 3])
+    }
+
+    @Test("web launch state follows its session and Check Again rechecks it (#825)")
+    func webLaunchState() async {
+        let backend = MockDebugBackend()
+        let running = makeSnapshot(stage: .running, stopGeneration: 1, activeThreadID: nil, activeFrameID: nil)
+        backend.setSession(running)
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.emit(.sessionUpdated(running))
+        await settleMainActor()
+        #expect(controller.webLaunch == nil)
+
+        let untrusted = DebugWebLaunchSnapshot(
+            sessionId: 1, phase: .untrustedCertificate, url: "https://localhost:7281",
+            message: "Trust it.", recoveryCommand: "dotnet dev-certs https --trust"
+        )
+        backend.emit(.webLaunchUpdated(untrusted))
+        await settleMainActor()
+        #expect(controller.webLaunch == untrusted)
+
+        var opened = untrusted
+        opened.phase = .opened
+        opened.recoveryCommand = nil
+        backend.setWebLaunch(opened)
+        controller.recheckWebLaunchCertificate()
+        #expect(backend.webRechecks == [1])
+        #expect(controller.webLaunch == opened)
+        #expect(!controller.isRecheckingWebCertificate)
     }
 
     @Test("application input goes to the viewed process only and is dropped on exit (#542)")

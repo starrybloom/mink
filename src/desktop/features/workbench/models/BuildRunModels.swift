@@ -268,6 +268,8 @@ public struct BuildRunLaunchProfile: Sendable, Equatable, Identifiable {
     public let args: [String]
     public let argsDisplay: String
     public let applicationUrl: String?
+    public let launchBrowser: Bool
+    public let launchUrl: String?
     public let executablePath: String?
     public let environment: [BuildRunEnvEntry]
     public let maskedEnvCount: Int
@@ -286,6 +288,8 @@ public struct BuildRunLaunchProfile: Sendable, Equatable, Identifiable {
         args: [String],
         argsDisplay: String,
         applicationUrl: String?,
+        launchBrowser: Bool = false,
+        launchUrl: String? = nil,
         executablePath: String?,
         environment: [BuildRunEnvEntry],
         maskedEnvCount: Int,
@@ -301,6 +305,8 @@ public struct BuildRunLaunchProfile: Sendable, Equatable, Identifiable {
         self.args = args
         self.argsDisplay = argsDisplay
         self.applicationUrl = applicationUrl
+        self.launchBrowser = launchBrowser
+        self.launchUrl = launchUrl
         self.executablePath = executablePath
         self.environment = environment
         self.maskedEnvCount = maskedEnvCount

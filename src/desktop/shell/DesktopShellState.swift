@@ -609,7 +609,10 @@ public final class DesktopShellState {
             diagnosticToolsEnabled: workbenchViewModel.debugController.diagnosticToolsEnabled,
             bundledDebuggerDir: nil,
             bundledHotReloadDir: nil,
-            applicationInput: Self.readsConsoleInput(target)
+            applicationInput: Self.readsConsoleInput(target),
+            applicationUrl: profile?.applicationUrl,
+            launchBrowser: profile?.launchBrowser ?? false,
+            launchUrl: profile?.launchUrl
         )
     }
 
