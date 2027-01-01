@@ -367,6 +367,42 @@ impl DebugSession {
         }
     }
 
+    /// Refreshes the paused top frame and starts a new stop generation after
+    /// Hot Reload handlers resumed the process briefly and invalidated adapter
+    /// frame/variable references (#837). Does not dispatch the snapshot.
+    pub(crate) fn refresh_stop_after_hot_reload(&self) -> Option<DebugSessionSnapshot> {
+        let (active_thread_id, stop_generation) = {
+            let state = lock(&self.state);
+            if state.stage != Paused
+                || state.stop_requested
+                || state.in_flight_command.is_some()
+            {
+                return None;
+            }
+            (state.active_thread_id, state.stop_generation)
+        };
+        let (thread_id, frame_id, current_file, current_line, current_column, _) =
+            fetch_top_frame(self, active_thread_id);
+        self.mutate(|state| {
+            if state.stage != Paused
+                || state.stop_requested
+                || state.in_flight_command.is_some()
+                || state.stop_generation != stop_generation
+            {
+                return None;
+            }
+            state.stop_generation += 1;
+            if thread_id.is_some() {
+                state.active_thread_id = thread_id;
+            }
+            state.active_frame_id = frame_id;
+            state.current_file = current_file;
+            state.current_line = current_line;
+            state.current_column = current_column;
+            Some(self.snapshot_from(state))
+        })
+    }
+
     fn mutate<R>(&self, update: impl FnOnce(&mut SessionState) -> R) -> R {
         let mut guard = lock(&self.state);
         let result = update(&mut guard);

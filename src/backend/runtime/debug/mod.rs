@@ -563,13 +563,104 @@ impl DebugState {
         }
     }
 
+    fn parse_hot_reload_apply_response(
+        body: &serde_json::Value,
+    ) -> Result<HotReloadApplyResponse, HotReloadTransportError> {
+        let bool_field = |name: &str| {
+            body.get(name)
+                .and_then(serde_json::Value::as_bool)
+                .ok_or_else(|| {
+                    HotReloadTransportError::Unknown(format!(
+                        "the minkApplyDeltas response is missing {name}"
+                    ))
+                })
+        };
+        let code_applied = bool_field("codeApplied")?;
+        let symbols_applied = bool_field("symbolsApplied")?;
+        let handlers_run = bool_field("handlersRun")?;
+        let resumed = match body.get("resumed") {
+            None => true,
+            Some(serde_json::Value::Bool(value)) => *value,
+            Some(_) => {
+                return Err(HotReloadTransportError::Unknown(
+                    "the minkApplyDeltas response has invalid resumed".to_string(),
+                ));
+            }
+        };
+        let message = body
+            .get("message")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|message| !message.is_empty())
+            .map(str::to_string);
+        if !code_applied {
+            let message = message
+                .unwrap_or_else(|| "the debug adapter did not apply the code delta".to_string());
+            return Err(HotReloadTransportError::Rejected(message));
+        }
+        Ok(HotReloadApplyResponse {
+            symbols_applied,
+            handlers_run,
+            resumed,
+            message,
+        })
+    }
+
+    fn refresh_paused_stop_after_hot_reload(
+        &self,
+        session_id: u64,
+    ) -> Option<DebugSessionSnapshot> {
+        let session = self.sessions.get_session(session_id)?;
+        if session.snapshot().stage != DebugSessionStage::Paused {
+            return None;
+        }
+        // Handlers may have resumed the process briefly and invalidated every
+        // frame/variable reference; reload them under a fresh stop generation so
+        // the UI refreshes its stack and variables too.
+        self.stop_cache.invalidate_session(session_id);
+        self.virtual_variables.clear_session(session_id);
+        let snapshot = session.refresh_stop_after_hot_reload()?;
+        let inspector = SessionDapInspector::new(Arc::clone(&session));
+        if let Some(thread_id) = snapshot.active_thread_id {
+            let _ = self.stop_cache.fetch_call_stack(
+                session_id,
+                snapshot.stop_generation,
+                thread_id,
+                Path::new(&self.workspace_path),
+                false,
+                false,
+                &inspector,
+            );
+            if let Some(frame_id) = snapshot.active_frame_id {
+                let _ = self.stop_cache.load_variables(
+                    session_id,
+                    snapshot.stop_generation,
+                    thread_id,
+                    frame_id,
+                    snapshot.current_file.as_deref(),
+                    snapshot.current_line.unwrap_or(0),
+                    None,
+                    &self.change_tracker,
+                    &inspector,
+                );
+            }
+        }
+        crate::events::dispatch(snapshot.clone());
+        Some(snapshot)
+    }
+
     pub(crate) fn apply_hot_reload(
         &self,
         session_id: u64,
         updated_files: Vec<DebugEnvVar>,
     ) -> HotReloadApplyResult {
         let (result, updates) = self.apply_hot_reload_checked(session_id, updated_files);
+        let applied_any = result
+            .modules
+            .iter()
+            .any(|module| module.status == HotReloadModuleStatus::Acknowledged);
         if result.applied
+            || applied_any
             || matches!(
                 result.outcome,
                 HotReloadApplyOutcome::Uncertain | HotReloadApplyOutcome::PartiallyApplied
@@ -583,6 +674,9 @@ impl DebugState {
         if !updates.is_empty() {
             self.sessions
                 .shift_source_breakpoints_after_hot_reload(&updates);
+        }
+        if result.applied || applied_any {
+            let _ = self.refresh_paused_stop_after_hot_reload(session_id);
         }
         crate::events::dispatch(result.clone());
         let sink = self.sink();
@@ -698,30 +792,7 @@ impl DebugState {
                 Ok(body) => body,
                 Err(error) => return Err(Self::hot_reload_transport_error(error)),
             };
-            let bool_field = |name: &str| {
-                body.get(name)
-                    .and_then(serde_json::Value::as_bool)
-                    .ok_or_else(|| {
-                        HotReloadTransportError::Unknown(format!(
-                            "the minkApplyDeltas response is missing {name}"
-                        ))
-                    })
-            };
-            let code_applied = bool_field("codeApplied")?;
-            let symbols_applied = bool_field("symbolsApplied")?;
-            let handlers_run = bool_field("handlersRun")?;
-            if !code_applied {
-                let message = body
-                    .get("message")
-                    .and_then(serde_json::Value::as_str)
-                    .filter(|message| !message.trim().is_empty())
-                    .unwrap_or("the debug adapter did not apply the code delta");
-                return Err(HotReloadTransportError::Rejected(message.to_string()));
-            }
-            Ok(HotReloadApplyResponse {
-                symbols_applied,
-                handlers_run,
-            })
+            Self::parse_hot_reload_apply_response(&body)
         };
         self.hot_reload
             .apply_code_changes_checked_with_line_updates(
@@ -2476,6 +2547,149 @@ mod stop_inspection_tests {
             rejected,
             HotReloadTransportError::Rejected("bad arguments".to_string())
         );
+    }
+
+    #[test]
+    fn hot_reload_apply_response_parses_resumed_and_message() {
+        let missing = json!({
+            "codeApplied": true,
+            "symbolsApplied": true,
+            "handlersRun": true,
+        });
+        let parsed = DebugState::parse_hot_reload_apply_response(&missing).unwrap();
+        assert!(parsed.resumed);
+        assert!(parsed.message.is_none());
+
+        let stopped = json!({
+            "codeApplied": true,
+            "symbolsApplied": true,
+            "handlersRun": true,
+            "resumed": false,
+            "message": "the application could not be resumed (0x80004005)",
+        });
+        let parsed = DebugState::parse_hot_reload_apply_response(&stopped).unwrap();
+        assert!(!parsed.resumed);
+        assert_eq!(
+            parsed.message.as_deref(),
+            Some("the application could not be resumed (0x80004005)")
+        );
+
+        let invalid = json!({
+            "codeApplied": true,
+            "symbolsApplied": true,
+            "handlersRun": true,
+            "resumed": "no",
+        });
+        assert!(matches!(
+            DebugState::parse_hot_reload_apply_response(&invalid),
+            Err(HotReloadTransportError::Unknown(_))
+        ));
+
+        let rejected = json!({
+            "codeApplied": false,
+            "symbolsApplied": false,
+            "handlersRun": false,
+            "message": "the module is not loaded with symbols",
+        });
+        assert_eq!(
+            DebugState::parse_hot_reload_apply_response(&rejected).unwrap_err(),
+            HotReloadTransportError::Rejected("the module is not loaded with symbols".to_string())
+        );
+    }
+
+    #[test]
+    fn hot_reload_paused_refresh_refetches_stack_and_variables_and_emits_session_update() {
+        let _guard = test_lock();
+        let (server, client) = MockDapServer::spawn("");
+        let (state, session_id) = start_state(&server, client);
+        server.emit_stopped(1);
+        let session = state.sessions.get_session(session_id).unwrap();
+        assert!(
+            session
+                .wait_for_snapshot(
+                    |snapshot| snapshot.stage == DebugSessionStage::Paused,
+                    Duration::from_secs(3)
+                )
+                .is_some(),
+            "session did not pause"
+        );
+        wait_until(Duration::from_secs(3), || {
+            lock(&state.history_store).list_snapshots(session_id).len() == 1
+        });
+        let baseline_full_stacks = server.full_stack_trace_count();
+        let baseline_variables = server.count("variables");
+        let paused = session.snapshot();
+        let old_stop_generation = paused.stop_generation;
+        let thread_id = paused.active_thread_id.expect("active thread");
+        assert_eq!(paused.active_frame_id, Some(100));
+
+        {
+            let mut model = server.model.lock().unwrap();
+            model.x_value = "200".to_string();
+            model.frame_id = 200;
+        }
+        let updates = Arc::new(Mutex::new(Vec::<DebugSessionSnapshot>::new()));
+        let capture = Arc::clone(&updates);
+        let subscription = subscribe(move |event| {
+            if let Event::DebugSessionUpdated(snapshot) = event
+                && snapshot.session_id == session_id
+            {
+                capture.lock().unwrap().push(snapshot.clone());
+            }
+        });
+
+        let refreshed = state
+            .refresh_paused_stop_after_hot_reload(session_id)
+            .expect("paused session should refresh");
+        assert_eq!(refreshed.stage, DebugSessionStage::Paused);
+        assert_eq!(refreshed.stop_generation, old_stop_generation + 1);
+        assert_eq!(refreshed.active_thread_id, Some(thread_id));
+        assert_eq!(refreshed.active_frame_id, Some(200));
+        wait_until(Duration::from_secs(2), || {
+            updates
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|snapshot| snapshot.stop_generation == old_stop_generation + 1)
+        });
+        assert_eq!(server.full_stack_trace_count(), baseline_full_stacks + 1);
+        assert_eq!(server.count("variables"), baseline_variables + 1);
+
+        // The UI's post-refresh reads reuse the freshly fetched raw stack and
+        // variables for the new stop generation without another adapter request.
+        let inspector = SessionDapInspector::new(Arc::clone(&session));
+        let frames = state
+            .stop_cache
+            .fetch_call_stack(
+                session_id,
+                refreshed.stop_generation,
+                thread_id,
+                Path::new(&state.workspace_path),
+                true,
+                false,
+                &inspector,
+            )
+            .expect("fresh call stack");
+        assert_eq!(frames[0].frame_id, 200);
+        let variables = state
+            .stop_cache
+            .load_variables(
+                session_id,
+                refreshed.stop_generation,
+                thread_id,
+                200,
+                refreshed.current_file.as_deref(),
+                refreshed.current_line.unwrap_or(0),
+                None,
+                &state.change_tracker,
+                &inspector,
+            )
+            .expect("fresh variables");
+        assert_eq!(variables.locals[0].value, "200");
+        assert_eq!(server.full_stack_trace_count(), baseline_full_stacks + 1);
+        assert_eq!(server.count("variables"), baseline_variables + 1);
+        unsubscribe(subscription);
+        drop(state);
     }
 
     #[test]

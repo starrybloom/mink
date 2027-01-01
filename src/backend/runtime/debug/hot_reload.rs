@@ -31,8 +31,7 @@ const BATCH_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_SOURCE_BYTES: usize = 32 * 1024 * 1024;
 const EMPTY_LINE_UPDATES: [u8; 4] = 0u32.to_le_bytes();
 
-pub const HANDLERS_SKIPPED_NOTE: &str =
-    "metadata update handlers were skipped because no debuggee thread could run code";
+pub const HANDLERS_SKIPPED_NOTE: &str = "the application's metadata update handlers could not run";
 const SYMBOLS_NOT_UPDATED_NOTE: &str =
     "the code delta was applied but debug symbols were not updated; source lines may be wrong";
 
@@ -77,6 +76,10 @@ pub struct HotReloadApplyFiles {
 pub struct HotReloadApplyResponse {
     pub symbols_applied: bool,
     pub handlers_run: bool,
+    /// False when the adapter paused the app for the apply and could not
+    /// resume it. Missing in older adapters means true.
+    pub resumed: bool,
+    pub message: Option<String>,
 }
 
 /// Transport outcome for one `minkApplyDeltas` request.
@@ -878,6 +881,7 @@ impl HotReloadEntry {
             })
             .collect();
         let mut applied_line_updates = Vec::new();
+        let mut handlers_note: Option<String> = None;
         for (position, module) in pending.iter().enumerate() {
             if !is_active() {
                 if position == 0 {
@@ -935,47 +939,83 @@ impl HotReloadEntry {
             let response = apply_deltas(&files.files, remaining);
             drop(files);
             match response {
-                Ok(response) if response.symbols_applied => {
-                    statuses[position].status = HotReloadModuleStatus::Acknowledged;
-                    if !response.handlers_run {
-                        statuses[position].reason = Some(HANDLERS_SKIPPED_NOTE.to_string());
-                    }
-                    let encoded = module
-                        .delta
-                        .get("line_updates_b64")
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
-                    if !encoded.is_empty() {
-                        match parse_line_updates(encoded) {
-                            Ok(sources) => applied_line_updates.extend(sources),
-                            Err(error) => {
-                                // Applied code cannot be rolled back; record the
-                                // uncertainty and disable further updates.
-                                statuses[position].status = HotReloadModuleStatus::Acknowledged;
-                                statuses[position].reason = Some(format!(
-                                    "line updates could not be parsed: {error}; source lines may be wrong"
-                                ));
-                                self.disabled = true;
-                                return (
-                                    partial_result(
-                                        session_id,
-                                        statuses,
-                                        "the line updates could not be parsed",
-                                    ),
-                                    applied_line_updates,
-                                );
+                Ok(response) => {
+                    if response.symbols_applied {
+                        statuses[position].status = HotReloadModuleStatus::Acknowledged;
+                        if !response.handlers_run {
+                            let note = response
+                                .message
+                                .clone()
+                                .filter(|message| !message.trim().is_empty())
+                                .unwrap_or_else(|| HANDLERS_SKIPPED_NOTE.to_string());
+                            statuses[position].reason = Some(note.clone());
+                            if handlers_note.is_none() {
+                                handlers_note = Some(note);
                             }
                         }
+                        let encoded = module
+                            .delta
+                            .get("line_updates_b64")
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        if !encoded.is_empty() {
+                            match parse_line_updates(encoded) {
+                                Ok(sources) => applied_line_updates.extend(sources),
+                                Err(error) => {
+                                    // Applied code cannot be rolled back; record the
+                                    // uncertainty and disable further updates.
+                                    statuses[position].status = HotReloadModuleStatus::Acknowledged;
+                                    statuses[position].reason = Some(format!(
+                                        "line updates could not be parsed: {error}; source lines may be wrong"
+                                    ));
+                                    self.disabled = true;
+                                    return (
+                                        partial_result(
+                                            session_id,
+                                            statuses,
+                                            "the line updates could not be parsed",
+                                        ),
+                                        applied_line_updates,
+                                    );
+                                }
+                            }
+                        }
+                    } else {
+                        statuses[position].status = HotReloadModuleStatus::Acknowledged;
+                        statuses[position].reason = Some(SYMBOLS_NOT_UPDATED_NOTE.to_string());
                     }
-                }
-                Ok(_) => {
-                    statuses[position].status = HotReloadModuleStatus::Acknowledged;
-                    statuses[position].reason = Some(SYMBOLS_NOT_UPDATED_NOTE.to_string());
-                    self.disabled = true;
-                    return (
-                        partial_result(session_id, statuses, SYMBOLS_NOT_UPDATED_NOTE),
-                        applied_line_updates,
-                    );
+
+                    // The apply either paused the app and failed to resume it, or
+                    // left it stopped; code/symbols may still have been applied.
+                    if !response.resumed {
+                        let resume_detail = response
+                            .message
+                            .clone()
+                            .filter(|message| !message.trim().is_empty())
+                            .unwrap_or_else(|| {
+                                "the application could not be resumed after applying Hot Reload"
+                                    .to_string()
+                            });
+                        let detail = if response.symbols_applied {
+                            resume_detail
+                        } else {
+                            format!("{resume_detail}; {SYMBOLS_NOT_UPDATED_NOTE}")
+                        };
+                        statuses[position].reason = Some(detail.clone());
+                        self.disabled = true;
+                        return (
+                            partial_result(session_id, statuses, &detail),
+                            applied_line_updates,
+                        );
+                    }
+
+                    if !response.symbols_applied {
+                        self.disabled = true;
+                        return (
+                            partial_result(session_id, statuses, SYMBOLS_NOT_UPDATED_NOTE),
+                            applied_line_updates,
+                        );
+                    }
                 }
                 Err(HotReloadTransportError::Rejected(detail)) => {
                     statuses[position].status = HotReloadModuleStatus::Failed;
@@ -1010,7 +1050,6 @@ impl HotReloadEntry {
         // Baselines advance only when every module was acknowledged.
         let mut files = std::collections::HashSet::new();
         let mut generation = 0;
-        let mut handlers_skipped = false;
         if let Modules::Ready(modules) = &mut self.modules {
             for module in pending {
                 files.extend(module.changed.iter().map(|file| file.file_path.clone()));
@@ -1019,15 +1058,10 @@ impl HotReloadEntry {
                 generation = generation.max(history.len());
             }
         }
-        handlers_skipped |= statuses
-            .iter()
-            .any(|module| module.reason.as_deref() == Some(HANDLERS_SKIPPED_NOTE));
         let applied_file_count = files.len() as u32;
-        let suffix = if handlers_skipped {
-            format!(" {HANDLERS_SKIPPED_NOTE}.")
-        } else {
-            String::new()
-        };
+        let suffix = handlers_note
+            .map(|note| format!(" {note}."))
+            .unwrap_or_default();
         let mut result = failure_result(
             session_id,
             true,
@@ -1591,6 +1625,8 @@ mod tests {
                 Ok(HotReloadApplyResponse {
                     symbols_applied: true,
                     handlers_run: true,
+                    resumed: true,
+                    message: None,
                 })
             }
         };
@@ -1615,6 +1651,8 @@ mod tests {
             Ok(HotReloadApplyResponse {
                 symbols_applied: call == 1,
                 handlers_run: true,
+                resumed: true,
+                message: None,
             })
         };
         let (result, updates) = entry.dispatch_batch(43, pending, &|| true, &apply, Instant::now());
@@ -1640,6 +1678,8 @@ mod tests {
                 Ok(HotReloadApplyResponse {
                     symbols_applied: true,
                     handlers_run: true,
+                    resumed: true,
+                    message: None,
                 })
             }
         };
@@ -1647,6 +1687,66 @@ mod tests {
         assert_eq!(result.outcome, HotReloadApplyOutcome::Uncertain);
         assert_eq!(updates.len(), 1, "{updates:?}");
         assert_eq!(updates[0].path, first_path);
+    }
+
+    #[test]
+    fn dispatch_treats_unresumed_apply_as_failure_and_reports_handler_message() {
+        let root = std::env::temp_dir().join(format!(
+            "mink-hr-dispatch-review-{}-{}",
+            std::process::id(),
+            NEXT_SESSION_DIR.fetch_add(1, Ordering::Relaxed)
+        ));
+        let first_path = "/tmp/First/Program.cs";
+
+        // resumed=false is a failure even though code and symbols applied; the
+        // line updates still shift breakpoints for what applied.
+        let mut entry = dispatch_entry(&root.join("resumed"), 1);
+        let pending = vec![dispatch_module(
+            0,
+            "First",
+            first_path,
+            Some(line_updates_b64(first_path, &[(7, 4), (10, 10)])),
+        )];
+        let resume_message = "the application could not be resumed (0x80004005)";
+        let apply = |_: &HotReloadApplyFiles, _: Duration| {
+            Ok(HotReloadApplyResponse {
+                symbols_applied: true,
+                handlers_run: true,
+                resumed: false,
+                message: Some(resume_message.to_string()),
+            })
+        };
+        let (result, updates) = entry.dispatch_batch(50, pending, &|| true, &apply, Instant::now());
+        assert_eq!(result.outcome, HotReloadApplyOutcome::PartiallyApplied);
+        assert!(!result.applied);
+        assert!(result.requires_rebuild_and_restart);
+        assert!(result.summary.contains(resume_message), "{}", result.summary);
+        assert_eq!(result.modules[0].status, HotReloadModuleStatus::Acknowledged);
+        assert_eq!(result.modules[0].reason.as_deref(), Some(resume_message));
+        assert!(entry.disabled);
+        assert_eq!(updates.len(), 1, "{updates:?}");
+        assert_eq!(updates[0].path, first_path);
+        assert_eq!(updates[0].shift_line(5), Some(8));
+
+        // handlersRun=false reports the adapter message and stays a successful apply.
+        let mut entry = dispatch_entry(&root.join("handler"), 1);
+        let pending = vec![dispatch_module(0, "First", first_path, None)];
+        let handler_message = "a metadata update handler did not complete (0x80004005)";
+        let apply = |_: &HotReloadApplyFiles, _: Duration| {
+            Ok(HotReloadApplyResponse {
+                symbols_applied: true,
+                handlers_run: false,
+                resumed: true,
+                message: Some(handler_message.to_string()),
+            })
+        };
+        let (result, updates) = entry.dispatch_batch(51, pending, &|| true, &apply, Instant::now());
+        assert_eq!(result.outcome, HotReloadApplyOutcome::Applied);
+        assert!(result.applied);
+        assert_eq!(result.modules[0].reason.as_deref(), Some(handler_message));
+        assert!(result.summary.contains(handler_message), "{}", result.summary);
+        assert!(updates.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
 }

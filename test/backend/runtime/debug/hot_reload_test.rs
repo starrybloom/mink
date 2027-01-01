@@ -12,6 +12,7 @@ use mink_runtime::debug::hot_reload::{
     HotReloadSourceFile, HotReloadTransportError, read_module_version_id,
 };
 use mink_runtime::debug::hot_reload_project::load_project_modules;
+use mink_runtime::events::{Event, subscribe, unsubscribe};
 use mink_runtime::debug::model::{
     DebugEnvVar, DebugLaunchRequest, DebugSessionStage, HotReloadApplyOutcome,
     HotReloadModuleStatus,
@@ -331,6 +332,8 @@ fn apply_requires_loaded_module_once_and_deletes_private_delta_files() {
         Ok(HotReloadApplyResponse {
             symbols_applied: true,
             handlers_run: true,
+            resumed: true,
+            message: None,
         })
     };
     let missing = apply_with(&session, session_id, updated.clone(), true, &apply);
@@ -391,6 +394,8 @@ fn apply_requires_loaded_module_once_and_deletes_private_delta_files() {
         Ok(HotReloadApplyResponse {
             symbols_applied: true,
             handlers_run: true,
+            resumed: true,
+            message: None,
         })
     };
     let duplicate = apply_with(&session, session_id, updated, true, &apply);
@@ -426,6 +431,8 @@ fn apply_maps_response_outcomes_and_disables_after_partial_or_unknown() {
             Ok(HotReloadApplyResponse {
                     symbols_applied: true,
                 handlers_run: false,
+                resumed: true,
+                message: None,
             })
         },
     );
@@ -445,6 +452,8 @@ fn apply_maps_response_outcomes_and_disables_after_partial_or_unknown() {
         Ok(HotReloadApplyResponse {
             symbols_applied: false,
             handlers_run: true,
+            resumed: true,
+            message: None,
         })
     });
     assert_eq!(partial.outcome, HotReloadApplyOutcome::PartiallyApplied);
@@ -518,6 +527,8 @@ fn apply_chains_generations_rejects_compile_errors_and_respects_active_gate() {
         Ok(HotReloadApplyResponse {
             symbols_applied: true,
             handlers_run: true,
+            resumed: true,
+            message: None,
         })
     };
 
@@ -593,6 +604,8 @@ fn line_updates_cover_shifted_methods_and_comment_inside_method_uses_delta() {
         Ok(HotReloadApplyResponse {
             symbols_applied: true,
             handlers_run: true,
+            resumed: true,
+            message: None,
         })
     };
 
@@ -839,6 +852,8 @@ fn multi_project_validation_fails_before_apply_and_partial_response_disables() {
         Ok(HotReloadApplyResponse {
             symbols_applied: true,
             handlers_run: true,
+            resumed: true,
+            message: None,
         })
     };
     let middle = source_root.join("Lib/Middle.cs");
@@ -912,6 +927,8 @@ fn multi_project_validation_fails_before_apply_and_partial_response_disables() {
         Ok(HotReloadApplyResponse {
             symbols_applied: true,
             handlers_run: true,
+            resumed: true,
+            message: None,
         })
     };
     let missing = session.apply_code_changes_checked(
@@ -949,6 +966,8 @@ fn multi_project_validation_fails_before_apply_and_partial_response_disables() {
         Ok(HotReloadApplyResponse {
             symbols_applied: true,
             handlers_run: true,
+            resumed: true,
+            message: None,
         })
     };
     let partial = session.apply_code_changes_checked(
@@ -1410,5 +1429,186 @@ class Program {
         Some(console_line + 1),
         "shifted breakpoint must hit the new line: {stopped:?}"
     );
+    tools.debug_stop(session_id);
+}
+
+
+#[test]
+fn live_patched_debugger_paused_apply_refreshes_stack_variables_and_ui() {
+    let Some(hot_reload_dir) = bundled_hot_reload_dir() else {
+        return;
+    };
+    let Some(patched_debugger) = patched_netcoredbg_dir() else {
+        eprintln!("skipping live paused-refresh Hot Reload test: no netcoredbg directory");
+        return;
+    };
+    let temp = TempDir::new("live-paused-refresh");
+    let workspace = temp.path().join("app");
+    fs::create_dir_all(&workspace).unwrap();
+    let source = r#"using System;
+using System.Threading;
+class Program {
+    static int Value() { return 1; }
+    static void Main() {
+        int marker = 7;
+        for (int i = 0; i < 1000; i++) {
+            Console.WriteLine("T:" + Value() + ":" + marker);
+            Thread.Sleep(50);
+        }
+    }
+}
+"#;
+    let console_line = source
+        .lines()
+        .position(|line| line.contains("Console.WriteLine"))
+        .unwrap() as u32
+        + 1;
+    let (source_path, app_dll) = build_project_in(&workspace, source);
+    let source_string = source_path.to_string_lossy().into_owned();
+    let tools = WorkspaceTools::new(
+        workspace.to_string_lossy().into_owned(),
+        temp.path().join("storage").to_string_lossy().into_owned(),
+    );
+    assert!(tools.grant());
+    tools.debug_toggle_source_breakpoint(source_string.clone(), console_line);
+    let request = launch_request(
+        &workspace,
+        &workspace.join("App.csproj"),
+        &app_dll,
+        Vec::new(),
+        false,
+        &patched_debugger,
+        &hot_reload_dir,
+    );
+    let launch = tools.debug_launch(request);
+    assert!(launch.started, "launch failed: {}", launch.message);
+    let session_id = launch.session_id.expect("session id");
+    let paused = wait_for_stage(
+        &tools,
+        session_id,
+        DebugSessionStage::Paused,
+        Duration::from_secs(20),
+    );
+    if !paused.hot_reload_supported {
+        eprintln!("skipping live paused-refresh Hot Reload test: adapter lacks capability");
+        tools.debug_stop(session_id);
+        return;
+    }
+    let old_generation = paused.stop_generation;
+    let old_thread = paused.active_thread_id.expect("active thread");
+    let old_stack =
+        tools.debug_get_call_stack(session_id, old_generation, old_thread, true, false);
+    assert!(!old_stack.is_empty(), "no initial stack");
+    let old_frame = old_stack
+        .iter()
+        .find(|frame| frame.frame_id >= 0)
+        .map(|frame| frame.frame_id)
+        .expect("initial frame");
+    assert!(
+        tools
+            .debug_get_variables(
+                session_id,
+                old_generation,
+                old_frame,
+                Some(source_string.clone()),
+                Some(console_line),
+                None,
+            )
+            .is_some(),
+        "initial variables missing"
+    );
+
+    let updates = Arc::new(Mutex::new(Vec::new()));
+    let capture = Arc::clone(&updates);
+    let subscription = subscribe(move |event| {
+        if let Event::DebugSessionUpdated(snapshot) = event
+            && snapshot.session_id == session_id
+            && snapshot.stage == DebugSessionStage::Paused
+            && snapshot.stop_generation > old_generation
+        {
+            capture.lock().unwrap().push(snapshot.clone());
+        }
+    });
+
+    let updated = source.replace("return 1;", "return 2;");
+    let result = tools.debug_apply_hot_reload(
+        session_id,
+        vec![DebugEnvVar {
+            key: source_string.clone(),
+            value: updated,
+        }],
+    );
+    assert!(
+        result.applied,
+        "paused hot reload failed: outcome={:?} summary={} error={:?}",
+        result.outcome, result.summary, result.error_message
+    );
+    assert!(
+        wait_until(Duration::from_secs(3), || {
+            !updates.lock().unwrap().is_empty()
+        }),
+        "paused Hot Reload did not tell the UI to refresh the session"
+    );
+    let refreshed = tools
+        .debug_list_sessions()
+        .into_iter()
+        .find(|session| session.session_id == session_id)
+        .expect("session");
+    assert_eq!(refreshed.stage, DebugSessionStage::Paused);
+    assert_eq!(refreshed.stop_generation, old_generation + 1);
+    assert!(
+        tools
+            .debug_get_variables(
+                session_id,
+                old_generation,
+                old_frame,
+                Some(source_string.clone()),
+                Some(console_line),
+                None,
+            )
+            .is_none(),
+        "the old stop generation must be stale after refresh"
+    );
+
+    let threads = tools.debug_get_threads(session_id, refreshed.stop_generation);
+    assert!(!threads.is_empty(), "no threads after refresh");
+    let thread_id = refreshed
+        .active_thread_id
+        .or_else(|| threads.first().map(|thread| thread.id))
+        .expect("thread");
+    let stack = tools.debug_get_call_stack(
+        session_id,
+        refreshed.stop_generation,
+        thread_id,
+        true,
+        false,
+    );
+    assert!(!stack.is_empty(), "no stack after refresh");
+    assert!(stack
+        .iter()
+        .all(|frame| frame.stop_generation == refreshed.stop_generation));
+    let frame = stack
+        .iter()
+        .find(|frame| frame.frame_id >= 0)
+        .expect("refreshed frame")
+        .clone();
+    let variables = tools
+        .debug_get_variables(
+            session_id,
+            refreshed.stop_generation,
+            frame.frame_id,
+            Some(source_string),
+            Some(console_line),
+            None,
+        )
+        .expect("variables after refresh");
+    assert_eq!(variables.stop_generation, refreshed.stop_generation);
+    assert_eq!(variables.frame_id, frame.frame_id);
+    assert!(
+        variables.locals.iter().any(|variable| variable.name == "marker"),
+        "locals after refresh: {:?}",
+        variables.locals
+    );
+    unsubscribe(subscription);
     tools.debug_stop(session_id);
 }
