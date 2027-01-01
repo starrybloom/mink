@@ -4,7 +4,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 use crate::debug::{
     BreakpointUpdateEvent, DebugConsoleEntry, DebugHistoricalSnapshotRecorded,
-    DebugSessionSnapshot, DiagnosticTelemetrySample, DiagnosticTimelineEvent, ExceptionHelperInfo,
+    DebugSessionEvicted, DebugSessionSnapshot, DiagnosticTelemetrySample, DiagnosticTimelineEvent, ExceptionHelperInfo,
     HotReloadApplyResult,
 };
 use crate::dotnet::diagnostics::ParsedBuildDiagnostic;
@@ -340,6 +340,7 @@ pub enum Event {
     DebugExceptionPaused(ExceptionHelperInfo),
     DebugTimelineEventAppended(DiagnosticTimelineEvent),
     DebugHistoricalSnapshotRecorded(DebugHistoricalSnapshotRecorded),
+    DebugSessionEvicted(DebugSessionEvicted),
     DebugTelemetrySampled(DiagnosticTelemetrySample),
     DebugHotReloadUpdated(HotReloadApplyResult),
 }
@@ -490,6 +491,12 @@ impl IntoEvent for DiagnosticTimelineEvent {
 impl IntoEvent for DebugHistoricalSnapshotRecorded {
     fn into_event(self) -> Event {
         Event::DebugHistoricalSnapshotRecorded(self)
+    }
+}
+
+impl IntoEvent for DebugSessionEvicted {
+    fn into_event(self) -> Event {
+        Event::DebugSessionEvicted(self)
     }
 }
 
