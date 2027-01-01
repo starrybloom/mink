@@ -25,6 +25,30 @@ public enum DebugEditorOverlayHostLayout {
         return frameLine
     }
 
+    /// Whether Run to Click is suppressed at `line` in `filePath` because that
+    /// canonical location is the active execution line or exception line (#848).
+    @MainActor
+    public static func isRunToClickSuppressed(
+        line: UInt32,
+        filePath: String,
+        controller: DebugController
+    ) -> Bool {
+        if let frame = controller.activeExecutionFrame,
+           frame.sourceLine == line,
+           let frameFile = frame.sourceFile,
+           DiagnosticTargetIdentity.pathsMatch(frameFile, filePath) {
+            return true
+        }
+        if let helper = controller.activeExceptionHelper,
+           let helperLine = helper.sourceLine ?? controller.activeExecutionFrame?.sourceLine,
+           helperLine == line,
+           let helperFile = helper.sourceFile ?? controller.activeExecutionFrame?.sourceFile,
+           DiagnosticTargetIdentity.pathsMatch(helperFile, filePath) {
+            return true
+        }
+        return false
+    }
+
     /// Returns the 1-indexed line where the Breakpoint Settings inline peek
     /// should anchor in `filePath`, or `nil` if inactive or for another file.
     @MainActor
@@ -374,8 +398,11 @@ public struct DebugEditorOverlayHostView: View {
                   !controller.isHistoricalMode else { return nil }
             let candidate = hoveredEditorLine ?? (hoveredBreakpointRecord == nil ? hoveredGutterLine : nil)
             guard let candidate,
-                  candidate != controller.activeExecutionFrame?.sourceLine,
-                  candidate != DebugEditorOverlayHostLayout.exceptionHelperLine(controller: controller, filePath: filePath),
+                  !DebugEditorOverlayHostLayout.isRunToClickSuppressed(
+                      line: candidate,
+                      filePath: filePath,
+                      controller: controller
+                  ),
                   candidate != gutterBarLine else {
                 return nil
             }

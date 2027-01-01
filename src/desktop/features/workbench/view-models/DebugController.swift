@@ -102,6 +102,22 @@ public final class DebugController {
         return sessions.first { $0.sessionId == activeSessionID }
     }
 
+    // MARK: - Editor context menu availability (#848)
+
+    public var canToggleBreakpoint: Bool { backend != nil }
+    public var canEditBreakpointConditions: Bool { backend != nil }
+    public var canRunToCursor: Bool {
+        guard backend != nil else { return false }
+        if let session = activeSession, !session.stage.isTerminal {
+            return session.stage == .paused
+        }
+        return lastLaunchRequest != nil || defaultLaunchRequest != nil
+    }
+    public var canAddWatch: Bool { backend != nil && !isHistoricalMode }
+    public var canUseQuickWatch: Bool { backend != nil && !isHistoricalMode && activeSession?.stage == .paused }
+    public var canPinDataTip: Bool { canUseQuickWatch }
+    public var canAskAIAboutFrame: Bool { isHistoricalMode || activeSession?.stage == .paused }
+
     public func canStopSession(sessionID: UInt64) -> Bool {
         guard let session = sessions.first(where: { $0.sessionId == sessionID }),
               session.ownership == .launched, !session.stage.isTerminal, session.stage != .stopping else { return false }

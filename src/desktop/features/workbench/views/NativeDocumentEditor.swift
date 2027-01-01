@@ -1395,12 +1395,11 @@ final class NativeDocumentTextView: NSTextView {
         controller: DebugController
     ) -> UInt32? {
         guard let line = debugEditorLine(atViewY: y, lineStarts: starts) else { return nil }
-        if controller.activeExecutionFrame?.sourceLine == line {
-            return nil
-        }
-        if let helper = controller.activeExceptionHelper,
-           (helper.sourceLine ?? controller.activeExecutionFrame?.sourceLine) == line,
-           DiagnosticTargetIdentity.pathsMatch(helper.sourceFile ?? controller.activeExecutionFrame?.sourceFile ?? "", debugFilePath) {
+        if DebugEditorOverlayHostLayout.isRunToClickSuppressed(
+            line: line,
+            filePath: debugFilePath,
+            controller: controller
+        ) {
             return nil
         }
         let index = Int(line) - 1
@@ -1568,7 +1567,6 @@ final class NativeDocumentTextView: NSTextView {
     override func menu(for event: NSEvent) -> NSMenu? {
         let menu = super.menu(for: event) ?? NSMenu()
         guard let controller = debugController,
-              controller.activeSession != nil || controller.isHistoricalMode,
               !debugFilePath.isEmpty else {
             return menu
         }
@@ -1596,6 +1594,7 @@ final class NativeDocumentTextView: NSTextView {
             keyEquivalent: ""
         )
         toggleBreakpoint.target = self
+        toggleBreakpoint.isEnabled = controller.canToggleBreakpoint
         menu.addItem(toggleBreakpoint)
 
         let breakpointConditions = NSMenuItem(
@@ -1604,6 +1603,7 @@ final class NativeDocumentTextView: NSTextView {
             keyEquivalent: ""
         )
         breakpointConditions.target = self
+        breakpointConditions.isEnabled = controller.canEditBreakpointConditions
         menu.addItem(breakpointConditions)
 
         menu.addItem(.separator())
@@ -1614,9 +1614,9 @@ final class NativeDocumentTextView: NSTextView {
             keyEquivalent: ""
         )
         runToCursor.target = self
+        runToCursor.isEnabled = controller.canRunToCursor
         menu.addItem(runToCursor)
 
-        let isPausedLive = controller.activeSession?.stage == .paused && !controller.isHistoricalMode
         let hasExpression = !debugContextMenuExpression.isEmpty
 
         let addWatch = NSMenuItem(
@@ -1625,7 +1625,7 @@ final class NativeDocumentTextView: NSTextView {
             keyEquivalent: ""
         )
         addWatch.target = self
-        addWatch.isEnabled = hasExpression
+        addWatch.isEnabled = controller.canAddWatch && hasExpression
         menu.addItem(addWatch)
 
         let quickWatch = NSMenuItem(
@@ -1634,7 +1634,7 @@ final class NativeDocumentTextView: NSTextView {
             keyEquivalent: ""
         )
         quickWatch.target = self
-        quickWatch.isEnabled = isPausedLive
+        quickWatch.isEnabled = controller.canUseQuickWatch
         menu.addItem(quickWatch)
 
         let pinDataTip = NSMenuItem(
@@ -1643,7 +1643,7 @@ final class NativeDocumentTextView: NSTextView {
             keyEquivalent: ""
         )
         pinDataTip.target = self
-        pinDataTip.isEnabled = isPausedLive && hasExpression
+        pinDataTip.isEnabled = controller.canPinDataTip && hasExpression
         menu.addItem(pinDataTip)
 
         debugContextMenuVisualizerNode = nil
@@ -1677,6 +1677,7 @@ final class NativeDocumentTextView: NSTextView {
             keyEquivalent: ""
         )
         askAI.target = self
+        askAI.isEnabled = controller.canAskAIAboutFrame
         menu.addItem(askAI)
         return menu
     }
