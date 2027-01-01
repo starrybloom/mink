@@ -44,11 +44,11 @@ test-rust:
 
 # Build the Rust backend, then run Swift tests
 test-swift: backend
-    cd src/desktop && swift test
+    ./scripts/swift-test.sh
 
 # Run functional checks without rendering visual references
 test-fast: test-rust backend
-    cd src/desktop && swift test --skip 'VisualTests|VisualHarnessTests'
+    ./scripts/swift-test.sh --skip 'VisualTests|VisualHarnessTests'
 
 # Run a keyboard walkthrough in disposable app windows on macOS
 test-native: desktop
