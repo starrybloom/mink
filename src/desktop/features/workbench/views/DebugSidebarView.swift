@@ -362,13 +362,10 @@ public struct DebugSidebarView: View {
 
             if !session.stage.isTerminal {
                 Button {
-                    if !isActive {
-                        controller.selectSession(sessionID: session.sessionId)
-                    }
                     if isAttached {
-                        controller.detachActiveSession()
+                        controller.detachSession(sessionID: session.sessionId)
                     } else {
-                        controller.stopActiveSession()
+                        controller.stopSession(sessionID: session.sessionId)
                     }
                 } label: {
                     MinkIcon(
@@ -385,6 +382,9 @@ public struct DebugSidebarView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .disabled(isAttached
+                    ? !controller.canDetachSession(sessionID: session.sessionId)
+                    : !controller.canStopSession(sessionID: session.sessionId))
                 .help(isAttached ? "Detach from \(title) (⌃⇧F5)" : "Stop \(title) (Shift+F5)")
                 .accessibilityLabel(isAttached ? "Detach \(title)" : "Stop \(title)")
                 .accessibilityIdentifier(

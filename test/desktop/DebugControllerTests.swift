@@ -299,8 +299,15 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
         locked { runToLocationResultStorage = result }
     }
 
+    private var launchHandler: (@Sendable () -> Void)?
+
+    func setLaunchHandler(_ handler: @escaping @Sendable () -> Void) {
+        locked { launchHandler = handler }
+    }
+
     func launch(_ request: DebugLaunchRequest) -> DebugStartResult {
-        locked {
+        locked { launchHandler }?()
+        return locked {
             launchCallsStorage.append(request)
             if !launchResultsQueue.isEmpty { return launchResultsQueue.removeFirst() }
             return launchResultStorage
@@ -739,6 +746,7 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
     private var threadsResultStorage: [DebugThreadInfo] = []
     private var callStackByThreadStorage: [Int64: [DebugStackFrame]] = [:]
     private var callStackResultStorage: [DebugStackFrame] = []
+    private var getCallStackHandlerStorage: ((UInt64, UInt64, Int64, Bool, Bool) -> [DebugStackFrame])?
     private var variablesByFrameStorage: [Int64: DebugVariablesSnapshot] = [:]
     private var variablesResultStorage: DebugVariablesSnapshot?
     private var variablesHandlerStorage: (@Sendable (VariablesCall) -> DebugVariablesSnapshot?)?
@@ -767,6 +775,12 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
                 callStackResultStorage = frames
             }
         }
+    }
+
+    func setGetCallStackHandler(
+        _ handler: @escaping (UInt64, UInt64, Int64, Bool, Bool) -> [DebugStackFrame]
+    ) {
+        locked { getCallStackHandlerStorage = handler }
     }
 
     func setVariables(_ snapshot: DebugVariablesSnapshot?, forFrame frameID: Int64? = nil) {
@@ -813,7 +827,7 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
         justMyCode: Bool,
         showExternalCode: Bool
     ) -> [DebugStackFrame] {
-        locked {
+        let handler = locked {
             getCallStackCallsStorage.append(
                 CallStackCall(
                     sessionID: sessionID,
@@ -823,8 +837,12 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
                     showExternalCode: showExternalCode
                 )
             )
-            return callStackByThreadStorage[threadID] ?? callStackResultStorage
+            return getCallStackHandlerStorage
         }
+        if let handler {
+            return handler(sessionID, stopGeneration, threadID, justMyCode, showExternalCode)
+        }
+        return locked { callStackByThreadStorage[threadID] ?? callStackResultStorage }
     }
 
     func getVariables(
@@ -2390,6 +2408,180 @@ struct DebugControllerLifecycleTests {
         #expect(backend.launchCalls.count == 2)
     }
 
+    @Test("Attached active session retains Detach while a launch build is pending")
+    func attachedPendingLaunchStopPolicy() {
+        let backend = MockDebugBackend()
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.setSession(makeSnapshot(ownership: .attached))
+        controller.selectSession(sessionID: 1)
+        controller.onRequestBuildForLaunch = { _, _, _, _ in }
+        #expect(controller.startDebugging(request: DebugLaunchRequest(projectPath: "/work/App.csproj", targetPath: "/work/App.csproj", programPath: "/work/App.dll", workingDir: "/work")))
+        #expect(controller.canStopDebugging == false)
+        controller.stopActiveSession()
+        controller.detachActiveSession()
+        #expect(backend.stopCalls.isEmpty)
+        #expect(backend.detachCalls == [1])
+    }
+
+    @Test("Stopping an existing session preserves an unrelated pending launch")
+    func stopExistingSessionDuringPendingLaunch() {
+        let backend = MockDebugBackend()
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.setSession(makeSnapshot())
+        backend.setSession(makeSnapshot(sessionID: 2))
+        controller.selectSession(sessionID: 2)
+        controller.selectSession(sessionID: 1)
+        controller.onRequestBuildForLaunch = { _, _, _, _ in }
+        var cancelled = false
+        controller.onCancelBuildForLaunch = { cancelled = true }
+        #expect(controller.startDebugging(request: DebugLaunchRequest(projectPath: "/work/App.csproj", targetPath: "/work/App.csproj", programPath: "/work/App.dll", workingDir: "/work")))
+        controller.stopSession(sessionID: 2)
+        #expect(controller.activeSessionID == 1)
+        #expect(controller.canStopDebugging)
+        controller.stopActiveSession()
+        #expect(backend.stopCalls == [2, 1])
+        #expect(cancelled == false)
+    }
+
+    @Test("Detach is single-shot and disabled for stopping and terminal sessions")
+    func repeatedDetachGuard() {
+        let backend = MockDebugBackend()
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.setSession(makeSnapshot(ownership: .attached))
+        backend.setSession(makeSnapshot(sessionID: 2, ownership: .attached, stage: .stopping))
+        controller.selectSession(sessionID: 1)
+        controller.detachActiveSession()
+        controller.detachActiveSession()
+        controller.selectSession(sessionID: 2)
+        controller.detachActiveSession()
+        #expect(controller.canDetachSession(sessionID: 1) == false)
+        #expect(controller.canDetachSession(sessionID: 2) == false)
+        #expect(backend.detachCalls == [1])
+    }
+
+    @Test("Pending launch disables Continue and Restart through the shared command policy")
+    func pendingLaunchExecutionPolicy() {
+        let backend = MockDebugBackend()
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.setSession(makeSnapshot())
+        controller.selectSession(sessionID: 1)
+        #expect(controller.canContinueDebugging)
+        #expect(controller.canRestartDebugging)
+        controller.onRequestBuildForLaunch = { _, _, _, _ in }
+        #expect(controller.startDebugging(request: DebugLaunchRequest(projectPath: "/work/App.csproj", targetPath: "/work/App.csproj", programPath: "/work/App.dll", workingDir: "/work")))
+        #expect(controller.canContinueDebugging == false)
+        #expect(controller.canRestartDebugging == false)
+        controller.continueExecution()
+        controller.restartActiveSession()
+        #expect(backend.continueCalls.isEmpty)
+        #expect(backend.restartCalls.isEmpty)
+    }
+
+    @Test("Existing session Stop stays independent while another backend launch is blocked")
+    func stopExistingSessionDuringBackendLaunch() async {
+        let backend = MockDebugBackend()
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.setSession(makeSnapshot())
+        backend.setSession(makeSnapshot(sessionID: 2))
+        backend.setSession(makeSnapshot(sessionID: 77, stage: .running))
+        controller.selectSession(sessionID: 2)
+        controller.selectSession(sessionID: 1)
+        backend.setPrefersAsyncBlockingCalls(true)
+        backend.setLaunchResult(DebugStartResult(started: true, sessionID: 77, message: "Started"))
+        let gate = DispatchSemaphore(value: 0)
+        await withCheckedContinuation { started in
+            backend.setLaunchHandler { started.resume(); gate.wait() }
+            #expect(controller.startDebugging(request: DebugLaunchRequest(projectPath: "/work/App.csproj", targetPath: "/work/App.csproj", programPath: "/work/App.dll", workingDir: "/work")))
+        }
+        controller.stopSession(sessionID: 2)
+        #expect(controller.activeSessionID == 1)
+        #expect(controller.canStopDebugging)
+        #expect(controller.canRestartDebugging == false)
+        #expect(controller.canContinueDebugging == false)
+        controller.stopActiveSession()
+        gate.signal()
+        for _ in 0..<100 {
+            if !controller.isLaunchingSession && backend.stopCalls.count == 2 { break }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(Set(backend.stopCalls) == Set([UInt64(1), UInt64(2)]))
+        #expect(controller.activeSessionID == 77)
+    }
+
+    @Test("Stop cancels a pre-session build and invalidates its late completion")
+    func stopPendingLaunchBuild() {
+        let backend = MockDebugBackend()
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        let request = DebugLaunchRequest(projectPath: "/work/App.csproj", targetPath: "/work/App.csproj", programPath: "/work/App.dll", workingDir: "/work")
+        var completions: [@MainActor (Bool, String?) -> Void] = []
+        var cancellations = 0
+        controller.onRequestBuildForLaunch = { _, _, _, done in completions.append(done) }
+        controller.onCancelBuildForLaunch = { cancellations += 1 }
+        #expect(controller.startDebugging(request: request))
+        #expect(controller.canStopDebugging)
+        #expect(controller.toolbarDisplayState == .starting)
+        controller.stopActiveSession()
+        controller.stopActiveSession()
+        #expect(cancellations == 1)
+        #expect(controller.hasLiveSession == false)
+        #expect(controller.startDebugging(request: request))
+        completions[0](true, nil)
+        #expect(backend.launchCalls.isEmpty)
+        completions[1](true, nil)
+        #expect(backend.launchCalls.count == 1)
+    }
+
+    @Test("Stop during adapter connection stops a late created session exactly once")
+    func stopLateLaunch() async {
+        let backend = MockDebugBackend()
+        backend.setPrefersAsyncBlockingCalls(true)
+        backend.setSession(makeSnapshot(sessionID: 77, stage: .starting))
+        backend.setLaunchResult(DebugStartResult(started: true, sessionID: 77, message: "Started"))
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        let gate = DispatchSemaphore(value: 0)
+        await withCheckedContinuation { started in
+            backend.setLaunchHandler { started.resume(); gate.wait() }
+            #expect(controller.startDebugging(request: DebugLaunchRequest(projectPath: "/work/App.csproj", targetPath: "/work/App.csproj", programPath: "/work/App.dll", workingDir: "/work")))
+        }
+        controller.stopActiveSession()
+        #expect(controller.canStopDebugging == false)
+        #expect(controller.toolbarDisplayState == .stopping)
+        backend.emit(.sessionUpdated(makeSnapshot(sessionID: 77, stage: .starting)))
+        await settleMainActor()
+        controller.stopActiveSession()
+        gate.signal()
+        for _ in 0..<100 {
+            if !controller.isLaunchingSession && backend.stopCalls == [77] { break }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(controller.isLaunchingSession == false)
+        #expect(backend.stopCalls == [77])
+        #expect(controller.activeSessionID != 77)
+    }
+
+    @Test("Stop policy preserves attached, stopping and terminal guards", arguments: [DebugSessionStage.starting, .running, .paused, .stopping, .exited, .failed])
+    func stopPolicy(stage: DebugSessionStage) {
+        for ownership in [DebugSessionOwnership.launched, .attached] {
+            let backend = MockDebugBackend()
+            backend.setSession(makeSnapshot(ownership: ownership, stage: stage))
+            let controller = DebugController()
+            controller.attachBackend(backend, workspaceRoot: "/work")
+            controller.selectSession(sessionID: 1)
+            let enabled = ownership == .launched && stage != .stopping && !stage.isTerminal
+            #expect(controller.canStopDebugging == enabled)
+            controller.stopActiveSession()
+            controller.stopActiveSession()
+            #expect(backend.stopCalls.count == (enabled ? 1 : 0))
+        }
+    }
+
     @Test("restart rejects attached sessions and restarts launched sessions")
     func restartAndStop() async {
         let backend = MockDebugBackend()
@@ -2425,7 +2617,7 @@ struct DebugControllerLifecycleTests {
         controller.stopActiveSession()
         #expect(backend.stopCalls == [8])
         controller.detachActiveSession()
-        #expect(backend.detachCalls == [8])
+        #expect(backend.detachCalls.isEmpty)
     }
 
     @Test("attach to process dialog filters, validates failures and attaches with preferences")
@@ -3751,6 +3943,53 @@ struct DebugControllerAdvancedTests {
         #expect(backend.evaluateImmediateCalls.count == callsBefore)
         #expect(controller.immediateInput == "order")
         #expect(controller.immediatePromptError != nil)
+    }
+
+    @Test("PerfTip selects exact execution bounds independent of paused inspection", arguments: [UInt64(8420), UInt64(20)])
+    func perfTipExactBounds(end: UInt64) {
+        let backend = MockDebugBackend()
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.setSession(makeSnapshot(sessionID: 1, stopGeneration: 3, elapsedSinceResumeMs: 42))
+        backend.setHistoricalSnapshots([makeHistoricalSnapshot(snapshotID: 99, sessionID: 1, stopGeneration: 3)], for: 1)
+        var event = makeTimelineEvent(id: 7, relativeMs: end)
+        event.elapsedMs = 42
+        event.snapshotId = 99
+        backend.setTimelineEvents([makeTimelineEvent(id: 8, relativeMs: end + 10000), event], for: 1)
+        controller.selectSession(sessionID: 1)
+        controller.timelineSearchQuery = "unrelated"
+        controller.focusDiagnosticToolsForPerfTip(sessionID: 1, stopGeneration: 3)
+        let start = end >= 42 ? end - 42 : 0
+        #expect(controller.selectedTimeRangeMs == start...end)
+        #expect(controller.selectedTimelineEventID == 7)
+        #expect(controller.timelineEvents.map(\.id) == [7])
+        #expect(backend.telemetryQueryCalls.last?.rangeStartMs == start)
+        #expect(backend.cpuProfileCalls.last?.rangeEndMs == end)
+        backend.setSession(makeSnapshot(sessionID: 2))
+        controller.selectSession(sessionID: 2)
+        #expect(controller.selectedTimeRangeMs == nil)
+        controller.focusDiagnosticToolsForPerfTip(sessionID: 1, stopGeneration: 3)
+        #expect(controller.activeSessionID == 1)
+        #expect(controller.selectedTimeRangeMs == start...end)
+        controller.continueExecution()
+        #expect(controller.activePerfTipElapsedMs == nil)
+    }
+
+    @Test("An evicted PerfTip never substitutes a later stop")
+    func perfTipEviction() {
+        let backend = MockDebugBackend()
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.setSession(makeSnapshot(stopGeneration: 3))
+        backend.setHistoricalSnapshots([makeHistoricalSnapshot(snapshotID: 99, sessionID: 1, stopGeneration: 3)], for: 1)
+        var later = makeTimelineEvent(id: 8, relativeMs: 9999)
+        later.snapshotId = 100
+        backend.setTimelineEvents([later], for: 1)
+        controller.selectSession(sessionID: 1)
+        controller.focusDiagnosticToolsForPerfTip(sessionID: 1, stopGeneration: 3)
+        #expect(controller.selectedTimeRangeMs == nil)
+        #expect(controller.selectedTimelineEventID == nil)
+        #expect(controller.perfTipIntervalMessage?.contains("evicted") == true)
     }
 
     @Test("PerfTips mirror elapsed time while paused and clear on resume and step")

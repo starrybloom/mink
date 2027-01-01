@@ -33,6 +33,10 @@ final class FakeWorkspaceToolsInstance: WorkspaceToolsInstance, @unchecked Senda
 
     private let lock = NSLock()
     private let trustStore: FakeWorkspaceTrustStore
+    private var trustHandler: (@Sendable () -> Void)?
+    func setTrustHandler(_ handler: @escaping @Sendable () -> Void) {
+        lock.withLock { trustHandler = handler }
+    }
     private var grantResult: Bool = true
     private var revokeResult: [String] = []
     private var configuredStartId: UInt64?
@@ -120,7 +124,8 @@ final class FakeWorkspaceToolsInstance: WorkspaceToolsInstance, @unchecked Senda
     // MARK: WorkspaceToolsInstance
 
     func isTrusted() -> Bool {
-        lock.withLock {
+        lock.withLock { trustHandler }?()
+        return lock.withLock {
             isTrustedCalls += 1
             return trustStore.isTrusted(path)
         }
