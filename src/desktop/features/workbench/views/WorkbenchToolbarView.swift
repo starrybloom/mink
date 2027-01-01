@@ -297,21 +297,21 @@ public struct WorkbenchToolbarView: View {
         return titleX + min(maxWidth, ceil(max(title, detail)))
     }
 
-    /// Centred, but moved right rather than covering the workspace title and path (#881).
+    /// Room kept at the trailing edge for the window's Search and More buttons.
+    private static let windowButtonsWidth: CGFloat = 92
+    /// The narrowest debug cluster; below this much room it starts over the title.
+    private static let minimumDebugClusterWidth: CGFloat = 620
+
+    /// Centred in the room after the workspace title and path (#881), never over
+    /// Search and More. The cluster compacts to the width it is given (#868).
     @ViewBuilder
     private func debugToolbarOverlay(width: CGFloat, titleEndX: CGFloat) -> some View {
         if showsDebugToolbarCluster {
-            // A window too narrow for both keeps the toolbar centred and on screen;
-            // how its controls collapse there is #868.
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 0) {
-                    Spacer(minLength: titleEndX + 12)
-                    debugToolbarCluster
-                    Spacer(minLength: 12)
-                }
-                debugToolbarCluster
-            }
-            .frame(width: width, height: toolbarHeight)
+            let leading = max(0, min(titleEndX + 12, width - Self.windowButtonsWidth - Self.minimumDebugClusterWidth))
+            debugToolbarCluster
+                .padding(.leading, leading)
+                .padding(.trailing, Self.windowButtonsWidth)
+                .frame(width: width, height: toolbarHeight)
         }
     }
 

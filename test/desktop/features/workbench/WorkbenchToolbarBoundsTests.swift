@@ -220,7 +220,7 @@ extension DesktopAppKitTestSuite {
             for _ in 0..<8 { await Task.yield() }
 
             let view = WorkbenchView(viewModel: model, usesLiveResponsiveLayout: true)
-            for width in [1440.0, 1280.0, 1216.0, 1215.0, 1200.0, 1100.0, 900.0] {
+            for width in [1440.0, 1380.0, 1280.0, 1216.0, 1215.0, 1200.0, 1100.0, 900.0] {
                 let result = auditRelative(view, size: CGSize(width: width, height: 600))
                 let elements = byIdentifier(result.elements)
                 let ids = Set(result.elements.compactMap(\.identifier))
@@ -244,6 +244,16 @@ extension DesktopAppKitTestSuite {
                     #expect(frame.maxX <= width + 1, "\(id) clipped right at width \(width)")
                     #expect(frame.minY >= -1, "\(id) clipped bottom at width \(width)")
                     #expect(frame.maxY <= 600 + 1, "\(id) clipped top at width \(width)")
+                }
+                // The window's Search and More stay clear of every debug control (#868, #881).
+                let windowButtons = try ["workbench.toolbar.search", "workbench.toolbar.overflow"].map {
+                    relativeFrame(try #require(elements[$0], "missing \($0) at width \(width)"), in: result.windowFrame)
+                }
+                for element in result.elements where element.identifier?.hasPrefix("debug.toolbar.") == true {
+                    let frame = relativeFrame(element, in: result.windowFrame)
+                    for button in windowButtons {
+                        #expect(!frame.intersects(button), "\(element.identifier ?? "") covers a window button at width \(width): \(frame) \(button)")
+                    }
                 }
                 if width <= 920 {
                     #expect(ids.contains("debug.toolbar.overflow"), "overflow missing at width \(width)")

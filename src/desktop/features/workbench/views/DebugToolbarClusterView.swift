@@ -168,22 +168,29 @@ public struct DebugToolbarClusterView: View {
 
     // MARK: - Body
 
+    /// The layout for the width given, or a narrower one when a long session or
+    /// thread name would still spill past it.
     public var body: some View {
         GeometryReader { proxy in
-            let layout = DebugToolbarLayout(
-                availableWidth: proxy.size.width,
-                hasThreadSelector: showsThreadSelector
-            )
-            HStack(spacing: 8) {
-                cluster(layout: layout)
-                if layout.showsInlineThreadSelector {
-                    threadSelector(isCompact: layout.usesShortThreadLabel)
-                }
-                if layout.isCompact {
-                    overflowMenuButton(layout: layout)
-                }
+            ViewThatFits(in: .horizontal) {
+                toolbarRow(width: proxy.size.width)
+                toolbarRow(width: min(proxy.size.width, DebugToolbarLayout.compactWidthThreshold))
+                toolbarRow(width: DebugToolbarLayout.inlineThreadSelectorMinWidth - 1)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+        }
+    }
+
+    private func toolbarRow(width: CGFloat) -> some View {
+        let layout = DebugToolbarLayout(availableWidth: width, hasThreadSelector: showsThreadSelector)
+        return HStack(spacing: 8) {
+            cluster(layout: layout)
+            if layout.showsInlineThreadSelector {
+                threadSelector(isCompact: layout.usesShortThreadLabel)
+            }
+            if layout.isCompact {
+                overflowMenuButton(layout: layout)
+            }
         }
     }
 
