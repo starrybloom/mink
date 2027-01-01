@@ -1088,6 +1088,7 @@ public struct MemoryHeapTypeRow: Identifiable, Sendable, Equatable, Hashable {
     public var count: UInt64
     public var shallowSizeBytes: UInt64
     public var inclusiveSizeBytes: UInt64
+    public var inclusiveIsPartial: Bool
     public var countDiff: Int64
     public var sizeDiff: Int64
     public var isNewType: Bool
@@ -1101,6 +1102,7 @@ public struct MemoryHeapTypeRow: Identifiable, Sendable, Equatable, Hashable {
         count: UInt64 = 0,
         shallowSizeBytes: UInt64 = 0,
         inclusiveSizeBytes: UInt64 = 0,
+        inclusiveIsPartial: Bool = false,
         countDiff: Int64 = 0,
         sizeDiff: Int64 = 0,
         isNewType: Bool = false,
@@ -1111,6 +1113,7 @@ public struct MemoryHeapTypeRow: Identifiable, Sendable, Equatable, Hashable {
         self.count = count
         self.shallowSizeBytes = shallowSizeBytes
         self.inclusiveSizeBytes = inclusiveSizeBytes
+        self.inclusiveIsPartial = inclusiveIsPartial
         self.countDiff = countDiff
         self.sizeDiff = sizeDiff
         self.isNewType = isNewType
