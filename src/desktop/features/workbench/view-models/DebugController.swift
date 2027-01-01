@@ -272,6 +272,8 @@ public final class DebugController {
     public private(set) var editingBreakpointError: String?
 
     public private(set) var isNewFunctionBreakpointOpen: Bool = false
+    public private(set) var editingFunctionBreakpointID: String?
+    public private(set) var newFunctionBreakpointFocusRequest: Int = 0
     public var newFunctionBreakpointName: String = ""
     public var newFunctionBreakpointCondition: String = ""
     public private(set) var newFunctionBreakpointError: String?
@@ -1765,6 +1767,7 @@ public final class DebugController {
     public func openAttachProcessDialog() {
         isAttachDialogOpen = true
         attachErrorMessage = nil
+        processSearchQuery = ""
         refreshProcesses()
     }
 
@@ -2151,13 +2154,26 @@ public final class DebugController {
     }
 
     public func openNewFunctionBreakpointSheet() {
+        editingFunctionBreakpointID = nil
         isNewFunctionBreakpointOpen = true
+        newFunctionBreakpointFocusRequest &+= 1
         newFunctionBreakpointName = ""
         newFunctionBreakpointCondition = ""
         newFunctionBreakpointError = nil
     }
 
+    public func editFunctionBreakpoint(id: String) {
+        guard let record = breakpoints.first(where: { $0.id == id && $0.kind == .function }) else { return }
+        editingFunctionBreakpointID = id
+        isNewFunctionBreakpointOpen = true
+        newFunctionBreakpointFocusRequest &+= 1
+        newFunctionBreakpointName = record.functionName ?? ""
+        newFunctionBreakpointCondition = record.condition ?? ""
+        newFunctionBreakpointError = nil
+    }
+
     public func dismissNewFunctionBreakpointSheet() {
+        editingFunctionBreakpointID = nil
         isNewFunctionBreakpointOpen = false
         newFunctionBreakpointName = ""
         newFunctionBreakpointCondition = ""
@@ -2175,10 +2191,23 @@ public final class DebugController {
             return
         }
         let condition = trimmedOrNil(newFunctionBreakpointCondition)
-        let spec = FunctionBreakpointSpec(id: nil, functionName: name, enabled: true, condition: condition)
+        let editingID = editingFunctionBreakpointID
+        let existing = editingID.flatMap { id in breakpoints.first(where: { $0.id == id }) }
+        let spec = FunctionBreakpointSpec(
+            id: editingID,
+            functionName: name,
+            enabled: existing?.enabled ?? true,
+            condition: condition
+        )
         newFunctionBreakpointError = nil
-        mutateBreakpoints { $0.upsertFunctionBreakpoint(spec) }
-        dismissNewFunctionBreakpointSheet()
+        perform(.workspace, { $0.upsertFunctionBreakpoint(spec) }) { controller, event in
+            controller.applyBreakpointUpdate(event)
+            if let warning = controller.trimmedOrNil(event.warningMessage ?? "") {
+                controller.newFunctionBreakpointError = warning
+                return
+            }
+            controller.dismissNewFunctionBreakpointSheet()
+        }
     }
 
     public func setBreakpointEnabled(id: String, enabled: Bool) {
@@ -2203,11 +2232,26 @@ public final class DebugController {
         dismissBreakpointSettingsPeek()
     }
 
+    public func breakpointSourceLocation(for record: SessionBreakpoint) -> (path: String, line: UInt32)? {
+        switch record.kind {
+        case .function:
+            guard let path = trimmedOrNil(record.resolvedSourcePath ?? ""),
+                  let line = record.boundLine, line > 0 else { return nil }
+            return (path, line)
+        case .source:
+            guard let path = trimmedOrNil(record.canonicalPath ?? ""),
+                  let line = record.boundLine ?? record.requestedLine, line > 0 else { return nil }
+            return (path, line)
+        }
+    }
+
+    public func canNavigateToBreakpoint(_ record: SessionBreakpoint) -> Bool {
+        breakpointSourceLocation(for: record) != nil
+    }
+
     public func navigateToBreakpoint(_ record: SessionBreakpoint) {
-        guard record.kind == .source,
-              let path = record.canonicalPath,
-              let line = record.boundLine ?? record.requestedLine else { return }
-        onOpenLocation?(path, line, nil)
+        guard let location = breakpointSourceLocation(for: record) else { return }
+        onOpenLocation?(location.path, location.line, nil)
     }
 
     // MARK: - Exceptions

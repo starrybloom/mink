@@ -3508,6 +3508,7 @@ public final class DesktopShellState {
     }
 
     public func openNewFunctionBreakpointSheet() {
+        openDebugToolWindow(.breakpoints)
         workbenchViewModel.debugController.openNewFunctionBreakpointSheet()
     }
 

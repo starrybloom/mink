@@ -453,6 +453,46 @@ struct DebugToolWindowsTests {
         #expect(DebugBreakpointsWindowSupport.areAllEnabled([sourceCond, funcWarning]) == true)
         #expect(DebugBreakpointsWindowSupport.areAllEnabled([sourceCond, disabledBp]) == false)
         #expect(DebugBreakpointsWindowSupport.areAllEnabled([]) == false)
+        #expect(DebugBreakpointsWindowSupport.canEnableAll([sourceCond, disabledBp]))
+        #expect(!DebugBreakpointsWindowSupport.canEnableAll([sourceCond, funcWarning]))
+        #expect(DebugBreakpointsWindowSupport.canDisableAll([sourceCond, disabledBp]))
+        #expect(!DebugBreakpointsWindowSupport.canDisableAll([disabledBp]))
+        #expect(!DebugBreakpointsWindowSupport.canEnableAll([]))
+        #expect(!DebugBreakpointsWindowSupport.canDisableAll([]))
+    }
+
+    @Test("Breakpoints window exposes separate Enable All and Disable All commands in mixed state (#867)")
+    func breakpointsEnableDisableAllCommands() {
+        let (controller, backend) = attachPausedController()
+        let enabled = SessionBreakpoint(
+            id: "bp-enabled", kind: .source, canonicalPath: "/work/A.cs",
+            requestedLine: 1, boundLine: 1, functionName: nil, enabled: true,
+            condition: "x > 0", hitCountOperator: nil, hitCountValue: nil,
+            verificationState: .verified, verificationMessage: nil, sessionId: nil
+        )
+        let disabled = SessionBreakpoint(
+            id: "bp-disabled", kind: .source, canonicalPath: "/work/A.cs",
+            requestedLine: 2, boundLine: nil, functionName: nil, enabled: false,
+            condition: nil, hitCountOperator: nil, hitCountValue: nil,
+            verificationState: .disabled, verificationMessage: nil, sessionId: nil
+        )
+        backend.setBreakpoints([enabled, disabled])
+        controller.applyBreakpointUpdate(makeBreakpointEvent(
+            workspacePath: "/work", sessionId: nil, breakpoints: [enabled, disabled], warningMessage: nil
+        ))
+        #expect(controller.breakpoints.count == 2)
+        #expect(DebugBreakpointsWindowSupport.glyphState(for: disabled, isSessionActive: true) == .disabled)
+        #expect(DebugBreakpointsWindowSupport.canEnableAll(controller.breakpoints))
+        #expect(DebugBreakpointsWindowSupport.canDisableAll(controller.breakpoints))
+
+        let elements = AccessibilityAuditHelper.audit(
+            DebugBreakpointsWindowView(controller: controller),
+            size: CGSize(width: 680, height: 360),
+            appearance: .darkAqua
+        )
+        #expect(elements.first { $0.identifier == "debug.breakpoints.enableAll" }?.isEnabled == true)
+        #expect(elements.first { $0.identifier == "debug.breakpoints.disableAll" }?.isEnabled == true)
+        #expect(DebugBreakpointGlyphView(kind: .warning, isConditional: true, isSessionActive: true).kind == .warning)
     }
 
     @Test("Breakpoints controller search, toggle all, navigation, and conditions peek")
