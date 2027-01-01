@@ -472,9 +472,55 @@ impl DebugOutputBatcher {
         snapshot_id: Option<u64>,
         elapsed_ms: Option<u64>,
     ) -> DiagnosticTimelineEvent {
+        self.record_and_queue(
+            session_id,
+            category,
+            title,
+            detail,
+            source_file,
+            source_line,
+            snapshot_id,
+            elapsed_ms,
+            None,
+        )
+    }
+
+    pub(crate) fn record_memory_snapshot_event(
+        &self,
+        session_id: u64,
+        title: String,
+        detail: String,
+        memory_snapshot_id: Option<u64>,
+    ) -> DiagnosticTimelineEvent {
+        self.record_and_queue(
+            session_id,
+            DiagnosticEventCategory::MemorySnapshot,
+            title,
+            detail,
+            None,
+            None,
+            None,
+            None,
+            memory_snapshot_id,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn record_and_queue(
+        &self,
+        session_id: u64,
+        category: DiagnosticEventCategory,
+        title: impl Into<String>,
+        detail: impl Into<String>,
+        source_file: Option<String>,
+        source_line: Option<u32>,
+        snapshot_id: Option<u64>,
+        elapsed_ms: Option<u64>,
+        memory_snapshot_id: Option<u64>,
+    ) -> DiagnosticTimelineEvent {
         let event = {
             let mut store = lock(&self.inner.timeline_store);
-            store.record_event_with_context(
+            let mut event = store.record_event_with_context(
                 session_id,
                 super::history::now_ms(),
                 category,
@@ -484,7 +530,13 @@ impl DebugOutputBatcher {
                 source_line,
                 snapshot_id,
                 elapsed_ms,
-            )
+            );
+            // Linked under the same lock, so a query never sees it unlinked.
+            if let Some(snapshot_id) = memory_snapshot_id {
+                store.link_memory_snapshot(session_id, event.id, snapshot_id);
+                event.memory_snapshot_id = memory_snapshot_id;
+            }
+            event
         };
         // Event ID 0 means a released/evicted session refused the write (#860).
         if event.id == 0 {

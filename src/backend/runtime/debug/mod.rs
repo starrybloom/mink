@@ -522,6 +522,20 @@ impl DebugState {
             );
         };
         let snapshot = session.snapshot();
+        // A heap dump induces a GC, which cannot run while the debugger holds
+        // the threads suspended; asking anyway only times out (#834).
+        if snapshot.stage == DebugSessionStage::Paused {
+            return blocked_memory_summary(
+                session_id,
+                "Heap snapshots need a running app. Continue, then choose Take Snapshot.",
+            );
+        }
+        if snapshot.stage != DebugSessionStage::Running {
+            return blocked_memory_summary(
+                session_id,
+                "Heap snapshots need a running app, and this session is not running.",
+            );
+        }
         let Some(pid) = snapshot.pid else {
             return blocked_memory_summary(
                 session_id,
@@ -549,16 +563,12 @@ impl DebugState {
         if let Some(removed) = summary.removed_snapshot_id {
             detail.push_str(&format!(" Removed snapshot #{removed} to keep the limit."));
         }
-        sink.record_timeline(
+        lock(&sink.timeline_store).start_session(session_id, origin_ms);
+        sink.output_batcher.record_memory_snapshot_event(
             session_id,
-            origin_ms,
-            DiagnosticEventCategory::MemorySnapshot,
             format!("Memory snapshot #{snapshot_id}"),
             detail,
-            None,
-            None,
-            None,
-            None,
+            (summary.status == "complete").then_some(snapshot_id),
         );
         summary
     }
@@ -1930,6 +1940,42 @@ mod stop_inspection_tests {
                 .ok_or_else(|| "mock client unavailable".to_string())
         });
         (state, workspace, servers)
+    }
+
+    #[test]
+    fn memory_snapshot_is_refused_while_paused_and_linked_events_name_it() {
+        let _lock = test_lock();
+        let (server, client) = MockDapServer::spawn("Program.cs");
+        let (state, session_id) = start_state(&server, client);
+        server.emit_stopped(1);
+        let session = state.sessions.get_session(session_id).unwrap();
+        assert!(session.wait_for_snapshot(
+            |snapshot| snapshot.stage == DebugSessionStage::Paused,
+            Duration::from_secs(3)
+        )
+        .is_some());
+
+        let refused = state.take_memory_snapshot(session_id);
+        assert_eq!((refused.snapshot_id, refused.status.as_str()), (0, "blocked"));
+        assert_eq!(
+            refused.error_message.as_deref(),
+            Some("Heap snapshots need a running app. Continue, then choose Take Snapshot.")
+        );
+        assert!(state.memory_snapshots.list_snapshots(session_id).is_empty());
+
+        let sink = state.sink();
+        sink.output_batcher.record_memory_snapshot_event(
+            session_id,
+            "Memory snapshot #4".to_string(),
+            String::new(),
+            Some(4),
+        );
+        let events = lock(&state.timeline_store)
+            .query(session_id, None, None, None)
+            .events;
+        let linked = events.last().unwrap();
+        assert_eq!(linked.memory_snapshot_id, Some(4));
+        assert_eq!(linked.snapshot_id, None);
     }
 
     fn launch_running(state: &DebugState, workspace: &Path) -> u64 {
