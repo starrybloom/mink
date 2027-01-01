@@ -1,5 +1,5 @@
 diff --git a/src/debugger/manageddebugger.cpp b/src/debugger/manageddebugger.cpp
-index d6e8daa..362afdc 100644
+index d6e8daa..0b58037 100644
 --- a/src/debugger/manageddebugger.cpp
 +++ b/src/debugger/manageddebugger.cpp
 @@ -1626,13 +1626,10 @@ static HRESULT ApplyMetadataAndILDeltas(Modules *pModules, const std::string &dl
@@ -28,7 +28,7 @@ index d6e8daa..362afdc 100644
  
      ToRelease<ICorDebugThread> pThread;
      if (SUCCEEDED(FindEvalCapableThread(pThread)))
-@@ -1717,4 +1716,145 @@ HRESULT ManagedDebugger::HotReloadApplyDeltas(const std::string &dllFileName, co
+@@ -1717,4 +1716,151 @@ HRESULT ManagedDebugger::HotReloadApplyDeltas(const std::string &dllFileName, co
      return S_OK;
  }
  
@@ -96,7 +96,10 @@ index d6e8daa..362afdc 100644
 +
 +    // Leave the application as it was found, whatever happened above.
 +    if (stoppedHere && FAILED(Status = m_sharedCallbacksQueue->Continue(m_iCorProcess)))
++    {
++        result.resumed = false;
 +        result.message = MinkFailure("the application could not be resumed", Status);
++    }
 +
 +    return S_OK;
 +}
@@ -157,11 +160,14 @@ index d6e8daa..362afdc 100644
 +    if (updatedDLL.empty())
 +        updatedDLL = modulePath;
 +
++    // The .NET libraries always register handlers of their own. Only the application's are worth reporting as skipped.
++    const bool applicationHasHandlers = m_sharedModules->HasApplicationUpdateHandlers();
 +    // A thread may be unable to run code (for example, all are blocked in native calls). The change stays applied.
 +    ToRelease<ICorDebugThread> pThread;
 +    if (FAILED(FindEvalCapableThread(pThread)))
 +    {
-+        if (result.message.empty())
++        result.handlersRun = !applicationHasHandlers;
++        if (applicationHasHandlers && result.message.empty())
 +            result.message = "no thread could run code, so metadata update handlers were skipped";
 +        return;
 +    }
@@ -208,10 +214,10 @@ index 5ef62ef..7326f0d 100644
      void FindFileNames(string_view pattern, unsigned limit, SearchCallback) override;
      void FindFunctions(string_view pattern, unsigned limit, SearchCallback) override;
 diff --git a/src/interfaces/idebugger.h b/src/interfaces/idebugger.h
-index 77b9f8d..dea91c0 100644
+index 77b9f8d..6fe3a46 100644
 --- a/src/interfaces/idebugger.h
 +++ b/src/interfaces/idebugger.h
-@@ -17,6 +17,24 @@ namespace netcoredbg
+@@ -17,6 +17,26 @@ namespace netcoredbg
  {
  using Utility::string_view;
  
@@ -230,13 +236,15 @@ index 77b9f8d..dea91c0 100644
 +    bool codeApplied = false;
 +    bool symbolsApplied = false;
 +    bool handlersRun = false;
++    // False when the application was paused for the apply and could not be resumed.
++    bool resumed = true;
 +    std::string message;
 +};
 +
  class IDebugger
  {
  public:
-@@ -103,6 +121,8 @@ public:
+@@ -103,6 +123,8 @@ public:
      virtual void FreeUnmanaged(PVOID mem) = 0;
      virtual HRESULT HotReloadApplyDeltas(const std::string &dllFileName, const std::string &deltaMD, const std::string &deltaIL,
                                           const std::string &deltaPDB, const std::string &lineUpdates) = 0;
@@ -246,10 +254,10 @@ index 77b9f8d..dea91c0 100644
      virtual void FindFileNames(string_view pattern, unsigned limit, SearchCallback) = 0;
      virtual void FindFunctions(string_view pattern, unsigned limit, SearchCallback) = 0;
 diff --git a/src/metadata/modules.cpp b/src/metadata/modules.cpp
-index ee3f8c6..c90faff 100644
+index ee3f8c6..fa4f56b 100644
 --- a/src/metadata/modules.cpp
 +++ b/src/metadata/modules.cpp
-@@ -669,6 +669,43 @@ HRESULT Modules::GetModuleWithName(const std::string &name, ICorDebugModule **pp
+@@ -669,6 +669,70 @@ HRESULT Modules::GetModuleWithName(const std::string &name, ICorDebugModule **pp
      return E_FAIL;
  }
  
@@ -285,6 +293,33 @@ index ee3f8c6..c90faff 100644
 +    return E_FAIL;
 +}
 +
++bool Modules::HasApplicationUpdateHandlers()
++{
++    std::vector<ToRelease<ICorDebugType>> types;
++    CopyModulesUpdateHandlerTypes(types);
++
++    for (auto &type : types)
++    {
++        ToRelease<ICorDebugClass> iCorClass;
++        ToRelease<ICorDebugModule> iCorModule;
++        CORDB_ADDRESS modAddress = 0;
++        // A handler that cannot be placed counts as the application's, so that it is never silently skipped.
++        if (FAILED(type->GetClass(&iCorClass)) || FAILED(iCorClass->GetModule(&iCorModule)) || FAILED(iCorModule->GetBaseAddress(&modAddress)))
++            return true;
++
++        bool hasSymbols = false;
++        GetModuleInfo(modAddress, [&](ModuleInfo &mdInfo) -> HRESULT
++        {
++            hasSymbols = !mdInfo.m_symbolReaderHandles.empty();
++            return S_OK;
++        });
++        if (hasSymbols)
++            return true;
++    }
++
++    return false;
++}
++
 +HRESULT Modules::ApplyLineUpdates(ICorDebugModule *pModule, const std::string &lineUpdates)
 +{
 +    return m_modulesSources.ApplyLineUpdates(this, pModule, lineUpdates);
@@ -294,16 +329,18 @@ index ee3f8c6..c90faff 100644
      ICorDebugModule *pModule,
      mdMethodDef methodToken,
 diff --git a/src/metadata/modules.h b/src/metadata/modules.h
-index 47705fc..e80e0e9 100644
+index 47705fc..38ac95d 100644
 --- a/src/metadata/modules.h
 +++ b/src/metadata/modules.h
-@@ -79,6 +79,9 @@ public:
+@@ -79,6 +79,11 @@ public:
                                          const std::string &lineUpdates, std::unordered_set<mdMethodDef> &methodTokens);
  
      HRESULT GetModuleWithName(const std::string &name, ICorDebugModule **ppModule, bool onlyWithPDB = false);
 +    // Mink IDE: modules with symbols only, matched by full path.
 +    HRESULT GetModuleWithPath(const std::string &path, ICorDebugModule **ppModule);
 +    HRESULT ApplyLineUpdates(ICorDebugModule *pModule, const std::string &lineUpdates);
++    // Mink IDE: true when a module with symbols registered a metadata update handler.
++    bool HasApplicationUpdateHandlers();
  
      void CopyModulesUpdateHandlerTypes(std::vector<ToRelease<ICorDebugType>> &modulesUpdateHandlerTypes);
  
@@ -358,7 +395,7 @@ index 9a2d5f9..a83cc8b 100644
  
  private:
 diff --git a/src/protocols/vscodeprotocol.cpp b/src/protocols/vscodeprotocol.cpp
-index 7712318..604f294 100644
+index 7712318..f5b381d 100644
 --- a/src/protocols/vscodeprotocol.cpp
 +++ b/src/protocols/vscodeprotocol.cpp
 @@ -433,6 +433,7 @@ static void AddCapabilitiesTo(json &capabilities)
@@ -383,7 +420,7 @@ index 7712318..604f294 100644
          if (!fileExec.empty())
              return sharedDebugger->Launch(fileExec, execArgs, env, cwd, arguments.value("stopAtEntry", false));
  
-@@ -618,6 +626,25 @@ static HRESULT HandleCommand(std::shared_ptr<IDebugger> &sharedDebugger, std::st
+@@ -618,6 +626,26 @@ static HRESULT HandleCommand(std::shared_ptr<IDebugger> &sharedDebugger, std::st
              return sharedDebugger->Launch(program, args, env, cwd, arguments.value("stopAtEntry", false));
          }
      } },
@@ -401,6 +438,7 @@ index 7712318..604f294 100644
 +        body["codeApplied"] = result.codeApplied;
 +        body["symbolsApplied"] = result.symbolsApplied;
 +        body["handlersRun"] = result.handlersRun;
++        body["resumed"] = result.resumed;
 +        if (!result.message.empty())
 +            body["message"] = result.message;
 +
