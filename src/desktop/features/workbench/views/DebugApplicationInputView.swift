@@ -43,13 +43,14 @@ struct DebugApplicationInputView: View {
                     .textFieldStyle(.roundedBorder)
                     .font(MinkTypography.font(size: 13, weight: .regular, family: .monospaced))
                     .frame(minWidth: 160)
-                    .layoutPriority(1)
                     .disabled(!available)
                     .onSubmit { controller.sendApplicationInput() }
                     .accessibilityLabel("Application input")
                     .accessibilityIdentifier("debug.console.applicationInput.field")
                     Button("Send Input") { controller.sendApplicationInput() }
                         .buttonStyle(.borderedProminent)
+                        // Never squeezed: the field gives up width instead.
+                        .fixedSize()
                         .disabled(!controller.canSendApplicationInput)
                         .accessibilityIdentifier("debug.console.applicationInput.send")
                     if compact, let error = controller.applicationInputError {
