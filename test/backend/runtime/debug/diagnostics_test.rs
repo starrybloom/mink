@@ -867,7 +867,9 @@ fn wait_for_telemetry(
     session: u64,
     predicate: impl Fn(&[DiagnosticTelemetrySample]) -> bool,
 ) -> Vec<DiagnosticTelemetrySample> {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    // Only a failing test waits this long. A live runtime on a loaded machine
+    // can take more than 5 s to report.
+    let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let samples = collector.samples_in_range(session, 0, u64::MAX);
         if predicate(&samples) {
@@ -1368,15 +1370,21 @@ fn cpu_recording_started_late_offsets_samples_to_the_session_origin() {
     let payload = metadata_payload(1, provider, 0, "ThreadSample", 0, 0, 0);
     write_compressed_event(&mut metadata_block, &mut 0, 0, 0, 0, 0, &payload);
     write_block_object(&mut trace, 2, "MetadataBlock", &metadata_block);
-    // One sample 400 ms after the trace's sync point, from a thread that is using
-    // CPU: samples of idle or unknown threads are not counted (#998).
+    // Samples 400 to 1500 ms after the trace's sync point, from a thread that is
+    // using CPU: samples of idle or unknown threads are not counted (#998). Under
+    // load the profiler may read the thread late or see it get no CPU for a
+    // moment, so one sample alone could be dropped.
     let mut event_block = block_header;
     let thread_id = first_thread_id(pid);
-    write_compressed_event(&mut event_block, &mut 0, 1, thread_id, 0, 1_400_000_000, &[]);
+    let mut ticks = 0;
+    for at_ms in (400..=1_500).step_by(100) {
+        let sampled = 1_000_000_000 + at_ms * 1_000_000;
+        write_compressed_event(&mut event_block, &mut ticks, 1, thread_id, 0, sampled, &[]);
+    }
     write_block_object(&mut trace, 2, "EventBlock", &event_block);
     trace.push(1);
     // The profiler needs readings of the thread around the sample to weigh it.
-    thread::sleep(Duration::from_millis(600));
+    thread::sleep(Duration::from_millis(1_700));
     stream.write_all(&trace).unwrap();
     drop(stream);
     fixture.assert_stop(77);
@@ -1392,9 +1400,9 @@ fn cpu_recording_started_late_offsets_samples_to_the_session_origin() {
         thread::sleep(Duration::from_millis(5));
     }
     profiler.stop_recording(1);
-    // Without the recording offset the sample would sit at 400 ms.
+    // Without the recording offset the samples would sit before 1.5 s.
     assert_eq!(samples_in(0, session_age_ms - 1), 0);
-    assert_eq!(samples_in(session_age_ms, u64::MAX), 1);
+    assert!(samples_in(session_age_ms, u64::MAX) >= 1);
 }
 
 #[test]
@@ -2102,6 +2110,8 @@ class LeakyNode {
     public LeakyNode Next;
     public LeakyNode(string name) { Name = name; }
 }
+class Box<T> { public T Value; public Box(T value) { Value = value; } }
+class GlobalThing { }
 class Program {
     static int HotPath(int x) {
         int acc = 0;
@@ -2122,6 +2132,8 @@ class Program {
             if (i > 0) keep[i - 1].Next = node;
             keep.Add(node);
         }
+        var box = new Box<int>(42);
+        var globals = new GlobalThing[] { new GlobalThing() };
         new Thread(Idle) { IsBackground = true }.Start();
         new Thread(Spin) { IsBackground = true }.Start();
         Console.WriteLine("READY");
@@ -2138,6 +2150,8 @@ class Program {
             Thread.Sleep(40);
             GC.KeepAlive(retained);
             GC.KeepAlive(keep);
+            GC.KeepAlive(box);
+            GC.KeepAlive(globals);
         }
     }
 }
@@ -2974,5 +2988,82 @@ fn live_heap_snapshots_keep_type_names_while_telemetry_runs() {
         );
     }
     collector.stop_collector(7);
+    fixture.stop();
+}
+
+
+
+// #1022: framework types such as nested `RuntimeTypeCache` or generic
+// `Entry[...]` arrive from BulkType without namespaces. Hide System Types must
+// classify them by their defining framework module, while keeping application
+// types without a namespace (including app generics and arrays) visible.
+#[test]
+fn live_heap_hide_system_types_uses_defining_module_and_keeps_app_generics_and_arrays() {
+    let mut fixture = DotnetFixture::build_and_start_mode("hide-system", false, "net10.0");
+    let pid = fixture.pid();
+    wait_for_socket(pid, Duration::from_secs(10));
+    let memory = MemorySnapshotManager::new();
+    let snapshot = memory.take_snapshot(9, pid, 1);
+    assert_eq!(snapshot.status, "complete", "{:?}", snapshot.error_message);
+
+    let all = memory
+        .compare_snapshots(9, snapshot.snapshot_id, None, None, false)
+        .rows;
+    for name in [
+        "RuntimeTypeCache",
+        "OverrideEventProvider",
+        "Entry[System.Int32,System.Diagnostics.Tracing.EventSource+EventMetadata][]",
+        "System.String",
+    ] {
+        let row = all
+            .iter()
+            .find(|row| row.type_name == name)
+            .unwrap_or_else(|| panic!("missing row {name}; rows={all:?}"));
+        assert!(row.is_system_type, "{name} must be a system type");
+    }
+    for name in [
+        "LeakyNode",
+        "LeakyNode[]",
+        "Box`1[System.Int32]",
+        "GlobalThing[]",
+    ] {
+        let row = all
+            .iter()
+            .find(|row| row.type_name == name)
+            .unwrap_or_else(|| panic!("missing row {name}; rows={all:?}"));
+        assert!(!row.is_system_type, "{name} must stay visible");
+    }
+
+    let hidden = memory
+        .compare_snapshots(9, snapshot.snapshot_id, None, None, true)
+        .rows;
+    assert!(
+        hidden.iter().all(|row| !row.is_system_type),
+        "Hide System Types returned system rows: {hidden:?}"
+    );
+    for name in [
+        "RuntimeTypeCache",
+        "OverrideEventProvider",
+        "System.String",
+    ] {
+        assert!(
+            hidden.iter().all(|row| row.type_name != name),
+            "{name} must be hidden"
+        );
+    }
+    assert!(!hidden
+        .iter()
+        .any(|row| row.type_name.starts_with("Entry[") || row.type_name.starts_with("Slot[")));
+    for name in [
+        "LeakyNode",
+        "LeakyNode[]",
+        "Box`1[System.Int32]",
+        "GlobalThing[]",
+    ] {
+        assert!(
+            hidden.iter().any(|row| row.type_name == name),
+            "{name} must stay visible; hidden rows={hidden:?}"
+        );
+    }
     fixture.stop();
 }
