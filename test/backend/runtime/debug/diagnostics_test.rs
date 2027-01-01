@@ -1114,6 +1114,66 @@ fn memory_snapshots_graph_cycles_paths_diffs_and_incompatibility() {
     assert_eq!(manager.list_snapshots(1).len(), 4);
 }
 
+#[test]
+fn memory_snapshot_capture_does_not_block_listing_and_refuses_a_second_one() {
+    let manager = MemorySnapshotManager::new();
+    let outer = manager.take_snapshot_with(1, 7, 10, || {
+        // Both calls would deadlock if the capture held the snapshot list.
+        assert!(manager.list_snapshots(1).is_empty());
+        let refused = manager.take_snapshot_with(1, 7, 11, || panic!("must not capture"));
+        assert_eq!(refused.snapshot_id, 0);
+        assert_eq!(refused.status, "failed");
+        assert!(refused.error_message.unwrap().contains("already in progress"));
+        // Another session is unaffected.
+        let other = manager.take_snapshot_with(2, 8, 12, || Err("no heap".to_string()));
+        assert_eq!(other.snapshot_id, 1);
+        Ok((
+            vec![HeapSnapshotObject::new(1, "App.A", 8)],
+            Vec::new(),
+            Vec::new(),
+        ))
+    });
+    assert_eq!(outer.status, "complete");
+    assert_eq!(manager.list_snapshots(1).len(), 1);
+    let next = manager.take_snapshot_with(1, 7, 13, || Err("no heap".to_string()));
+    assert_eq!(next.snapshot_id, 2, "the capture slot is released");
+}
+
+#[test]
+fn memory_snapshot_paths_are_distinct_and_traversal_is_bounded_across_types() {
+    let manager = MemorySnapshotManager::new();
+    const CHAIN: u64 = 100_000;
+    const HEADS: u64 = 12;
+    let mut objects: Vec<_> = (0..CHAIN)
+        .map(|index| HeapSnapshotObject::new(1_000 + index, "App.Link", 1))
+        .collect();
+    let mut edges: Vec<_> = (0..CHAIN - 1)
+        .map(|index| HeapSnapshotEdge::new(1_000 + index, 1_001 + index))
+        .collect();
+    let mut roots = Vec::new();
+    // Each head type reaches the whole chain; head 0 has many twin objects.
+    for head in 0..HEADS {
+        objects.push(HeapSnapshotObject::new(head + 1, format!("App.Head{head:02}"), 100));
+        edges.push(HeapSnapshotEdge::new(head + 1, 1_000));
+        roots.push(HeapSnapshotRoot::new(head + 1, "Stack"));
+    }
+    for twin in 0..10 {
+        let address = 500 + twin;
+        objects.push(HeapSnapshotObject::new(address, "App.Twin", 1));
+        roots.push(HeapSnapshotRoot::new(address, "Handle"));
+    }
+    let snapshot = manager.record_parsed_heap_snapshot(1, 7, 0, objects, edges, roots);
+    let comparison = manager.compare_snapshots(1, snapshot.snapshot_id, None, None, false);
+
+    let twin = row_for(&comparison, "App.Twin").unwrap();
+    assert_eq!(twin.paths_to_root, vec!["Root(Handle) -> App.Twin".to_string()]);
+    let partial = comparison.rows.iter().filter(|row| row.inclusive_is_partial).count();
+    assert!(partial > 1, "the shared budget runs out");
+    for row in &comparison.rows {
+        assert!(row.inclusive_size_bytes >= row.shallow_size_bytes);
+    }
+}
+
 struct DotnetFixture {
     temp: TempDir,
     app_dll: PathBuf,

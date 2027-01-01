@@ -4,7 +4,8 @@
 //! diagnostic IPC client. When capture fails or the target is inaccessible
 //! the manager records an honest failed snapshot (never fabricated rows).
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Read;
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -32,7 +33,14 @@ pub const GC_HEAP_SNAPSHOT_KEYWORDS: u64 = GC_KEYWORD
 
 const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_INCLUSIVE_TRAVERSAL_NODES: usize = 100_000;
+/// Traversal limit shared by all types, so the cost does not grow with their
+/// number (#873).
+const MAX_TOTAL_TRAVERSAL_NODES: usize = 1_000_000;
 const MAX_PATHS_PER_TYPE: usize = 5;
+/// Many objects share one path, so only the nearest ones are turned into text.
+const MAX_PATH_CANDIDATES_PER_TYPE: usize = 64;
+const NO_NODE: u32 = u32::MAX;
+const CAPTURE_IN_PROGRESS: &str = "A memory snapshot capture is already in progress for this session.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeapSnapshotObject {
@@ -83,6 +91,7 @@ struct StoredTypeRow {
     count: u64,
     shallow_size_bytes: u64,
     inclusive_size_bytes: u64,
+    inclusive_is_partial: bool,
     is_system_type: bool,
     paths_to_root: Vec<String>,
 }
@@ -101,7 +110,31 @@ struct SessionSnapshots {
 
 /// Manages managed heap snapshots per debug session (#252).
 pub struct MemorySnapshotManager {
+    /// Held only to save, list or compare, never across a capture.
     sessions: Mutex<HashMap<u64, SessionSnapshots>>,
+    capturing: Mutex<HashSet<u64>>,
+}
+
+/// Object graph produced by one heap capture.
+pub type CapturedGraph = (
+    Vec<HeapSnapshotObject>,
+    Vec<HeapSnapshotEdge>,
+    Vec<HeapSnapshotRoot>,
+);
+
+/// Releases a session's capture slot, also when the capture panics.
+struct CaptureSlot<'a> {
+    capturing: &'a Mutex<HashSet<u64>>,
+    session_id: u64,
+}
+
+impl Drop for CaptureSlot<'_> {
+    fn drop(&mut self) {
+        self.capturing
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&self.session_id);
+    }
 }
 
 impl Default for MemorySnapshotManager {
@@ -114,6 +147,7 @@ impl MemorySnapshotManager {
     pub fn new() -> Self {
         Self {
             sessions: Mutex::new(HashMap::new()),
+            capturing: Mutex::new(HashSet::new()),
         }
     }
 
@@ -124,21 +158,51 @@ impl MemorySnapshotManager {
         pid: u32,
         relative_ms: u64,
     ) -> MemorySnapshotSummary {
-        match capture_live_heap(pid) {
-            Ok(captured) => self.record_complete_internal(
+        self.take_snapshot_with(session_id, u64::from(pid), relative_ms, || {
+            capture_live_heap(pid).map(|heap| (heap.objects, heap.edges, heap.roots))
+        })
+    }
+
+    /// Runs `capture` without holding the snapshot list. A second capture for
+    /// the same session is refused, not queued: it returns snapshot id 0 and
+    /// stores nothing.
+    pub fn take_snapshot_with(
+        &self,
+        session_id: u64,
+        process_identity: u64,
+        relative_ms: u64,
+        capture: impl FnOnce() -> Result<CapturedGraph, String>,
+    ) -> MemorySnapshotSummary {
+        if !self.capturing.lock().unwrap().insert(session_id) {
+            return MemorySnapshotSummary {
+                snapshot_id: 0,
                 session_id,
-                pid as u64,
+                timestamp_ms: now_unix_ms(),
                 relative_ms,
-                captured.objects,
-                captured.edges,
-                captured.roots,
-            ),
-            Err(error) => self.record_failed_internal(
+                total_objects: 0,
+                total_heap_bytes: 0,
+                objects_diff: 0,
+                heap_bytes_diff: 0,
+                status: "failed".to_string(),
+                error_message: Some(CAPTURE_IN_PROGRESS.to_string()),
+            };
+        }
+        let _slot = CaptureSlot {
+            capturing: &self.capturing,
+            session_id,
+        };
+        match capture() {
+            Ok((objects, edges, roots)) => self.record_complete_internal(
                 session_id,
-                pid as u64,
+                process_identity,
                 relative_ms,
-                error,
+                objects,
+                edges,
+                roots,
             ),
+            Err(error) => {
+                self.record_failed_internal(session_id, process_identity, relative_ms, error)
+            }
         }
     }
 
@@ -354,11 +418,13 @@ impl MemorySnapshotManager {
             .map(str::to_lowercase);
         let mut type_names: Vec<String> = current.rows.keys().cloned().collect();
         if let Some(baseline) = baseline {
-            for name in baseline.rows.keys() {
-                if !type_names.contains(name) {
-                    type_names.push(name.clone());
-                }
-            }
+            type_names.extend(
+                baseline
+                    .rows
+                    .keys()
+                    .filter(|name| !current.rows.contains_key(*name))
+                    .cloned(),
+            );
         }
         let mut rows = Vec::new();
         for type_name in type_names {
@@ -383,6 +449,7 @@ impl MemorySnapshotManager {
             let current_inclusive = current_row
                 .map(|row| row.inclusive_size_bytes)
                 .unwrap_or(0);
+            let inclusive_is_partial = current_row.is_some_and(|row| row.inclusive_is_partial);
             let baseline_count = baseline_row.map(|row| row.count).unwrap_or(0);
             let baseline_shallow = baseline_row
                 .map(|row| row.shallow_size_bytes)
@@ -393,6 +460,7 @@ impl MemorySnapshotManager {
                 count: current_count,
                 shallow_size_bytes: current_shallow,
                 inclusive_size_bytes: current_inclusive,
+                inclusive_is_partial,
                 count_diff: current_count as i64 - baseline_count as i64,
                 size_diff: current_shallow as i64 - baseline_shallow as i64,
                 is_new_type,
@@ -441,116 +509,200 @@ fn is_system_type_name(type_name: &str) -> bool {
         || name.starts_with("System.Private.CoreLib")
 }
 
+#[derive(Default)]
+struct TypeNodes<'a> {
+    nodes: Vec<u32>,
+    shallow_size_bytes: u64,
+    paths: Vec<String>,
+    path_candidates: usize,
+    name: &'a str,
+}
+
+/// Object graph addressed by dense `u32` indexes, with edges stored flat.
+struct HeapGraph<'a> {
+    objects: Vec<&'a HeapSnapshotObject>,
+    offsets: Vec<usize>,
+    targets: Vec<u32>,
+}
+
+impl<'a> HeapGraph<'a> {
+    fn new(
+        objects: &'a [HeapSnapshotObject],
+        edges: &[HeapSnapshotEdge],
+    ) -> (Self, HashMap<u64, u32>) {
+        let mut index: HashMap<u64, u32> = HashMap::with_capacity(objects.len());
+        let mut unique: Vec<&HeapSnapshotObject> = Vec::with_capacity(objects.len());
+        for object in objects {
+            match index.entry(object.address) {
+                Entry::Vacant(entry) => {
+                    entry.insert(unique.len() as u32);
+                    unique.push(object);
+                }
+                Entry::Occupied(entry) => unique[*entry.get() as usize] = object,
+            }
+        }
+        let resolved = || {
+            edges
+                .iter()
+                .filter_map(|edge| Some((*index.get(&edge.from)?, *index.get(&edge.to)?)))
+        };
+        let mut offsets = vec![0usize; unique.len() + 1];
+        for (from, _) in resolved() {
+            offsets[from as usize + 1] += 1;
+        }
+        for position in 1..offsets.len() {
+            offsets[position] += offsets[position - 1];
+        }
+        let mut next = offsets.clone();
+        let mut targets = vec![0u32; offsets[unique.len()]];
+        for (from, to) in resolved() {
+            targets[next[from as usize]] = to;
+            next[from as usize] += 1;
+        }
+        let graph = Self {
+            objects: unique,
+            offsets,
+            targets,
+        };
+        (graph, index)
+    }
+
+    fn children(&self, node: u32) -> &[u32] {
+        &self.targets[self.offsets[node as usize]..self.offsets[node as usize + 1]]
+    }
+
+    fn path_text(&self, node: u32, parents: &[u32], root_labels: &HashMap<u32, &str>) -> String {
+        let mut chain = vec![node];
+        let mut current = node;
+        while parents[current as usize] != NO_NODE {
+            current = parents[current as usize];
+            chain.push(current);
+        }
+        let label = root_labels.get(&current).copied().unwrap_or("GCRoot");
+        let mut path = format!("Root({label})");
+        for &step in chain.iter().rev() {
+            path.push_str(" -> ");
+            path.push_str(&self.objects[step as usize].type_name);
+        }
+        path
+    }
+}
+
 fn build_type_rows(
     objects: &[HeapSnapshotObject],
     edges: &[HeapSnapshotEdge],
     roots: &[HeapSnapshotRoot],
 ) -> (HashMap<String, StoredTypeRow>, u64, u64) {
-    let mut object_map: HashMap<u64, (&HeapSnapshotObject, &str)> = HashMap::new();
-    let mut buckets: BTreeMap<String, Vec<u64>> = BTreeMap::new();
-    let mut shallow_by_type: HashMap<String, u64> = HashMap::new();
+    let (graph, index) = HeapGraph::new(objects, edges);
+    let node_count = graph.objects.len();
+
+    let mut types: BTreeMap<&str, TypeNodes> = BTreeMap::new();
     let mut total_heap_bytes: u64 = 0;
     for object in objects {
         total_heap_bytes = total_heap_bytes.saturating_add(object.size_bytes);
-        object_map.insert(object.address, (object, object.type_name.as_str()));
-        buckets
-            .entry(object.type_name.clone())
-            .or_default()
-            .push(object.address);
-        let shallow = shallow_by_type.entry(object.type_name.clone()).or_insert(0);
-        *shallow = shallow.saturating_add(object.size_bytes);
+        let entry = types.entry(object.type_name.as_str()).or_default();
+        entry.name = &object.type_name;
+        entry.nodes.push(index[&object.address]);
+        entry.shallow_size_bytes = entry.shallow_size_bytes.saturating_add(object.size_bytes);
     }
 
-    let mut outgoing: HashMap<u64, Vec<u64>> = HashMap::new();
-    for edge in edges {
-        if object_map.contains_key(&edge.from) && object_map.contains_key(&edge.to) {
-            outgoing.entry(edge.from).or_default().push(edge.to);
-        }
-    }
-
-    // Shortest paths from any root to each reachable object (BFS).
-    let mut path_by_address: HashMap<u64, String> = HashMap::new();
-    let mut queue: VecDeque<u64> = VecDeque::new();
+    // Breadth first from all roots: `order` doubles as the queue and lists
+    // reachable objects from nearest to farthest.
+    let mut parents = vec![NO_NODE; node_count];
+    let mut reached = vec![false; node_count];
+    let mut order: Vec<u32> = Vec::new();
+    let mut root_labels: HashMap<u32, &str> = HashMap::new();
     for root in roots {
-        let Some((_, type_name)) = object_map.get(&root.address) else {
+        let Some(&node) = index.get(&root.address) else {
             continue;
         };
-        if path_by_address.contains_key(&root.address) {
+        if std::mem::replace(&mut reached[node as usize], true) {
             continue;
         }
-        let label = if root.label.trim().is_empty() {
-            "GCRoot"
-        } else {
-            root.label.trim()
-        };
-        let path = format!("Root({label}) -> {type_name}");
-        path_by_address.insert(root.address, path);
-        queue.push_back(root.address);
+        let label = root.label.trim();
+        root_labels.insert(node, if label.is_empty() { "GCRoot" } else { label });
+        order.push(node);
     }
-    while let Some(address) = queue.pop_front() {
-        let Some(base_path) = path_by_address.get(&address).cloned() else {
+    let mut head = 0;
+    while head < order.len() {
+        let node = order[head];
+        head += 1;
+        for &child in graph.children(node) {
+            if !std::mem::replace(&mut reached[child as usize], true) {
+                parents[child as usize] = node;
+                order.push(child);
+            }
+        }
+    }
+
+    for &node in &order {
+        let name = graph.objects[node as usize].type_name.as_str();
+        let Some(entry) = types.get_mut(name) else {
             continue;
         };
-        let Some(children) = outgoing.get(&address) else {
+        if entry.paths.len() >= MAX_PATHS_PER_TYPE
+            || entry.path_candidates >= MAX_PATH_CANDIDATES_PER_TYPE
+        {
             continue;
-        };
-        for &child in children {
-            if path_by_address.contains_key(&child) {
+        }
+        entry.path_candidates += 1;
+        let path = graph.path_text(node, &parents, &root_labels);
+        if !entry.paths.contains(&path) {
+            entry.paths.push(path);
+        }
+    }
+
+    // Inclusive sizes, largest types first so the shared budget goes to them.
+    let mut ordered: Vec<TypeNodes> = types.into_values().collect();
+    ordered.sort_by(|left, right| {
+        right
+            .shallow_size_bytes
+            .cmp(&left.shallow_size_bytes)
+            .then_with(|| left.name.cmp(right.name))
+    });
+    let mut rows = HashMap::with_capacity(ordered.len());
+    let mut visited_by = vec![0u32; node_count];
+    let mut budget = MAX_TOTAL_TRAVERSAL_NODES;
+    let mut stack: Vec<u32> = Vec::new();
+    for (position, entry) in ordered.into_iter().enumerate() {
+        // shortcut: a bounded walk per type; upgrade to SCC-based retained
+        // sizes if partial results are common on large heaps.
+        let mark = position as u32 + 1;
+        let mut visited = 0usize;
+        let mut inclusive_size_bytes: u64 = 0;
+        let mut inclusive_is_partial = false;
+        stack.clear();
+        stack.extend_from_slice(&entry.nodes);
+        while let Some(node) = stack.pop() {
+            if visited_by[node as usize] == mark {
                 continue;
             }
-            let Some((_, child_type)) = object_map.get(&child) else {
-                continue;
-            };
-            let path = format!("{base_path} -> {child_type}");
-            path_by_address.insert(child, path);
-            queue.push_back(child);
-        }
-    }
-
-    let mut rows = HashMap::new();
-    for (type_name, addresses) in buckets {
-        // shortcut: inclusive size walks reachable objects per type with a
-        // bounded traversal (100k nodes); upgrade to SCC-based retained sizes
-        // if very large production heaps make this too expensive.
-        let mut visited: HashSet<u64> = HashSet::new();
-        let mut stack: Vec<u64> = addresses.clone();
-        let mut inclusive_size_bytes: u64 = 0;
-        while let Some(address) = stack.pop() {
-            if visited.len() >= MAX_INCLUSIVE_TRAVERSAL_NODES {
+            if budget == 0 || visited >= MAX_INCLUSIVE_TRAVERSAL_NODES {
+                inclusive_is_partial = true;
                 break;
             }
-            if !visited.insert(address) {
-                continue;
-            }
-            let Some((object, _)) = object_map.get(&address) else {
-                continue;
-            };
-            inclusive_size_bytes = inclusive_size_bytes.saturating_add(object.size_bytes);
-            if let Some(children) = outgoing.get(&address) {
-                for &child in children {
-                    if !visited.contains(&child) {
-                        stack.push(child);
-                    }
-                }
-            }
+            visited_by[node as usize] = mark;
+            visited += 1;
+            budget -= 1;
+            inclusive_size_bytes =
+                inclusive_size_bytes.saturating_add(graph.objects[node as usize].size_bytes);
+            stack.extend(
+                graph
+                    .children(node)
+                    .iter()
+                    .filter(|&&child| visited_by[child as usize] != mark),
+            );
         }
-        let mut paths: Vec<String> = addresses
-            .iter()
-            .filter_map(|address| path_by_address.get(address).cloned())
-            .collect();
-        paths.sort_by(|left, right| left.len().cmp(&right.len()).then_with(|| left.cmp(right)));
-        paths.dedup();
-        paths.truncate(MAX_PATHS_PER_TYPE);
-        let count = addresses.len() as u64;
-        let shallow_size_bytes = shallow_by_type.get(&type_name).copied().unwrap_or(0);
         rows.insert(
-            type_name.clone(),
+            entry.name.to_string(),
             StoredTypeRow {
-                count,
-                shallow_size_bytes,
-                inclusive_size_bytes,
-                is_system_type: is_system_type_name(&type_name),
-                paths_to_root: paths,
+                count: entry.nodes.len() as u64,
+                shallow_size_bytes: entry.shallow_size_bytes,
+                // Never report less than the type's own objects.
+                inclusive_size_bytes: inclusive_size_bytes.max(entry.shallow_size_bytes),
+                inclusive_is_partial,
+                is_system_type: is_system_type_name(entry.name),
+                paths_to_root: entry.paths,
             },
         );
     }
