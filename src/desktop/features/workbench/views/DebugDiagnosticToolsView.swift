@@ -1263,6 +1263,9 @@ public struct DebugDiagnosticToolsView: View {
                         selectedEventField("Elapsed", "≤ \(elapsed) ms wall-clock")
                     }
                     selectedEventField("Category", event.category.displayName)
+                    if let thread = controller.selectedTimelineEventThread {
+                        selectedEventField("Thread", thread)
+                    }
                     if let memory = controller.selectedTimelineEventMemory {
                         selectedEventField("Memory", memory)
                     }

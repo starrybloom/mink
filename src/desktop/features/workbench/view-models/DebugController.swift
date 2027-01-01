@@ -3784,6 +3784,17 @@ public final class DebugController {
         return text + String(format: " (%+.1f MB)", locale: locale, current - previous)
     }
 
+    /// `#12`, with the name only while the event belongs to the current stop (#849).
+    public var selectedTimelineEventThread: String? {
+        guard let event = selectedTimelineEvent, let threadID = event.threadId else { return nil }
+        let isCurrentStop = activeSession?.stage == .paused && activeSession?.stopGeneration == event.stopGeneration
+        guard isCurrentStop,
+              let name = threads.first(where: { $0.id == threadID })?.name, !name.isEmpty else {
+            return "#\(threadID)"
+        }
+        return "#\(threadID) · \(name)"
+    }
+
     public func clearTimelineSelection() {
         selectedTimelineEventID = nil
     }

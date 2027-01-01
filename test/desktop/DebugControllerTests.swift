@@ -4862,6 +4862,32 @@ struct DebugControllerAdvancedTests {
         #expect(controller.activePerfTipElapsedMs == nil)
     }
 
+    @Test("Selected Event thread shows the name only for the current stop (#849)")
+    func selectedEventThread() async {
+        let backend = MockDebugBackend()
+        let paused = makeSnapshot(stage: .paused, stopGeneration: 2, activeFrameID: 100)
+        backend.setSession(paused)
+        backend.setThreads([DebugThreadInfo(id: 10, name: "Main", isActive: true)])
+        func event(_ id: UInt64, _ generation: UInt64, _ thread: Int64?) -> DiagnosticTimelineEvent {
+            DiagnosticTimelineEvent(id: id, sessionId: 1, timestampMs: id, relativeMs: id, elapsedMs: nil, category: .breakpoint, title: "e\(id)", detail: "", sourceFile: nil, sourceLine: nil, snapshotId: nil, stopGeneration: generation, threadId: thread)
+        }
+        backend.setTimelineEvents([event(1, 1, 10), event(2, 2, 10), event(3, 2, nil)], for: 1)
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.emit(.sessionUpdated(paused))
+        await settleMainActor()
+        controller.refreshTimeline()
+
+        controller.selectTimelineEvent(id: 1)
+        #expect(controller.selectedTimelineEventThread == "#10")
+        controller.selectTimelineEvent(id: 2)
+        #expect(controller.selectedTimelineEventThread == "#10 · Main")
+        controller.selectTimelineEvent(id: 3)
+        #expect(controller.selectedTimelineEventThread == nil)
+        controller.clearTimelineSelection()
+        #expect(controller.selectedTimelineEventID == nil)
+    }
+
     @Test("Selected Event memory skips gaps, compares with the previous stop and hides stale samples (#849)")
     func selectedEventMemory() async {
         let backend = MockDebugBackend()
