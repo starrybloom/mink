@@ -1624,31 +1624,32 @@ impl WorkspaceTools {
     }
 
     /// Adds a watch expression.
+    /// Watch edits only change the list; `debug_list_watches` evaluates it.
     pub fn debug_add_watch(&self, expression: String) -> Vec<DebugWatchEntry> {
         let state = lock(&self.inner).debug.clone();
         let _ = state.watch_store.add_watch(&expression);
-        debug_active_watch_rows(&state)
+        state.watch_store.list_watches()
     }
 
     /// Updates a watch expression.
     pub fn debug_update_watch(&self, id: String, expression: String) -> Vec<DebugWatchEntry> {
         let state = lock(&self.inner).debug.clone();
         let _ = state.watch_store.update_watch(&id, &expression);
-        debug_active_watch_rows(&state)
+        state.watch_store.list_watches()
     }
 
     /// Removes one watch expression.
     pub fn debug_remove_watch(&self, id: String) -> Vec<DebugWatchEntry> {
         let state = lock(&self.inner).debug.clone();
         let _ = state.watch_store.remove_watch(&id);
-        debug_active_watch_rows(&state)
+        state.watch_store.list_watches()
     }
 
     /// Clears every watch expression.
     pub fn debug_clear_watches(&self) -> Vec<DebugWatchEntry> {
         let state = lock(&self.inner).debug.clone();
         state.watch_store.clear_watches();
-        debug_active_watch_rows(&state)
+        state.watch_store.list_watches()
     }
 
     /// Evaluates a QuickWatch expression in the active frame.
@@ -2253,22 +2254,6 @@ fn debug_watch_rows(
                 .invalidate_stop(session_id, stop_generation);
         }
         return rows;
-    }
-    state.watch_store.list_watches()
-}
-
-fn debug_active_watch_rows(state: &crate::debug::DebugState) -> Vec<DebugWatchEntry> {
-    if let Some(snapshot) = state
-        .sessions
-        .active_session_snapshot()
-        .filter(|snapshot| snapshot.stage == DebugSessionStage::Paused)
-    {
-        return debug_watch_rows(
-            state,
-            Some(snapshot.session_id),
-            Some(snapshot.stop_generation),
-            snapshot.active_frame_id,
-        );
     }
     state.watch_store.list_watches()
 }
