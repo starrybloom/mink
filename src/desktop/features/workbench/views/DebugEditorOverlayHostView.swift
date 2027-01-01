@@ -96,6 +96,12 @@ public enum DebugEditorOverlayHostLayout {
         return anchor.line
     }
 
+    /// Whether an overlay anchored at `lineY` may be drawn. A partly scrolled line counts as
+    /// hidden, so nothing is shifted off its own line (#974).
+    public static func isLineVisible(lineY: CGFloat, lineHeight: CGFloat, viewportHeight: CGFloat) -> Bool {
+        lineY >= -0.5 && lineY + lineHeight <= viewportHeight + 0.5
+    }
+
     /// Clamps a floating overlay's top-left origin so it remains comfortably
     /// inside `viewportSize`.
     public static func clampedOrigin(
@@ -415,7 +421,10 @@ public struct DebugEditorOverlayHostView: View {
             let perfTipOrigin: CGPoint? = {
                 guard controller.activePerfTipElapsedMs != nil,
                       let perfLine,
-                      let lineY = lineYPosition(perfLine) else { return nil }
+                      let lineY = lineYPosition(perfLine),
+                      DebugEditorOverlayHostLayout.isLineVisible(
+                          lineY: lineY, lineHeight: lineHeight, viewportHeight: viewport.height
+                      ) else { return nil }
                 let proposedX = (lineEndX?(perfLine)).map { $0 + 18 } ?? max(gutterWidth + 240, viewport.width - 175)
                 return DebugEditorOverlayHostLayout.clampedOrigin(
                     proposed: CGPoint(x: proposedX, y: lineY + max(0, (lineHeight - 20) / 2)),
@@ -478,7 +487,10 @@ public struct DebugEditorOverlayHostView: View {
                 ForEach(inlineAnnotations.keys.sorted(), id: \.self) { line in
                     if let annotation = inlineAnnotations[line],
                        !pinnedLines.contains(line),
-                       let lineY = lineYPosition(line) {
+                       let lineY = lineYPosition(line),
+                       DebugEditorOverlayHostLayout.isLineVisible(
+                           lineY: lineY, lineHeight: lineHeight, viewportHeight: viewport.height
+                       ) {
                         let baseX: CGFloat = {
                             if line == perfLine, let perfTipOrigin {
                                 return perfTipOrigin.x + perfTipWidth + 12
@@ -486,7 +498,8 @@ public struct DebugEditorOverlayHostView: View {
                             return (lineEndX?(line)).map { $0 + 18 } ?? (gutterWidth + 240)
                         }()
                         let remainingWidth = viewport.width - baseX - 12
-                        if remainingWidth >= 80 {
+                        // With soft wrap off, a line scrolled sideways can end left of the gutter.
+                        if remainingWidth >= 80 && baseX >= gutterWidth {
                             let pillRect = CGRect(
                                 x: baseX,
                                 y: lineY,
@@ -576,9 +589,14 @@ public struct DebugEditorOverlayHostView: View {
                             viewportSize: viewport,
                             padding: 8
                         )
+                        // The card stays mounted while hidden, keeping its note draft and open rows.
+                        let isLineShown = DebugEditorOverlayHostLayout.isLineVisible(
+                            lineY: lineY, lineHeight: lineHeight, viewportHeight: viewport.height
+                        )
                         DebugPinnedDataTipCardView(controller: controller, record: record)
-                            .opacity(effectiveControlTransparent ? 0.15 : 1.0)
-                            .allowsHitTesting(!effectiveControlTransparent)
+                            .opacity(!isLineShown ? 0 : effectiveControlTransparent ? 0.15 : 1.0)
+                            .allowsHitTesting(isLineShown && !effectiveControlTransparent)
+                            .accessibilityHidden(!isLineShown)
                             .animation(.easeOut(duration: 0.12), value: effectiveControlTransparent)
                             .padding(.leading, max(0, origin.x))
                             .padding(.top, max(0, origin.y))

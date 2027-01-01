@@ -2070,3 +2070,20 @@ struct DebugEditorViewsTests {
         #expect(hosted.geometry.hoveredEditorLine == 5)
     }
 }
+
+@Suite("Editor overlays leave the viewport with their line (#974)")
+struct DebugOverlayVisibilityTests {
+    @Test("A line counts as visible only when it is wholly inside the editor")
+    @MainActor
+    func visibility() {
+        func visible(_ y: CGFloat) -> Bool {
+            DebugEditorOverlayHostLayout.isLineVisible(lineY: y, lineHeight: 20, viewportHeight: 200)
+        }
+        #expect(visible(0))
+        #expect(visible(180))
+        #expect(!visible(-5))
+        #expect(!visible(-400))
+        #expect(!visible(181))
+        #expect(!visible(900))
+    }
+}
