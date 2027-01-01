@@ -1339,6 +1339,83 @@ struct DebugEditorViewsTests {
         #expect(Self.countAmberPixels(in: rep, rows: codeStart...codeEnd, xRange: 0...xEnd) >= 20)
     }
 
+    @Test("Scrolling an idle editor builds no new line index and publishes no geometry (#859)")
+    func idleScrollDoesNoDebugWork() async throws {
+        _ = NSApplication.shared
+        let text = (1...5000).map { "var value\($0) = \($0);" }.joined(separator: "\n")
+        let (controller, _) = makePausedController(session: Self.makeSession(stage: .running), frames: [])
+        let hosted = hostEditorForTest(filePath: "/ws/Big.cs", text: text, controller: controller)
+        defer {
+            hosted.coordinator.dismantle(scrollView: hosted.scrollView)
+            hosted.window.close()
+        }
+        hosted.geometry.isOverlayShown = false
+        hosted.coordinator.updateDebugState(
+            controller: controller, documentPath: "/ws/Big.cs",
+            hoveredGutterLine: nil, geometry: hosted.geometry
+        )
+        let index = hosted.session.textView.lineIndex
+        _ = hosted.session.textView.cachedLineStarts()
+        try await Task.sleep(for: .milliseconds(50))
+        let builds = index.buildCount
+        let revision = hosted.geometry.revision
+
+        for step in 1...20 {
+            hosted.scrollView.contentView.scroll(to: NSPoint(x: 0, y: CGFloat(step) * 200))
+            hosted.scrollView.reflectScrolledClipView(hosted.scrollView.contentView)
+            hosted.coordinator.clipViewBoundsDidChange()
+            hosted.ruler.display()
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(index.buildCount == builds)
+        #expect(hosted.geometry.revision == revision)
+
+        hosted.geometry.isOverlayShown = true
+        hosted.scrollView.contentView.scroll(to: .zero)
+        hosted.coordinator.clipViewBoundsDidChange()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(hosted.geometry.revision > revision)
+    }
+
+    @Test("A same-length edit that moves a newline rebuilds the shared line index once (#859)")
+    func lineIndexFollowsEdits() {
+        _ = NSApplication.shared
+        let (controller, _) = makePausedController(session: Self.makeSession(stage: .running), frames: [])
+        let hosted = hostEditorForTest(filePath: "/ws/Edit.cs", text: "ab\ncd", controller: controller)
+        defer {
+            hosted.coordinator.dismantle(scrollView: hosted.scrollView)
+            hosted.window.close()
+        }
+        let textView = hosted.session.textView
+        #expect(textView.cachedLineStarts() == [0, 3])
+        let builds = textView.lineIndex.buildCount
+        textView.textStorage?.replaceCharacters(in: NSRange(location: 0, length: 5), with: "a\nbcd")
+        #expect(textView.cachedLineStarts() == [0, 2])
+        #expect(hosted.ruler.lineStarts(matching: textView.string) == [0, 2])
+        _ = textView.cachedLineStarts()
+        #expect(textView.lineIndex.buildCount == builds + 1)
+    }
+
+    @Test("Inline values keep their rows with Windows line endings and are resolved once (#859)")
+    func inlineValuesWithCRLF() {
+        let count = DebugVariableNode(id: "v", name: "count", value: "3", typeName: "int")
+        let resolve = {
+            DebugInlineValuesResolver.resolve(
+                sourceText: "class A {\r\n    var count = 3;\r\n    Use(count);\r\n}",
+                pausedLine: 3, locals: [count], autos: []
+            )
+        }
+        #expect(resolve().keys.sorted() == [2, 3])
+
+        let cache = DebugInlineValuesCache()
+        let key = DebugInlineValuesCache.Key(
+            textRevision: 1, filePath: "/ws/A.cs", pausedLine: 3, locals: [count], autos: []
+        )
+        _ = cache.annotations(for: key, resolve: resolve)
+        _ = cache.annotations(for: key, resolve: resolve)
+        #expect(cache.resolveCount == 1)
+    }
+
     // MARK: - 8. Hover Corridor, Expression Extraction, Formatting, Inline Values & VS UX Parity
 
     @Test("EditorHoverCorridor protects anchor, popover, below/above bridges, and horizontal gutter bridge")
