@@ -477,16 +477,19 @@ fn fetch_call_stack_collapses_external_frames_and_preserves_recursive_identity()
     assert_eq!(collapsed[0].method_signature, "Program.Main(string[])");
     assert!(collapsed[0].has_source);
     assert!(!collapsed[0].is_external_code);
+    assert_eq!(collapsed[0].collapsed_frame_count, 0);
 
     assert_eq!(collapsed[1].method_signature, "[External Code]");
     assert!(collapsed[1].is_external_code);
     assert!(!collapsed[1].has_source);
     assert!(collapsed[1].source_file.is_none());
     assert!(collapsed[1].source_line.is_none());
+    assert_eq!(collapsed[1].collapsed_frame_count, 3);
 
     // Recursive frames with identical method names keep distinct frame identities.
     assert_eq!(collapsed[2].frame_id, 104);
     assert_eq!(collapsed[2].method_signature, "Program.Main(string[])");
+    assert_eq!(collapsed[2].collapsed_frame_count, 0);
     assert_ne!(collapsed[0].frame_id, collapsed[2].frame_id);
     assert!(collapsed.iter().all(|frame| frame.stop_generation == 7 && frame.thread_id == 1));
 
@@ -495,6 +498,7 @@ fn fetch_call_stack_collapses_external_frames_and_preserves_recursive_identity()
     assert_eq!(expanded[1].frame_id, 101);
     assert!(expanded[1].is_external_code);
     assert!(!expanded[1].has_source);
+    assert!(expanded.iter().all(|frame| frame.collapsed_frame_count == 0));
     assert_eq!(expanded[2].frame_id, 102);
     assert!(expanded[2].is_external_code);
     assert!(!expanded[2].has_source);
@@ -507,6 +511,65 @@ fn fetch_call_stack_collapses_external_frames_and_preserves_recursive_identity()
 
     let full_stack = fetch_call_stack(1, 7, 1, &workspace, false, false, &mock).unwrap();
     assert_eq!(full_stack.len(), 5);
+    assert!(full_stack.iter().all(|frame| frame.collapsed_frame_count == 0));
+}
+
+#[test]
+fn fetch_call_stack_counts_each_external_run_and_all_external_stacks() {
+    let workspace = temp_dir("callstack-counts");
+    let program = write_file(&workspace, "Program.cs", "class Program {}");
+    let mock = MockDapInspector::new(5);
+    let stack = vec![
+        raw_frame(1, "Program.Top()", Some(&program), Some(1), Some("Program"), None),
+        raw_frame(2, "System.A()", None, None, Some("System"), None),
+        raw_frame(3, "System.B()", None, None, Some("System"), None),
+        raw_frame(4, "Program.Middle()", Some(&program), Some(5), Some("Program"), None),
+        raw_frame(5, "System.C()", None, None, Some("System"), None),
+        raw_frame(6, "System.D()", None, None, Some("System"), None),
+        raw_frame(7, "System.E()", None, None, Some("System"), None),
+        raw_frame(8, "Program.Bottom()", Some(&program), Some(9), Some("Program"), None),
+        raw_frame(9, "System.F()", None, None, Some("System"), None),
+    ];
+
+    mock.set_stack_trace(1, stack.clone());
+    let collapsed = fetch_call_stack(1, 5, 1, &workspace, true, false, &mock).unwrap();
+    let counts: Vec<u32> = collapsed
+        .iter()
+        .map(|frame| frame.collapsed_frame_count)
+        .collect();
+    assert_eq!(counts, vec![0, 2, 0, 3, 0, 1]);
+    assert_eq!(collapsed.len(), 6);
+    assert_eq!(collapsed[1].frame_id, -1);
+    assert_eq!(collapsed[3].frame_id, -2);
+    assert_eq!(collapsed[5].frame_id, -3);
+    assert_eq!(collapsed[1].method_signature, "[External Code]");
+    assert!(collapsed.iter().all(|frame| frame.thread_id == 1 && frame.stop_generation == 5));
+
+    // Showing external code keeps all frames expanded with no folded counts.
+    let shown = fetch_call_stack(1, 5, 1, &workspace, true, true, &mock).unwrap();
+    assert_eq!(shown.len(), 9);
+    assert!(shown.iter().all(|frame| frame.collapsed_frame_count == 0));
+
+    // Just My Code off also keeps all frames expanded.
+    let all = fetch_call_stack(1, 5, 1, &workspace, false, false, &mock).unwrap();
+    assert_eq!(all.len(), 9);
+    assert!(all.iter().all(|frame| frame.collapsed_frame_count == 0));
+
+    // An all-external stack folds into one row carrying the full run length.
+    mock.set_stack_trace(
+        1,
+        vec![
+            raw_frame(10, "System.A()", None, None, Some("System"), None),
+            raw_frame(11, "System.B()", None, None, Some("System"), None),
+            raw_frame(12, "System.C()", None, None, Some("System"), None),
+            raw_frame(13, "System.D()", None, None, Some("System"), None),
+        ],
+    );
+    let all_external = fetch_call_stack(1, 5, 1, &workspace, true, false, &mock).unwrap();
+    assert_eq!(all_external.len(), 1);
+    assert_eq!(all_external[0].method_signature, "[External Code]");
+    assert_eq!(all_external[0].collapsed_frame_count, 4);
+    assert!(all_external[0].frame_id < 0);
 }
 
 #[test]
