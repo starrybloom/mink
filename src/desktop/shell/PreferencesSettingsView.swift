@@ -40,7 +40,7 @@ public struct PreferencesSettingsView: View {
     public let onRestartServer: (() -> Void)?
     public let onOpenSettingsJSON: (() -> Void)?
     public let debuggerAdapterResolutionProvider: (() -> DebugAdapterResolution?)?
-    public let onRetryDebuggerAdapterCheck: (() -> Void)?
+    public let onRetryDebuggerAdapterCheck: (() async -> Void)?
     public let spellingEnabled: Binding<Bool>?
     public let spellingCustomWords: Binding<[String]>?
     private let initialTestingSection: TestingSettingsView.Section
@@ -63,7 +63,7 @@ public struct PreferencesSettingsView: View {
         onRestartServer: (() -> Void)? = nil,
         onOpenSettingsJSON: (() -> Void)? = nil,
         debuggerAdapterResolutionProvider: (() -> DebugAdapterResolution?)? = nil,
-        onRetryDebuggerAdapterCheck: (() -> Void)? = nil
+        onRetryDebuggerAdapterCheck: (() async -> Void)? = nil
     ) {
         self.preferences = preferences
         self.plugins = plugins

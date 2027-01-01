@@ -136,6 +136,68 @@ fn events_timeline_bounds_eviction_filters_and_sessions() {
 }
 
 #[test]
+fn timeline_links_snapshots_and_clears_evicted_links() {
+    let mut store = EventsTimelineStore::new(10);
+    store.start_session(4, 1_000);
+    let stop = store.record_event(
+        4,
+        1_100,
+        DiagnosticEventCategory::Breakpoint,
+        "Breakpoint hit",
+        "Paused",
+    );
+    assert_eq!(stop.snapshot_id, None);
+    let other = store.record_event(
+        4,
+        1_200,
+        DiagnosticEventCategory::Step,
+        "Step",
+        "Next",
+    );
+    assert!(store.link_snapshot(4, stop.id, 9));
+    assert!(!store.link_snapshot(4, 999, 9));
+    let linked = store.query(4, None, None, None);
+    assert_eq!(
+        linked
+            .events
+            .iter()
+            .find(|event| event.id == stop.id)
+            .unwrap()
+            .snapshot_id,
+        Some(9)
+    );
+    assert_eq!(store.clear_snapshot_links(4, 9), 1);
+    assert_eq!(store.clear_snapshot_links(4, 9), 0);
+    let cleared = store.query(4, None, None, None);
+    assert!(cleared.events.iter().all(|event| event.snapshot_id.is_none()));
+    assert!(cleared.events.iter().any(|event| event.id == other.id));
+}
+
+#[test]
+fn timeline_reports_the_retained_output_range_apart_from_other_events() {
+    let mut store = EventsTimelineStore::with_budgets(2, 2);
+    store.start_session(1, 0);
+    store.record_event(1, 5, DiagnosticEventCategory::Lifecycle, "start", "");
+    for at in [10, 20] {
+        store.record_event(1, at, DiagnosticEventCategory::Output, "line", "");
+    }
+    assert_eq!(store.query(1, None, None, None).output_retained_from_ms, None);
+
+    store.record_event(1, 30, DiagnosticEventCategory::Output, "line", "");
+    let result = store.query(1, None, None, None);
+    assert_eq!(result.output_retained_from_ms, Some(20));
+    assert_eq!((result.evicted_count, result.output_evicted_count), (1, 1));
+    assert_eq!(result.retained_from_ms, Some(5));
+
+    for at in [40, 50] {
+        store.record_event(1, at, DiagnosticEventCategory::Lifecycle, "stop", "");
+    }
+    let result = store.query(1, None, None, None);
+    assert_eq!((result.evicted_count, result.output_evicted_count), (2, 1));
+    assert_eq!(result.retained_from_ms, Some(20));
+}
+
+#[test]
 fn timeline_preserves_chronological_order_for_late_events_and_all_categories() {
     let mut store = EventsTimelineStore::new(10);
     store.start_session(9, 1_000);
@@ -1648,6 +1710,85 @@ fn memory_snapshots_graph_cycles_paths_diffs_and_incompatibility() {
     assert!(failed_self.rows.is_empty());
     assert!(failed_self.error_message.is_some());
     assert_eq!(manager.list_snapshots(1).len(), 4);
+}
+
+#[test]
+fn memory_snapshot_capture_does_not_block_listing_and_refuses_a_second_one() {
+    let manager = MemorySnapshotManager::new();
+    let outer = manager.take_snapshot_with(1, 7, 10, || {
+        // Both calls would deadlock if the capture held the snapshot list.
+        assert!(manager.list_snapshots(1).is_empty());
+        let refused = manager.take_snapshot_with(1, 7, 11, || panic!("must not capture"));
+        assert_eq!(refused.snapshot_id, 0);
+        assert_eq!(refused.status, "failed");
+        assert!(refused.error_message.unwrap().contains("already in progress"));
+        // Another session is unaffected.
+        let other = manager.take_snapshot_with(2, 8, 12, || Err("no heap".to_string()));
+        assert_eq!(other.snapshot_id, 1);
+        Ok((
+            vec![HeapSnapshotObject::new(1, "App.A", 8)],
+            Vec::new(),
+            Vec::new(),
+        ))
+    });
+    assert_eq!(outer.status, "complete");
+    assert_eq!(manager.list_snapshots(1).len(), 1);
+    let next = manager.take_snapshot_with(1, 7, 13, || Err("no heap".to_string()));
+    assert_eq!(next.snapshot_id, 2, "the capture slot is released");
+}
+
+#[test]
+fn memory_snapshot_cap_keeps_the_compared_pair_and_reports_the_removed_one() {
+    let manager = MemorySnapshotManager::new();
+    let take = || manager.record_parsed_heap_snapshot(1, 7, 0, Vec::new(), Vec::new(), Vec::new());
+    for _ in 0..10 {
+        assert_eq!(take().removed_snapshot_id, None);
+    }
+    // Snapshot 2 against baseline 1: both outlive older unprotected ones.
+    assert_eq!(manager.compare_snapshots(1, 2, Some(1), None, false).error_message, None);
+
+    assert_eq!(take().removed_snapshot_id, Some(3));
+    assert_eq!(take().removed_snapshot_id, Some(4));
+
+    let listed = manager.list_snapshots(1);
+    let ids: Vec<u64> = listed.iter().map(|summary| summary.snapshot_id).collect();
+    assert_eq!(ids, [1, 2, 5, 6, 7, 8, 9, 10, 11, 12]);
+    assert!(listed.iter().all(|summary| summary.removed_snapshot_id.is_none()));
+}
+
+#[test]
+fn memory_snapshot_paths_are_distinct_and_traversal_is_bounded_across_types() {
+    let manager = MemorySnapshotManager::new();
+    const CHAIN: u64 = 100_000;
+    const HEADS: u64 = 12;
+    let mut objects: Vec<_> = (0..CHAIN)
+        .map(|index| HeapSnapshotObject::new(1_000 + index, "App.Link", 1))
+        .collect();
+    let mut edges: Vec<_> = (0..CHAIN - 1)
+        .map(|index| HeapSnapshotEdge::new(1_000 + index, 1_001 + index))
+        .collect();
+    let mut roots = Vec::new();
+    // Each head type reaches the whole chain; head 0 has many twin objects.
+    for head in 0..HEADS {
+        objects.push(HeapSnapshotObject::new(head + 1, format!("App.Head{head:02}"), 100));
+        edges.push(HeapSnapshotEdge::new(head + 1, 1_000));
+        roots.push(HeapSnapshotRoot::new(head + 1, "Stack"));
+    }
+    for twin in 0..10 {
+        let address = 500 + twin;
+        objects.push(HeapSnapshotObject::new(address, "App.Twin", 1));
+        roots.push(HeapSnapshotRoot::new(address, "Handle"));
+    }
+    let snapshot = manager.record_parsed_heap_snapshot(1, 7, 0, objects, edges, roots);
+    let comparison = manager.compare_snapshots(1, snapshot.snapshot_id, None, None, false);
+
+    let twin = row_for(&comparison, "App.Twin").unwrap();
+    assert_eq!(twin.paths_to_root, vec!["Root(Handle) -> App.Twin".to_string()]);
+    let partial = comparison.rows.iter().filter(|row| row.inclusive_is_partial).count();
+    assert!(partial > 1, "the shared budget runs out");
+    for row in &comparison.rows {
+        assert!(row.inclusive_size_bytes >= row.shallow_size_bytes);
+    }
 }
 
 struct DotnetFixture {

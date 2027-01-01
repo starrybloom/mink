@@ -24,7 +24,7 @@ public enum DebugBreakpointsWindowSupport {
         }
     }
 
-    public static func glyphState(for record: BreakpointRecord) -> BreakpointGlyphState {
+    public static func glyphState(for record: SessionBreakpoint) -> BreakpointGlyphState {
         if !record.enabled || record.verificationState == .disabled {
             return .disabled
         }
@@ -38,13 +38,13 @@ public enum DebugBreakpointsWindowSupport {
         }
     }
 
-    public static func hasConditionOrHitCount(_ record: BreakpointRecord) -> Bool {
+    public static func hasConditionOrHitCount(_ record: SessionBreakpoint) -> Bool {
         let hasCondition = !(record.condition?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
         let hasHitCount = record.hitCountOperator != nil && record.hitCountValue != nil
         return hasCondition || hasHitCount
     }
 
-    public static func locationDisplay(for record: BreakpointRecord) -> String {
+    public static func locationDisplay(for record: SessionBreakpoint) -> String {
         switch record.kind {
         case .function:
             let name = record.functionName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -63,7 +63,7 @@ public enum DebugBreakpointsWindowSupport {
         }
     }
 
-    public static func conditionSummary(for record: BreakpointRecord) -> String? {
+    public static func conditionSummary(for record: SessionBreakpoint) -> String? {
         var parts: [String] = []
         if let condition = record.condition?.trimmingCharacters(in: .whitespacesAndNewlines),
            !condition.isEmpty {
@@ -81,7 +81,7 @@ public enum DebugBreakpointsWindowSupport {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
-    public static func tooltipText(for record: BreakpointRecord) -> String {
+    public static func tooltipText(for record: SessionBreakpoint) -> String {
         var lines: [String] = []
         switch record.kind {
         case .source:
@@ -108,7 +108,7 @@ public enum DebugBreakpointsWindowSupport {
         return lines.joined(separator: "\n")
     }
 
-    public static func areAllEnabled(_ records: [BreakpointRecord]) -> Bool {
+    public static func areAllEnabled(_ records: [SessionBreakpoint]) -> Bool {
         !records.isEmpty && records.allSatisfy(\.enabled)
     }
 }
@@ -405,7 +405,7 @@ public struct DebugBreakpointsWindowView: View {
         .background(MinkPalette.bar.color)
     }
 
-    private func breakpointRow(_ record: BreakpointRecord) -> some View {
+    private func breakpointRow(_ record: SessionBreakpoint) -> some View {
         let isSelected = selectedBreakpointID == record.id
         let isHovered = hoveredBreakpointID == record.id
         let glyphState = DebugBreakpointsWindowSupport.glyphState(for: record)

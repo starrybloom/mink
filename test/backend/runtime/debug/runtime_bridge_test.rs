@@ -618,6 +618,16 @@ class Program {
         vec![variable("array").variables_reference],
     );
     assert_eq!(tail[0].value, "88");
+    // Populate the stop cache for frame 1 before editing its local.
+    let frame1_before = locals(generation, frames[1].frame_id);
+    assert_eq!(
+        frame1_before
+            .iter()
+            .find(|v| v.name == "count")
+            .unwrap()
+            .value,
+        "7"
+    );
     let edit = tools.debug_set_variable(
         session_id,
         generation,
@@ -666,11 +676,11 @@ class Program {
     assert!(
         captured
             .iter()
-            .any(|event| matches!(event, Event::DebugConsoleAppended(_)))
+            .any(|event| matches!(event, Event::DebugConsoleBatchAppended(_)))
     );
     assert!(
         captured
             .iter()
-            .any(|event| matches!(event, Event::DebugTimelineEventAppended(_)))
+            .any(|event| matches!(event, Event::DebugTimelineBatchAppended(_)))
     );
 }

@@ -1,7 +1,7 @@
 //! Source/function breakpoints, conditions, hit counts, transient run-to-cursor
 //! stops, and exception settings (#118–#121, #821, #822).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
@@ -15,9 +15,9 @@ use crate::debug::dap::{
     DapFunctionBreakpoint, DapSourceBreakpoint,
 };
 use crate::debug::model::{
-    BreakpointKind, BreakpointRecord, BreakpointVerificationState, ExceptionBreakMode,
-    ExceptionCapabilities, ExceptionRule, FunctionBreakpointSpec, HitCountOperator,
-    SourceBreakpointSpec,
+    BreakpointBinding, BreakpointKind, BreakpointRecord, BreakpointUpdateEvent,
+    BreakpointVerificationState, ExceptionBreakMode, ExceptionCapabilities, ExceptionRule,
+    FunctionBreakpointSpec, HitCountOperator, SourceBreakpointSpec,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -231,8 +231,11 @@ pub struct BreakpointStore {
     storage_dir: PathBuf,
     records: BTreeMap<String, BreakpointRecord>,
     next_id: u64,
-    transient: Option<TransientStopRequest>,
+    bindings: BTreeMap<(u64, String), BreakpointBinding>,
+    ended_sessions: HashSet<u64>,
+    transient: HashMap<u64, TransientStopRequest>,
     adapter_ids: HashMap<(u64, i64), String>,
+    client_hit_counts: HashMap<(u64, String), u32>,
 }
 
 impl BreakpointStore {
@@ -242,8 +245,11 @@ impl BreakpointStore {
             storage_dir: storage_dir.clone(),
             records: BTreeMap::new(),
             next_id: 1,
-            transient: None,
+            bindings: BTreeMap::new(),
+            ended_sessions: HashSet::new(),
+            transient: HashMap::new(),
             adapter_ids: HashMap::new(),
+            client_hit_counts: HashMap::new(),
         };
         if let Ok(text) = fs::read_to_string(breakpoint_file(&storage_dir))
             && let Ok(root) = serde_json::from_str::<Value>(&text)
@@ -317,6 +323,91 @@ impl BreakpointStore {
         self.records.get(id).cloned()
     }
 
+    /// Bindings of every live session, ordered by session then breakpoint id.
+    pub fn bindings(&self) -> Vec<BreakpointBinding> {
+        self.bindings.values().cloned().collect()
+    }
+
+    pub fn binding(&self, session_id: u64, id: &str) -> Option<&BreakpointBinding> {
+        self.bindings.get(&(session_id, id.to_string()))
+    }
+
+    /// Whether the definition is invalid or this session's adapter rejected it.
+    pub fn is_rejected(&self, session_id: u64, record: &BreakpointRecord) -> bool {
+        record.validation_error.is_some()
+            || self
+                .binding(session_id, &record.id)
+                .is_some_and(|binding| binding.state == BreakpointVerificationState::Rejected)
+    }
+
+    /// Why this session (or local validation) rejected the first such breakpoint.
+    pub fn rejection_message<'a>(
+        &self,
+        session_id: u64,
+        records: impl IntoIterator<Item = &'a BreakpointRecord>,
+    ) -> Option<String> {
+        records.into_iter().find_map(|record| {
+            record.validation_error.clone().or_else(|| {
+                self.binding(session_id, &record.id)
+                    .filter(|binding| binding.state == BreakpointVerificationState::Rejected)
+                    .and_then(|binding| binding.message.clone())
+            })
+        })
+    }
+
+    pub fn update_event(
+        &self,
+        workspace_path: &str,
+        session_id: Option<u64>,
+        warning_message: Option<String>,
+    ) -> BreakpointUpdateEvent {
+        BreakpointUpdateEvent {
+            workspace_path: workspace_path.to_string(),
+            session_id,
+            breakpoints: self.breakpoints(),
+            bindings: self.bindings(),
+            warning_message,
+        }
+    }
+
+    /// Drops everything a finished session bound and ignores later updates from
+    /// it. Returns whether any binding was visible.
+    pub fn end_session(&mut self, session_id: u64) -> bool {
+        self.ended_sessions.insert(session_id);
+        self.transient.remove(&session_id);
+        self.adapter_ids
+            .retain(|(session, _), _| *session != session_id);
+        self.client_hit_counts
+            .retain(|(session, _), _| *session != session_id);
+        let before = self.bindings.len();
+        self.bindings
+            .retain(|(session, _), _| *session != session_id);
+        before != self.bindings.len()
+    }
+
+    fn forget_runtime_state(&mut self, id: &str) {
+        self.adapter_ids.retain(|_, record_id| record_id != id);
+        self.client_hit_counts
+            .retain(|(_, record_id), _| record_id != id);
+        self.bindings.retain(|(_, record_id), _| record_id != id);
+    }
+
+    /// Returns every session's binding of `id` to unconfirmed after an edit.
+    fn reset_bindings(&mut self, id: &str, enabled: bool) {
+        for binding in self
+            .bindings
+            .values_mut()
+            .filter(|binding| binding.breakpoint_id == id)
+        {
+            binding.state = if enabled {
+                BreakpointVerificationState::Pending
+            } else {
+                BreakpointVerificationState::Disabled
+            };
+            binding.message = None;
+        }
+    }
+
     pub fn source_paths(&self) -> Vec<String> {
         let mut paths: Vec<String> = self
             .records
@@ -373,7 +464,7 @@ impl BreakpointStore {
             .map(|record| record.id.clone());
         if let Some(id) = existing {
             let removed = self.records.remove(&id).expect("existing breakpoint");
-            self.adapter_ids.retain(|_, record_id| record_id != &id);
+            self.forget_runtime_state(&id);
             self.persist();
             return BreakpointToggleResult::Removed(removed);
         }
@@ -416,41 +507,29 @@ impl BreakpointStore {
             Some(id) if !id.trim().is_empty() => id.to_string(),
             _ => existing_id.clone().unwrap_or_else(|| self.allocate_id()),
         };
-        let preserved_bound_line = existing_id
-            .as_ref()
-            .and_then(|existing| self.records.get(existing))
-            .filter(|existing| existing.requested_line == Some(spec.requested_line))
-            .and_then(|existing| existing.bound_line);
+        let moved = self.records.get(&id).is_some_and(|previous| {
+            previous.requested_line != Some(spec.requested_line)
+                || previous.canonical_path.as_deref() != Some(canonical.as_str())
+        });
         let mut record = BreakpointRecord {
             id: id.clone(),
             kind: BreakpointKind::Source,
-            canonical_path: if canonical.is_empty() {
-                None
-            } else {
-                Some(canonical)
-            },
+            canonical_path: (!canonical.is_empty()).then_some(canonical),
             requested_line: Some(spec.requested_line),
-            bound_line: preserved_bound_line,
             function_name: None,
             enabled: spec.enabled,
             condition,
             hit_count_operator: spec.hit_count_operator,
             hit_count_value: spec.hit_count_value,
-            verification_state: BreakpointVerificationState::Pending,
-            verification_message: None,
-            session_id: existing_id
-                .as_ref()
-                .and_then(|existing| self.records.get(existing))
-                .and_then(|existing| existing.session_id),
+            validation_error: None,
         };
         validate_source_record(&mut record);
-        if record.verification_state != BreakpointVerificationState::Rejected {
-            record.verification_message = None;
-            record.verification_state = if record.enabled {
-                BreakpointVerificationState::Pending
-            } else {
-                BreakpointVerificationState::Disabled
-            };
+        self.client_hit_counts
+            .retain(|(_, record_id), _| record_id != &id);
+        if moved {
+            self.forget_runtime_state(&id);
+        } else {
+            self.reset_bindings(&id, record.enabled);
         }
         self.records.insert(id, record.clone());
         self.persist();
@@ -489,43 +568,38 @@ impl BreakpointStore {
                 kind: BreakpointKind::Function,
                 canonical_path: None,
                 requested_line: None,
-                bound_line: None,
                 function_name: Some(name),
                 enabled: spec.enabled,
                 condition,
                 hit_count_operator: None,
                 hit_count_value: None,
-                verification_state: BreakpointVerificationState::Rejected,
-                verification_message: Some("Function breakpoint name cannot be empty.".to_string()),
-                session_id: None,
+                validation_error: Some("Function breakpoint name cannot be empty.".to_string()),
             };
         }
         let id = match spec.id.as_deref() {
             Some(id) if !id.trim().is_empty() => id.to_string(),
-            _ => existing_id.clone().unwrap_or_else(|| self.allocate_id()),
+            _ => existing_id.unwrap_or_else(|| self.allocate_id()),
         };
-        let prior = existing_id
-            .as_ref()
-            .and_then(|existing| self.records.get(existing));
-        let mut record = BreakpointRecord {
+        let renamed = self
+            .records
+            .get(&id)
+            .is_some_and(|previous| previous.function_name.as_deref() != Some(name.as_str()));
+        let record = BreakpointRecord {
             id: id.clone(),
             kind: BreakpointKind::Function,
-            canonical_path: prior.and_then(|record| record.canonical_path.clone()),
+            canonical_path: None,
             requested_line: None,
-            bound_line: prior.and_then(|record| record.bound_line),
             function_name: Some(name),
             enabled: spec.enabled,
             condition,
             hit_count_operator: None,
             hit_count_value: None,
-            verification_state: BreakpointVerificationState::Pending,
-            verification_message: None,
-            session_id: prior.and_then(|record| record.session_id),
+            validation_error: None,
         };
-        if record.enabled {
-            record.verification_state = BreakpointVerificationState::Pending;
+        if renamed {
+            self.forget_runtime_state(&id);
         } else {
-            record.verification_state = BreakpointVerificationState::Disabled;
+            self.reset_bindings(&id, record.enabled);
         }
         self.records.insert(id, record.clone());
         self.persist();
@@ -536,24 +610,12 @@ impl BreakpointStore {
         let record = self.records.get_mut(id)?;
         record.enabled = enabled;
         if record.kind == BreakpointKind::Source {
-            if !enabled {
-                record.verification_state = BreakpointVerificationState::Disabled;
-                record.verification_message = None;
-            } else {
-                validate_source_record(record);
-                if record.verification_state != BreakpointVerificationState::Rejected {
-                    record.verification_state = BreakpointVerificationState::Pending;
-                    record.verification_message = None;
-                }
-            }
-        } else if enabled {
-            record.verification_state = BreakpointVerificationState::Pending;
-            record.verification_message = None;
-        } else {
-            record.verification_state = BreakpointVerificationState::Disabled;
-            record.verification_message = None;
+            validate_source_record(record);
         }
         let updated = record.clone();
+        self.client_hit_counts
+            .retain(|(_, record_id), _| record_id != id);
+        self.reset_bindings(id, enabled);
         self.persist();
         Some(updated)
     }
@@ -564,25 +626,12 @@ impl BreakpointStore {
             if let Some(record) = self.records.get_mut(id) {
                 record.enabled = enabled;
                 if record.kind == BreakpointKind::Source {
-                    if !enabled {
-                        record.verification_state = BreakpointVerificationState::Disabled;
-                        record.verification_message = None;
-                    } else {
-                        validate_source_record(record);
-                        if record.verification_state != BreakpointVerificationState::Rejected {
-                            record.verification_state = BreakpointVerificationState::Pending;
-                            record.verification_message = None;
-                        }
-                    }
-                } else if enabled {
-                    record.verification_state = BreakpointVerificationState::Pending;
-                    record.verification_message = None;
-                } else {
-                    record.verification_state = BreakpointVerificationState::Disabled;
-                    record.verification_message = None;
+                    validate_source_record(record);
                 }
             }
+            self.reset_bindings(id, enabled);
         }
+        self.client_hit_counts.clear();
         self.persist();
         self.sorted_records()
     }
@@ -590,7 +639,7 @@ impl BreakpointStore {
     pub fn delete_breakpoint(&mut self, id: &str) -> bool {
         let removed = self.records.remove(id).is_some();
         if removed {
-            self.adapter_ids.retain(|_, record_id| record_id != id);
+            self.forget_runtime_state(id);
             self.persist();
         }
         removed
@@ -599,7 +648,9 @@ impl BreakpointStore {
     pub fn delete_all_breakpoints(&mut self) -> usize {
         let count = self.records.len();
         self.records.clear();
+        self.bindings.clear();
         self.adapter_ids.clear();
+        self.client_hit_counts.clear();
         if count > 0 {
             self.persist();
         }
@@ -621,9 +672,13 @@ impl BreakpointStore {
                 if let Some(line) = record.requested_line {
                     haystacks.push(line.to_string());
                 }
-                if let Some(line) = record.bound_line {
-                    haystacks.push(line.to_string());
-                }
+                haystacks.extend(
+                    self.bindings
+                        .values()
+                        .filter(|binding| binding.breakpoint_id == record.id)
+                        .filter_map(|binding| binding.bound_line)
+                        .map(|line| line.to_string()),
+                );
                 if let Some(name) = &record.function_name {
                     haystacks.push(name.to_lowercase());
                 }
@@ -660,7 +715,17 @@ impl BreakpointStore {
             .source_breakpoints_for_path(&canonical)
             .into_iter()
             .filter(|record| {
-                record.enabled && record.verification_state != BreakpointVerificationState::Rejected
+                record.enabled
+                    && record.validation_error.is_none()
+                    && !session_id.is_some_and(|session| self.is_rejected(session, record))
+                    && !session_id.is_some_and(|session_id| {
+                        record.hit_count_operator == Some(HitCountOperator::Equal)
+                            && record.hit_count_value.is_some_and(|target| {
+                                self.client_hit_counts
+                                    .get(&(session_id, record.id.clone()))
+                                    .is_some_and(|count| *count >= target)
+                            })
+                    })
             })
             .filter_map(|record| {
                 let line = record.requested_line?;
@@ -691,9 +756,8 @@ impl BreakpointStore {
             transient_coincides_with_user_breakpoint: false,
             transient_line: None,
         };
-        if let Some(transient) = self.transient.as_ref()
+        if let Some(transient) = session_id.and_then(|session| self.transient.get(&session))
             && transient.canonical_path == canonical
-            && session_id.is_none_or(|session| session == transient.session_id)
         {
             payload.transient_line = Some(transient.line);
             let coincides = payload
@@ -726,12 +790,16 @@ impl BreakpointStore {
         payload
     }
 
-    pub fn dap_function_payload(&self) -> Vec<(String, DapFunctionBreakpoint)> {
+    fn sendable_functions(&self, session_id: u64) -> Vec<BreakpointRecord> {
         self.function_breakpoints()
             .into_iter()
-            .filter(|record| {
-                record.enabled && record.verification_state != BreakpointVerificationState::Rejected
-            })
+            .filter(|record| record.enabled && !self.is_rejected(session_id, record))
+            .collect()
+    }
+
+    pub fn dap_function_payload(&self, session_id: u64) -> Vec<(String, DapFunctionBreakpoint)> {
+        self.sendable_functions(session_id)
+            .into_iter()
             .filter_map(|record| {
                 let name = record.function_name?;
                 Some((
@@ -757,116 +825,118 @@ impl BreakpointStore {
             canonical_path: canonicalize_or_normalize(path),
             line,
         };
-        self.transient = Some(request.clone());
+        self.transient.insert(session_id, request.clone());
         request
     }
 
     pub fn clear_transient_stop(&mut self, session_id: u64) -> Option<TransientStopRequest> {
-        if self
-            .transient
-            .as_ref()
-            .is_some_and(|transient| transient.session_id == session_id)
-        {
-            self.transient.take()
-        } else {
-            None
-        }
+        self.transient.remove(&session_id)
     }
 
-    pub fn transient_stop(&self) -> Option<TransientStopRequest> {
-        self.transient.clone()
+    pub fn clear_all_transient_stops(&mut self) {
+        self.transient.clear();
     }
 
     pub fn transient_stop_for_session(&self, session_id: u64) -> Option<TransientStopRequest> {
-        self.transient
-            .as_ref()
-            .filter(|transient| transient.session_id == session_id)
+        self.transient.get(&session_id).cloned()
+    }
+
+    pub fn breakpoint_for_adapter_id(
+        &self,
+        session_id: u64,
+        adapter_id: i64,
+    ) -> Option<BreakpointRecord> {
+        self.adapter_ids
+            .get(&(session_id, adapter_id))
+            .and_then(|id| self.records.get(id))
             .cloned()
     }
 
+    pub fn record_client_hit(&mut self, session_id: u64, record_id: &str) -> u32 {
+        let count = self
+            .client_hit_counts
+            .entry((session_id, record_id.to_string()))
+            .or_default();
+        *count = count.saturating_add(1);
+        *count
+    }
+
+    /// Returns this session's bindings for the file's breakpoints.
     pub fn apply_adapter_source_response(
         &mut self,
         session_id: u64,
         canonical_path: &str,
         dap_breakpoints: &[DapBreakpoint],
-    ) -> Vec<BreakpointRecord> {
+    ) -> Vec<BreakpointBinding> {
+        if self.ended_sessions.contains(&session_id) {
+            return Vec::new();
+        }
         let canonical = canonicalize_or_normalize(canonical_path);
         let payload = self.build_source_payload_for_session(session_id, &canonical);
-        for (index, entry) in payload.entries.iter().enumerate() {
+        self.adapter_ids.retain(|(session, _), id| {
+            *session != session_id
+                || self.records.get(id).is_none_or(|record| {
+                    record.kind != BreakpointKind::Source
+                        || record.canonical_path.as_deref() != Some(canonical.as_str())
+                })
+        });
+        for (entry, dap) in payload.entries.iter().zip(dap_breakpoints) {
             let Some(record_id) = entry.record_id.as_deref() else {
-                continue;
-            };
-            let Some(dap) = dap_breakpoints.get(index) else {
                 continue;
             };
             if let Some(adapter_id) = dap.id {
                 self.adapter_ids
                     .insert((session_id, adapter_id), record_id.to_string());
             }
-            let Some(record) = self.records.get_mut(record_id) else {
-                continue;
-            };
-            if !record.enabled {
-                continue;
-            }
-            apply_dap_source_status(record, dap, session_id);
+            self.bind(session_id, record_id, dap);
         }
-        self.persist();
         self.source_breakpoints_for_path(&canonical)
+            .iter()
+            .filter_map(|record| self.binding(session_id, &record.id).cloned())
+            .collect()
     }
 
+    /// Applies an unsolicited adapter update. Events that match neither a known
+    /// adapter id nor a source location are ignored.
     pub fn apply_adapter_breakpoint_event(
         &mut self,
         session_id: u64,
         dap_breakpoint: &DapBreakpoint,
-    ) -> Option<BreakpointRecord> {
+    ) -> Option<BreakpointBinding> {
+        if self.ended_sessions.contains(&session_id) {
+            return None;
+        }
         let mut record_id = dap_breakpoint
             .id
             .and_then(|adapter_id| self.adapter_ids.get(&(session_id, adapter_id)).cloned());
         if record_id.is_none()
             && let Some(source_path) = dap_breakpoint.source_path.as_deref()
+            && let Some(line) = dap_breakpoint.line
         {
             let canonical = canonicalize_or_normalize(source_path);
-            let line = dap_breakpoint.line;
             record_id = self
                 .records
                 .values()
                 .find(|record| {
                     record.kind == BreakpointKind::Source
                         && record.canonical_path.as_deref() == Some(canonical.as_str())
-                        && (line.is_some() && record.requested_line == line
-                            || line.is_some() && record.bound_line == line)
+                        && (record.requested_line == Some(line)
+                            || self
+                                .binding(session_id, &record.id)
+                                .is_some_and(|binding| binding.bound_line == Some(line)))
                 })
                 .map(|record| record.id.clone());
         }
-        if record_id.is_none() {
-            record_id = dap_breakpoint.line.and_then(|line| {
-                self.records
-                    .values()
-                    .find(|record| record.bound_line == Some(line))
-                    .map(|record| record.id.clone())
-            });
-        }
         let record_id = record_id?;
-        let record = self.records.get_mut(&record_id)?;
+        if !self.records.contains_key(&record_id) {
+            return None;
+        }
         if let Some(adapter_id) = dap_breakpoint.id {
             self.adapter_ids
                 .insert((session_id, adapter_id), record_id.clone());
         }
-        if record.kind == BreakpointKind::Source {
-            if !record.enabled {
-                return Some(record.clone());
-            }
-            apply_dap_source_status(record, dap_breakpoint, session_id);
-        } else {
-            if !record.enabled {
-                return Some(record.clone());
-            }
-            apply_dap_function_status(record, dap_breakpoint, session_id);
-        }
-        let updated = record.clone();
-        self.persist();
-        Some(updated)
+        self.bind(session_id, &record_id, dap_breakpoint);
+        self.binding(session_id, &record_id).cloned()
     }
 
     pub fn apply_adapter_function_response(
@@ -874,57 +944,72 @@ impl BreakpointStore {
         session_id: u64,
         dap_breakpoints: &[DapBreakpoint],
         supported: bool,
-    ) -> Vec<BreakpointRecord> {
-        let function_ids: Vec<String> = self
-            .function_breakpoints()
-            .into_iter()
-            .map(|record| record.id)
-            .collect();
-        if !supported {
-            for id in &function_ids {
-                let Some(record) = self.records.get_mut(id) else {
-                    continue;
-                };
-                record.session_id = Some(session_id);
+    ) -> Vec<BreakpointBinding> {
+        if self.ended_sessions.contains(&session_id) {
+            return Vec::new();
+        }
+        if supported {
+            let sent = self.sendable_functions(session_id);
+            for (record, dap) in sent.iter().zip(dap_breakpoints) {
+                if let Some(adapter_id) = dap.id {
+                    self.adapter_ids
+                        .insert((session_id, adapter_id), record.id.clone());
+                }
+                self.bind(session_id, &record.id, dap);
+            }
+        } else {
+            for record in self.function_breakpoints() {
+                let binding = self.binding_mut(session_id, &record.id);
                 if record.enabled {
-                    record.verification_state = BreakpointVerificationState::Warning;
-                    record.verification_message = Some(
+                    binding.state = BreakpointVerificationState::Warning;
+                    binding.message = Some(
                         "The active debug adapter does not support function breakpoints."
                             .to_string(),
                     );
                 } else {
-                    record.verification_state = BreakpointVerificationState::Disabled;
+                    binding.state = BreakpointVerificationState::Disabled;
                 }
             }
-            self.persist();
-            return self.function_breakpoints();
         }
-        let payload_records: Vec<BreakpointRecord> = self
-            .function_breakpoints()
-            .into_iter()
-            .filter(|record| {
-                record.enabled && record.verification_state != BreakpointVerificationState::Rejected
-            })
-            .collect();
-        for (index, record) in payload_records.into_iter().enumerate() {
-            let Some(dap) = dap_breakpoints.get(index) else {
-                continue;
-            };
-            if let Some(adapter_id) = dap.id {
-                self.adapter_ids
-                    .insert((session_id, adapter_id), record.id.clone());
-            }
-            if let Some(stored) = self.records.get_mut(&record.id) {
-                apply_dap_function_status(stored, dap, session_id);
-            }
-        }
-        self.persist();
         self.function_breakpoints()
+            .iter()
+            .filter_map(|record| self.binding(session_id, &record.id).cloned())
+            .collect()
+    }
+
+    fn binding_mut(&mut self, session_id: u64, record_id: &str) -> &mut BreakpointBinding {
+        self.bindings
+            .entry((session_id, record_id.to_string()))
+            .or_insert_with(|| BreakpointBinding {
+                breakpoint_id: record_id.to_string(),
+                session_id,
+                state: BreakpointVerificationState::Pending,
+                bound_line: None,
+                message: None,
+                source_path: None,
+            })
+    }
+
+    fn bind(&mut self, session_id: u64, record_id: &str, dap: &DapBreakpoint) {
+        let Some(record) = self.records.get(record_id).cloned() else {
+            return;
+        };
+        let binding = self.binding_mut(session_id, record_id);
+        if !record.enabled {
+            binding.state = BreakpointVerificationState::Disabled;
+        } else if record.kind == BreakpointKind::Source {
+            apply_dap_source_status(binding, &record, dap);
+        } else {
+            apply_dap_function_status(binding, &record, dap);
+        }
     }
 }
 
-fn apply_dap_source_status(record: &mut BreakpointRecord, dap: &DapBreakpoint, session_id: u64) {
-    record.session_id = Some(session_id);
+fn apply_dap_source_status(
+    binding: &mut BreakpointBinding,
+    record: &BreakpointRecord,
+    dap: &DapBreakpoint,
+) {
     let message = dap
         .message
         .as_deref()
@@ -932,81 +1017,69 @@ fn apply_dap_source_status(record: &mut BreakpointRecord, dap: &DapBreakpoint, s
         .filter(|message| !message.is_empty());
     let is_conditional = record.condition.is_some() || record.hit_count_value.is_some();
     if message.is_some_and(is_condition_failure_message) && is_conditional {
-        record.verification_state = BreakpointVerificationState::Rejected;
-        record.verification_message = Some(
-            message
-                .unwrap_or("The debugger rejected this breakpoint condition.")
-                .to_string(),
-        );
-        record.bound_line = if dap.verified {
+        binding.state = BreakpointVerificationState::Rejected;
+        binding.message = message.map(str::to_string);
+        binding.bound_line = if dap.verified {
             dap.line.or(record.requested_line)
         } else {
             None
         };
         return;
     }
+    binding.message = message.map(str::to_string);
     if dap.verified {
-        record.bound_line = dap.line.or(record.requested_line);
-        record.verification_state = if message.is_some_and(is_warning_message) {
+        binding.bound_line = dap.line.or(record.requested_line);
+        binding.state = if message.is_some_and(is_warning_message) {
             BreakpointVerificationState::Warning
         } else {
             BreakpointVerificationState::Verified
         };
-        record.verification_message = message.map(str::to_string);
     } else {
-        record.bound_line = None;
-        record.verification_message = message.map(str::to_string);
-        record.verification_state = if message.is_some_and(is_warning_message) {
+        binding.bound_line = None;
+        binding.state = if message.is_some_and(is_warning_message) {
             BreakpointVerificationState::Warning
         } else if message.is_some_and(is_pending_message) {
             BreakpointVerificationState::Unbound
         } else if is_conditional && message.is_some_and(is_rejection_message) {
             BreakpointVerificationState::Rejected
-        } else if message.is_some_and(is_rejection_message)
-            && !is_conditional
-            && message.is_some_and(is_warning_message)
-        {
-            BreakpointVerificationState::Warning
         } else {
             BreakpointVerificationState::Unbound
         };
     }
 }
 
-fn apply_dap_function_status(record: &mut BreakpointRecord, dap: &DapBreakpoint, session_id: u64) {
-    record.session_id = Some(session_id);
+fn apply_dap_function_status(
+    binding: &mut BreakpointBinding,
+    record: &BreakpointRecord,
+    dap: &DapBreakpoint,
+) {
     let message = dap
         .message
         .as_deref()
         .map(str::trim)
         .filter(|message| !message.is_empty());
     if message.is_some_and(is_condition_failure_message) && record.condition.is_some() {
-        record.verification_state = BreakpointVerificationState::Rejected;
-        record.verification_message = Some(
-            message
-                .unwrap_or("The debugger rejected this breakpoint condition.")
-                .to_string(),
-        );
-        record.bound_line = if dap.verified { dap.line } else { None };
+        binding.state = BreakpointVerificationState::Rejected;
+        binding.message = message.map(str::to_string);
+        binding.bound_line = if dap.verified { dap.line } else { None };
         return;
     }
+    binding.message = message.map(str::to_string);
     if dap.verified {
         if let Some(path) = dap
             .source_path
             .as_deref()
             .filter(|path| !path.trim().is_empty())
         {
-            record.canonical_path = Some(canonicalize_or_normalize(path));
+            binding.source_path = Some(canonicalize_or_normalize(path));
         }
-        record.bound_line = dap.line;
-        record.verification_state = BreakpointVerificationState::Verified;
-        record.verification_message = message.map(str::to_string);
+        binding.bound_line = dap.line;
+        binding.state = BreakpointVerificationState::Verified;
         return;
     }
-    record.bound_line = None;
-    record.verification_message = message.map(str::to_string);
+    binding.bound_line = None;
     let lower = message.unwrap_or("").to_lowercase();
-    record.verification_state = if lower.contains("ambiguous")
+    binding.state = if lower.contains("ambiguous")
         || lower.contains("multiple")
         || lower.contains("warning")
         || lower.contains("does not support")
@@ -1025,10 +1098,8 @@ fn apply_dap_function_status(record: &mut BreakpointRecord, dap: &DapBreakpoint,
     } else {
         BreakpointVerificationState::Pending
     };
-    if record.verification_message.is_none()
-        && record.verification_state == BreakpointVerificationState::Pending
-    {
-        record.verification_message =
+    if binding.message.is_none() && binding.state == BreakpointVerificationState::Pending {
+        binding.message =
             Some("Function breakpoint is pending until matching symbols load.".to_string());
     }
 }
@@ -1081,48 +1152,27 @@ fn is_rejection_message(message: &str) -> bool {
 }
 
 fn validate_source_record(record: &mut BreakpointRecord) {
+    record.validation_error = source_validation_error(record).map(str::to_string);
+}
+
+fn source_validation_error(record: &BreakpointRecord) -> Option<&'static str> {
     if record
         .canonical_path
         .as_deref()
         .map(str::trim)
         .is_none_or(str::is_empty)
     {
-        record.verification_state = BreakpointVerificationState::Rejected;
-        record.verification_message = Some("Source breakpoint path cannot be empty.".to_string());
-        return;
+        return Some("Source breakpoint path cannot be empty.");
     }
     if record.requested_line.is_none_or(|line| line == 0) {
-        record.verification_state = BreakpointVerificationState::Rejected;
-        record.verification_message =
-            Some("Breakpoint line number must be 1 or greater.".to_string());
-        return;
+        return Some("Breakpoint line number must be 1 or greater.");
     }
     match (record.hit_count_operator, record.hit_count_value) {
-        (Some(_), Some(0)) => {
-            record.verification_state = BreakpointVerificationState::Rejected;
-            record.verification_message =
-                Some("Hit count must be a positive integer (1 or greater).".to_string());
+        (Some(_), Some(0)) => Some("Hit count must be a positive integer (1 or greater)."),
+        (Some(_), None) | (None, Some(_)) => {
+            Some("A hit count operator and a positive hit count value must be provided together.")
         }
-        (Some(_), None) => {
-            record.verification_state = BreakpointVerificationState::Rejected;
-            record.verification_message = Some(
-                "A hit count operator and a positive hit count value must be provided together."
-                    .to_string(),
-            );
-        }
-        (None, Some(_)) => {
-            record.verification_state = BreakpointVerificationState::Rejected;
-            record.verification_message = Some(
-                "A hit count operator and a positive hit count value must be provided together."
-                    .to_string(),
-            );
-        }
-        _ => {
-            if record.verification_state == BreakpointVerificationState::Rejected {
-                record.verification_state = BreakpointVerificationState::Pending;
-                record.verification_message = None;
-            }
-        }
+        _ => None,
     }
 }
 
@@ -1157,28 +1207,6 @@ fn parse_kind(value: &str) -> BreakpointKind {
     }
 }
 
-fn state_to_str(state: BreakpointVerificationState) -> &'static str {
-    match state {
-        BreakpointVerificationState::Pending => "Pending",
-        BreakpointVerificationState::Verified => "Verified",
-        BreakpointVerificationState::Unbound => "Unbound",
-        BreakpointVerificationState::Warning => "Warning",
-        BreakpointVerificationState::Rejected => "Rejected",
-        BreakpointVerificationState::Disabled => "Disabled",
-    }
-}
-
-fn parse_state(value: &str) -> BreakpointVerificationState {
-    match value {
-        "Verified" => BreakpointVerificationState::Verified,
-        "Unbound" => BreakpointVerificationState::Unbound,
-        "Warning" => BreakpointVerificationState::Warning,
-        "Rejected" => BreakpointVerificationState::Rejected,
-        "Disabled" => BreakpointVerificationState::Disabled,
-        _ => BreakpointVerificationState::Pending,
-    }
-}
-
 fn operator_to_str(operator: HitCountOperator) -> &'static str {
     match operator {
         HitCountOperator::Equal => "Equal",
@@ -1202,21 +1230,17 @@ fn record_to_json(record: &BreakpointRecord) -> Value {
         "kind": kind_to_str(record.kind),
         "canonical_path": record.canonical_path,
         "requested_line": record.requested_line,
-        "bound_line": record.bound_line,
         "function_name": record.function_name,
         "enabled": record.enabled,
         "condition": record.condition,
         "hit_count_operator": record.hit_count_operator.map(operator_to_str),
         "hit_count_value": record.hit_count_value,
-        "verification_state": state_to_str(record.verification_state),
-        "verification_message": record.verification_message,
-        "session_id": record.session_id,
     })
 }
 
 fn record_from_json(value: &Value) -> Option<BreakpointRecord> {
     let id = value.get("id")?.as_str()?.to_string();
-    Some(BreakpointRecord {
+    let mut record = BreakpointRecord {
         id,
         kind: parse_kind(
             value
@@ -1230,10 +1254,6 @@ fn record_from_json(value: &Value) -> Option<BreakpointRecord> {
             .map(str::to_string),
         requested_line: value
             .get("requested_line")
-            .and_then(Value::as_u64)
-            .map(|line| line as u32),
-        bound_line: value
-            .get("bound_line")
             .and_then(Value::as_u64)
             .map(|line| line as u32),
         function_name: value
@@ -1256,18 +1276,12 @@ fn record_from_json(value: &Value) -> Option<BreakpointRecord> {
             .get("hit_count_value")
             .and_then(Value::as_u64)
             .map(|count| count as u32),
-        verification_state: parse_state(
-            value
-                .get("verification_state")
-                .and_then(Value::as_str)
-                .unwrap_or("Pending"),
-        ),
-        verification_message: value
-            .get("verification_message")
-            .and_then(Value::as_str)
-            .map(str::to_string),
-        session_id: value.get("session_id").and_then(Value::as_u64),
-    })
+        validation_error: None,
+    };
+    if record.kind == BreakpointKind::Source {
+        validate_source_record(&mut record);
+    }
+    Some(record)
 }
 
 // ---------------------------------------------------------------------------

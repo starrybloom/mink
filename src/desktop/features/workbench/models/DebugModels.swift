@@ -493,6 +493,82 @@ public struct LocalProcessInfo: Identifiable, Sendable, Equatable, Hashable {
 
 // MARK: - Breakpoints
 
+/// A saved breakpoint as the active debug session sees it.
+public struct SessionBreakpoint: Identifiable, Sendable, Hashable {
+    public var id: String
+    public var kind: BreakpointKind
+    public var canonicalPath: String?
+    public var requestedLine: UInt32?
+    public var boundLine: UInt32?
+    public var functionName: String?
+    public var enabled: Bool
+    public var condition: String?
+    public var hitCountOperator: DebugHitCountOperator?
+    public var hitCountValue: UInt32?
+    public var verificationState: DebugBreakpointVerificationState
+    public var verificationMessage: String?
+    public var sessionId: UInt64?
+
+    public init(
+        id: String,
+        kind: BreakpointKind,
+        canonicalPath: String?,
+        requestedLine: UInt32?,
+        boundLine: UInt32?,
+        functionName: String?,
+        enabled: Bool,
+        condition: String?,
+        hitCountOperator: DebugHitCountOperator?,
+        hitCountValue: UInt32?,
+        verificationState: DebugBreakpointVerificationState,
+        verificationMessage: String?,
+        sessionId: UInt64?
+    ) {
+        self.id = id
+        self.kind = kind
+        self.canonicalPath = canonicalPath
+        self.requestedLine = requestedLine
+        self.boundLine = boundLine
+        self.functionName = functionName
+        self.enabled = enabled
+        self.condition = condition
+        self.hitCountOperator = hitCountOperator
+        self.hitCountValue = hitCountValue
+        self.verificationState = verificationState
+        self.verificationMessage = verificationMessage
+        self.sessionId = sessionId
+    }
+
+    /// `sessionID` is the live session being shown, if any. Without its binding
+    /// the breakpoint is disabled, rejected, unbound in that session, or
+    /// pending when nothing is being debugged.
+    public init(definition: BreakpointRecord, binding: BreakpointBinding?, sessionID: UInt64?) {
+        let fallback: DebugBreakpointVerificationState
+        if !definition.enabled {
+            fallback = .disabled
+        } else if definition.validationError != nil {
+            fallback = .rejected
+        } else {
+            fallback = sessionID == nil ? .pending : .unbound
+        }
+        self.init(
+            id: definition.id,
+            kind: definition.kind,
+            canonicalPath: definition.canonicalPath,
+            requestedLine: definition.requestedLine,
+            boundLine: binding?.boundLine,
+            functionName: definition.functionName,
+            enabled: definition.enabled,
+            condition: definition.condition,
+            hitCountOperator: definition.hitCountOperator,
+            hitCountValue: definition.hitCountValue,
+            verificationState: binding?.state ?? fallback,
+            verificationMessage: binding?.message ?? definition.validationError,
+            sessionId: binding?.sessionId
+        )
+    }
+}
+
 public struct SourceBreakpointSpec: Sendable, Equatable, Hashable {
     public var id: String?
     public var canonicalPath: String
@@ -621,6 +697,8 @@ public struct DebugStackFrame: Identifiable, Sendable, Equatable, Hashable {
     public var sourceColumn: UInt32?
     public var isExternalCode: Bool
     public var hasSource: Bool
+    /// Frames folded into this `[External Code]` row; 0 for a real frame.
+    public var collapsedFrameCount: UInt32
 
     public var id: String {
         "\(stopGeneration)|\(threadID)|\(frameID)"
@@ -636,7 +714,8 @@ public struct DebugStackFrame: Identifiable, Sendable, Equatable, Hashable {
         sourceLine: UInt32? = nil,
         sourceColumn: UInt32? = nil,
         isExternalCode: Bool = false,
-        hasSource: Bool = false
+        hasSource: Bool = false,
+        collapsedFrameCount: UInt32 = 0
     ) {
         self.stopGeneration = stopGeneration
         self.threadID = threadID
@@ -648,6 +727,7 @@ public struct DebugStackFrame: Identifiable, Sendable, Equatable, Hashable {
         self.sourceColumn = sourceColumn
         self.isExternalCode = isExternalCode
         self.hasSource = hasSource
+        self.collapsedFrameCount = collapsedFrameCount
     }
 }
 
@@ -912,10 +992,13 @@ public struct HistoricalNavigationState: Sendable, Equatable, Hashable {
 public struct DebugTimelineEvictionInfo: Sendable, Equatable, Hashable {
     public var evictedCount: UInt64
     public var retainedFromMs: UInt64?
+    /// The output events included in `evictedCount`.
+    public var outputEvictedCount: UInt64
 
-    public init(evictedCount: UInt64 = 0, retainedFromMs: UInt64? = nil) {
+    public init(evictedCount: UInt64 = 0, retainedFromMs: UInt64? = nil, outputEvictedCount: UInt64 = 0) {
         self.evictedCount = evictedCount
         self.retainedFromMs = retainedFromMs
+        self.outputEvictedCount = outputEvictedCount
     }
 }
 
@@ -923,15 +1006,18 @@ public struct DebugTimelineQueryResult: Sendable, Equatable, Hashable {
     public var events: [DiagnosticTimelineEvent]
     public var evictedCount: UInt64
     public var retainedFromMs: UInt64?
+    public var outputEvictedCount: UInt64
 
     public init(
         events: [DiagnosticTimelineEvent] = [],
         evictedCount: UInt64 = 0,
-        retainedFromMs: UInt64? = nil
+        retainedFromMs: UInt64? = nil,
+        outputEvictedCount: UInt64 = 0
     ) {
         self.events = events
         self.evictedCount = evictedCount
         self.retainedFromMs = retainedFromMs
+        self.outputEvictedCount = outputEvictedCount
     }
 }
 
@@ -1012,6 +1098,7 @@ public struct MemoryHeapTypeRow: Identifiable, Sendable, Equatable, Hashable {
     public var count: UInt64
     public var shallowSizeBytes: UInt64
     public var inclusiveSizeBytes: UInt64
+    public var inclusiveIsPartial: Bool
     public var countDiff: Int64
     public var sizeDiff: Int64
     public var isNewType: Bool
@@ -1025,6 +1112,7 @@ public struct MemoryHeapTypeRow: Identifiable, Sendable, Equatable, Hashable {
         count: UInt64 = 0,
         shallowSizeBytes: UInt64 = 0,
         inclusiveSizeBytes: UInt64 = 0,
+        inclusiveIsPartial: Bool = false,
         countDiff: Int64 = 0,
         sizeDiff: Int64 = 0,
         isNewType: Bool = false,
@@ -1035,11 +1123,33 @@ public struct MemoryHeapTypeRow: Identifiable, Sendable, Equatable, Hashable {
         self.count = count
         self.shallowSizeBytes = shallowSizeBytes
         self.inclusiveSizeBytes = inclusiveSizeBytes
+        self.inclusiveIsPartial = inclusiveIsPartial
         self.countDiff = countDiff
         self.sizeDiff = sizeDiff
         self.isNewType = isNewType
         self.isSystemType = isSystemType
         self.pathsToRoot = pathsToRoot
+    }
+}
+
+/// The viewed ended session was evicted because another one ended (#860).
+public struct ClearedDebugSession: Sendable, Equatable {
+    public var cleared: DebugSessionSnapshot
+    /// The ended session Rust kept instead. Nil until Swift has seen it end.
+    public var kept: DebugSessionSnapshot?
+
+    public static let title = "Session data cleared"
+
+    public var message: String {
+        let reason = kept.map { "\(Self.name($0)) ended" } ?? "another session ended"
+        return "\(Self.name(cleared)) was cleared because \(reason). Mink keeps data for one ended session."
+    }
+
+    /// Includes the PID because a restart gives two sessions the same name.
+    public static func name(_ session: DebugSessionSnapshot) -> String {
+        let project = session.projectName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = project.isEmpty ? session.processName : project
+        return session.pid.map { "\(name) (PID \($0))" } ?? name
     }
 }
 
@@ -1054,6 +1164,9 @@ public struct MemorySnapshotSummary: Identifiable, Sendable, Equatable, Hashable
     public var heapBytesDiff: Int64
     public var status: String
     public var errorMessage: String?
+    /// The snapshot Rust dropped to stay at the per-session cap. Set only on the
+    /// result of the capture that dropped it.
+    public var removedSnapshotID: UInt64?
 
     public var id: UInt64 { snapshotID }
 
@@ -1067,7 +1180,8 @@ public struct MemorySnapshotSummary: Identifiable, Sendable, Equatable, Hashable
         objectsDiff: Int64 = 0,
         heapBytesDiff: Int64 = 0,
         status: String = "failed",
-        errorMessage: String? = nil
+        errorMessage: String? = nil,
+        removedSnapshotID: UInt64? = nil
     ) {
         self.snapshotID = snapshotID
         self.sessionID = sessionID
@@ -1079,6 +1193,7 @@ public struct MemorySnapshotSummary: Identifiable, Sendable, Equatable, Hashable
         self.heapBytesDiff = heapBytesDiff
         self.status = status
         self.errorMessage = errorMessage
+        self.removedSnapshotID = removedSnapshotID
     }
 }
 
@@ -1113,9 +1228,21 @@ public struct MemorySnapshotComparison: Sendable, Equatable, Hashable {
 public enum DebugBackendEvent: Sendable, Equatable {
     case sessionUpdated(DebugSessionSnapshot)
     case breakpointsUpdated(BreakpointUpdateEvent)
-    case consoleAppended(DebugConsoleEntry)
+    case sessionEvicted(sessionID: UInt64)
+    case historicalSnapshotRecorded(
+        sessionID: UInt64,
+        snapshotID: UInt64,
+        timelineEventID: UInt64,
+        navigation: HistoricalNavigationState
+    )
+    case consoleBatchAppended(sessionID: UInt64, entries: [DebugConsoleEntry], evictedCount: UInt64)
     case exceptionPaused(ExceptionHelperInfo)
-    case timelineEventAppended(DiagnosticTimelineEvent)
+    case timelineBatchAppended(
+        sessionID: UInt64,
+        entries: [DiagnosticTimelineEvent],
+        evictedCount: UInt64,
+        outputEvictedCount: UInt64 = 0
+    )
     case telemetrySampled(DiagnosticTelemetrySample)
     case hotReloadUpdated(HotReloadApplyResult)
 }

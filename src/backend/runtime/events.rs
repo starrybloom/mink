@@ -3,8 +3,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use crate::debug::{
-    BreakpointUpdateEvent, DebugConsoleEntry, DebugSessionSnapshot, DiagnosticTelemetrySample,
-    DiagnosticTimelineEvent, ExceptionHelperInfo, HotReloadApplyResult,
+    BreakpointUpdateEvent, DebugConsoleBatchAppended, DebugHistoricalSnapshotRecorded,
+    DebugSessionEvicted, DebugSessionSnapshot, DebugTimelineBatchAppended,
+    DiagnosticTelemetrySample, ExceptionHelperInfo, HotReloadApplyResult,
 };
 use crate::dotnet::diagnostics::ParsedBuildDiagnostic;
 use crate::dotnet::transcript::OutputStreamKind;
@@ -335,9 +336,11 @@ pub enum Event {
     TestCaseUpdated(TestCaseResult),
     DebugSessionUpdated(DebugSessionSnapshot),
     DebugBreakpointsUpdated(BreakpointUpdateEvent),
-    DebugConsoleAppended(DebugConsoleEntry),
+    DebugConsoleBatchAppended(DebugConsoleBatchAppended),
     DebugExceptionPaused(ExceptionHelperInfo),
-    DebugTimelineEventAppended(DiagnosticTimelineEvent),
+    DebugTimelineBatchAppended(DebugTimelineBatchAppended),
+    DebugHistoricalSnapshotRecorded(DebugHistoricalSnapshotRecorded),
+    DebugSessionEvicted(DebugSessionEvicted),
     DebugTelemetrySampled(DiagnosticTelemetrySample),
     DebugHotReloadUpdated(HotReloadApplyResult),
 }
@@ -467,9 +470,9 @@ impl IntoEvent for BreakpointUpdateEvent {
     }
 }
 
-impl IntoEvent for DebugConsoleEntry {
+impl IntoEvent for DebugConsoleBatchAppended {
     fn into_event(self) -> Event {
-        Event::DebugConsoleAppended(self)
+        Event::DebugConsoleBatchAppended(self)
     }
 }
 
@@ -479,9 +482,21 @@ impl IntoEvent for ExceptionHelperInfo {
     }
 }
 
-impl IntoEvent for DiagnosticTimelineEvent {
+impl IntoEvent for DebugTimelineBatchAppended {
     fn into_event(self) -> Event {
-        Event::DebugTimelineEventAppended(self)
+        Event::DebugTimelineBatchAppended(self)
+    }
+}
+
+impl IntoEvent for DebugHistoricalSnapshotRecorded {
+    fn into_event(self) -> Event {
+        Event::DebugHistoricalSnapshotRecorded(self)
+    }
+}
+
+impl IntoEvent for DebugSessionEvicted {
+    fn into_event(self) -> Event {
+        Event::DebugSessionEvicted(self)
     }
 }
 
@@ -537,6 +552,7 @@ impl EventBus {
     /// without deadlocking.
     pub fn dispatch(&self, event: impl IntoEvent) -> usize {
         let event = event.into_event();
+        crate::debug::output::flush_before_control_event(&event);
         let listeners: Vec<EventCallback> = {
             let listeners = self
                 .listeners

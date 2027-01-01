@@ -81,6 +81,7 @@ public struct DebugAutosView: View {
             nodes: controller.autos,
             accessibilityPrefix: "debug.autos"
         )
+        .showsClearedSession(controller)
     }
 }
 
@@ -100,6 +101,7 @@ public struct DebugLocalsView: View {
             nodes: controller.locals,
             accessibilityPrefix: "debug.locals"
         )
+        .showsClearedSession(controller)
     }
 }
 

@@ -6,7 +6,7 @@
 //! (`DOTNET_IPC_V1`) and the NetTrace FastSerialization blocks are implemented
 //! directly over `UnixStream` and byte buffers.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
@@ -1544,6 +1544,7 @@ struct CollectorState {
     pause: HashMap<u64, PauseFlags>,
     session_start_ms: HashMap<u64, u64>,
     active: HashMap<u64, ActiveCollector>,
+    evicted: HashSet<u64>,
 }
 
 struct CollectorInner {
@@ -1562,6 +1563,7 @@ impl CollectorInner {
                 pause: HashMap::new(),
                 session_start_ms: HashMap::new(),
                 active: HashMap::new(),
+                evicted: HashSet::new(),
             }),
         }
     }
@@ -1572,6 +1574,9 @@ impl CollectorInner {
         session_id: u64,
         sample: DiagnosticTelemetrySample,
     ) {
+        if state.evicted.contains(&session_id) {
+            return;
+        }
         let ring = state.samples.entry(session_id).or_default();
         ring.samples.push_back(sample);
         while ring.samples.len() > self.max_samples {
@@ -1581,6 +1586,9 @@ impl CollectorInner {
 
     fn push_sample(&self, session_id: u64, mut sample: DiagnosticTelemetrySample) {
         let mut state = self.state.lock().unwrap();
+        if state.evicted.contains(&session_id) {
+            return;
+        }
         let origin = *state
             .session_start_ms
             .entry(session_id)
@@ -1600,10 +1608,14 @@ impl CollectorInner {
         session_id: u64,
     ) -> DiagnosticTelemetrySample {
         let timestamp_ms = now_unix_ms();
-        let start = *state
-            .session_start_ms
-            .entry(session_id)
-            .or_insert(timestamp_ms);
+        let start = if state.evicted.contains(&session_id) {
+            timestamp_ms
+        } else {
+            *state
+                .session_start_ms
+                .entry(session_id)
+                .or_insert(timestamp_ms)
+        };
         let sample = DiagnosticTelemetrySample {
             session_id,
             timestamp_ms,
@@ -1670,6 +1682,9 @@ impl TelemetryCollector {
         let stop = Arc::new(AtomicBool::new(false));
         let previous = {
             let mut state = self.inner.state.lock().unwrap();
+            if state.evicted.contains(&session_id) {
+                return Err("The debug session is no longer available.".to_string());
+            }
             let previous = state.active.remove(&session_id);
             if let Some(previous) = &previous {
                 previous.stop.store(true, Ordering::Relaxed);
@@ -1746,6 +1761,9 @@ impl TelemetryCollector {
     ) {
         let changed = {
             let mut state = self.inner.state.lock().unwrap();
+            if state.evicted.contains(&session_id) {
+                return;
+            }
             let flags = state.pause.entry(session_id).or_default();
             let slot = selector(flags);
             let changed = *slot != value;
@@ -1802,6 +1820,13 @@ impl TelemetryCollector {
             .samples
             .get(&session_id)
             .and_then(|ring| ring.samples.back().cloned())
+    }
+
+    /// Releases the session and refuses late samples from it.
+    pub fn evict_session(&self, session_id: u64) {
+        self.stop_collector(session_id);
+        self.inner.state.lock().unwrap().evicted.insert(session_id);
+        self.clear_session(session_id);
     }
 
     pub fn clear_session(&self, session_id: u64) {

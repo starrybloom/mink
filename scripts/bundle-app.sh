@@ -172,6 +172,11 @@ for mach_o in \
     "$APP/Contents/Resources/netcoredbg/netcoredbg" \
     "$APP/Contents/Resources/netcoredbg/libdbgshim.dylib"
 do
+    case "$mach_o" in
+        */netcoredbg/*)
+            lipo "$mach_o" -verify_arch arm64
+            ;;
+    esac
     BAD_DYLIBS="$(otool -L "$mach_o" | tail -n +2 | awk '{print $1}' | grep -vE '^(/System/Library/|/usr/lib/|@rpath/|@executable_path/|@loader_path/)' || true)"
     if [ -n "$BAD_DYLIBS" ]; then
         echo "error: $mach_o links against non-system dynamic libraries:" >&2

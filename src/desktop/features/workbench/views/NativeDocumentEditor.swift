@@ -2621,7 +2621,7 @@ final class LineNumberRulerView: NSRulerView {
 /// `needsDisplay` invalidate whenever breakpoints or execution state change.
 struct DebugEditorRenderSignature: Equatable {
     let filePath: String
-    let fileBreakpoints: [BreakpointRecord]
+    let fileBreakpoints: [SessionBreakpoint]
     let activeSessionID: UInt64?
     let activeSessionStage: DebugSessionStage?
     let stopGeneration: UInt64?
@@ -2641,7 +2641,7 @@ struct DebugEditorRenderSignature: Equatable {
         controller: DebugController,
         filePath: String,
         hoveredGutterLine: UInt32?,
-        prefilteredBreakpoints: [BreakpointRecord]? = nil
+        prefilteredBreakpoints: [SessionBreakpoint]? = nil
     ) -> DebugEditorRenderSignature {
         let breakpoints = prefilteredBreakpoints ?? (filePath.isEmpty ? [] : controller.breakpointsForFile(filePath))
         let activeSession = controller.activeSession
@@ -3870,7 +3870,7 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         let isDebugActive = controller.activeSession != nil || controller.isHistoricalMode
         let fileBreakpoints = renderSignature?.fileBreakpoints
             ?? (filePath.isEmpty ? [] : controller.breakpointsForFile(filePath))
-        var breakpointsByLine: [UInt32: BreakpointRecord] = [:]
+        var breakpointsByLine: [UInt32: SessionBreakpoint] = [:]
         breakpointsByLine.reserveCapacity(fileBreakpoints.count * 2)
         for record in fileBreakpoints {
             if let requested = record.requestedLine, breakpointsByLine[requested] == nil {
@@ -4676,7 +4676,7 @@ public struct NativeDocumentEditor: View {
     static func shouldShowDebugOverlay(
         controller: DebugController,
         filePath: String,
-        fileBreakpoints: [BreakpointRecord],
+        fileBreakpoints: [SessionBreakpoint],
         filePinnedDataTips: [PinnedDataTipRecord],
         hoveredGutterLine: UInt32?
     ) -> Bool {

@@ -113,6 +113,14 @@ public struct RootView: View {
                 }
             )
         )
+        .background(
+            DebuggerDiagnosticSheetHost(
+                viewModel: shellState.workbenchViewModel,
+                isOpen: shellState.surface == .workbench
+                    && shellState.workbenchViewModel.debugController.isUnavailableDiagnosticOpen,
+                zoomPercent: shellState.workbenchViewModel.appZoomPercent
+            )
+        )
         .disabled(shellState.isRecoveryReviewPresented)
         .overlay {
             if let item = shellState.activeRecoveryReviewItem {

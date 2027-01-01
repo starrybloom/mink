@@ -64,7 +64,7 @@ public enum DebugLineHighlightKind: String, Sendable, Equatable, Hashable, CaseI
 public struct DebugGutterLineState: Sendable, Equatable, Hashable {
     public let line: UInt32
     public let breakpointGlyph: DebugGutterGlyphKind?
-    public let breakpointRecord: BreakpointRecord?
+    public let breakpointRecord: SessionBreakpoint?
     public let highlight: DebugLineHighlightKind
     public let showNextStatementArrow: Bool
     public let showCallerArrow: Bool
@@ -75,7 +75,7 @@ public struct DebugGutterLineState: Sendable, Equatable, Hashable {
     public init(
         line: UInt32,
         breakpointGlyph: DebugGutterGlyphKind? = nil,
-        breakpointRecord: BreakpointRecord? = nil,
+        breakpointRecord: SessionBreakpoint? = nil,
         highlight: DebugLineHighlightKind = .none,
         showNextStatementArrow: Bool = false,
         showCallerArrow: Bool = false,
@@ -159,11 +159,11 @@ public enum DebugGutterOverlayHelpers {
         )
     }
 
-    /// Classifies a `BreakpointRecord` into its gutter glyph kind, taking
+    /// Classifies a `SessionBreakpoint` into its gutter glyph kind, taking
     /// condition/hit-count settings, enabled state, verification state, and
     /// relocation between `requestedLine` and `boundLine` into account.
     public static func glyphKind(
-        for record: BreakpointRecord,
+        for record: SessionBreakpoint,
         atLine line: UInt32? = nil,
         isSessionActive: Bool = true
     ) -> DebugGutterGlyphKind {
@@ -206,7 +206,7 @@ public enum DebugGutterOverlayHelpers {
     }
 
     /// Returns whether a breakpoint has an active condition or hit count.
-    public static func hasConditionOrHitCount(_ record: BreakpointRecord) -> Bool {
+    public static func hasConditionOrHitCount(_ record: SessionBreakpoint) -> Bool {
         if let condition = record.condition?.trimmingCharacters(in: .whitespacesAndNewlines),
            !condition.isEmpty {
             return true
@@ -259,7 +259,7 @@ public enum DebugGutterOverlayHelpers {
     public static func lineState(
         for filePath: String,
         line: UInt32,
-        breakpoints: [BreakpointRecord],
+        breakpoints: [SessionBreakpoint],
         activeExecutionFrame: DebugStackFrame?,
         selectedCallerFrame: DebugStackFrame?,
         activeException: ExceptionHelperInfo?,
@@ -312,7 +312,7 @@ public enum DebugGutterOverlayHelpers {
     }
 
     private static func buildTooltip(
-        record: BreakpointRecord?,
+        record: SessionBreakpoint?,
         glyph: DebugGutterGlyphKind?,
         highlight: DebugLineHighlightKind,
         activeException: ExceptionHelperInfo?
@@ -836,14 +836,14 @@ public struct DebugRunToClickGlyphView: View {
 /// Settings gear (opens inline peek) and Disable/Enable toggle.
 @MainActor
 public struct DebugGutterHoverBarView: View {
-    public let record: BreakpointRecord
+    public let record: SessionBreakpoint
     public let onOpenSettings: () -> Void
     public let onToggleEnabled: () -> Void
 
     @State private var hoveredButton: String?
 
     public init(
-        record: BreakpointRecord,
+        record: SessionBreakpoint,
         onOpenSettings: @escaping () -> Void,
         onToggleEnabled: @escaping () -> Void
     ) {

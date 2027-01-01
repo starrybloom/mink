@@ -1104,6 +1104,50 @@ fn run_refuses_libraries_invalid_targets_and_malformed_profiles_without_spawning
 }
 
 #[test]
+fn run_starts_after_missing_debugger_resolution() {
+    let temp = TempDir::new("run-without-debugger");
+    let workspace = temp.child("workspace");
+    let app = temp.write("workspace/App/App.csproj", project_xml("Exe", "net9.0"));
+    temp.script(
+        "workspace/App/run.sh",
+        "#!/bin/sh\necho run-without-debugger\n",
+    );
+    temp.write(
+        "workspace/App/Properties/launchSettings.json",
+        r#"{"profiles":{"PlainRun":{"commandName":"Executable","executablePath":"./run.sh"}}}"#,
+    );
+    let _path = PathGuard::lock_only();
+    let tools = make_tools(&temp, &workspace, true);
+    let recorder = EventRecorder::new();
+    let resolution = mink_runtime::debug::resolver::resolve_debugger_in(
+        &Default::default(),
+        Duration::from_secs(1),
+    );
+    assert!(!resolution.available);
+
+    let started = tools.start_run(DotnetRunRequest {
+        project_path: app.to_string_lossy().into_owned(),
+        configuration: DotnetConfiguration::Debug,
+        framework: Some("net9.0".into()),
+        profile_name: Some("PlainRun".into()),
+    });
+    assert!(started.started, "{started:?}");
+    let terminal = recorder.wait_operation_state(
+        &workspace_string(&workspace),
+        started.operation_id,
+        DotnetOperationState::Exited,
+        Duration::from_secs(5),
+    );
+    assert_eq!(terminal.exit_code, Some(0));
+    assert!(
+        transcript_lines(&tools, started.operation_id)
+            .join("\n")
+            .contains("run-without-debugger")
+    );
+    assert!(tools.debug_list_sessions().is_empty());
+}
+
+#[test]
 fn run_honors_working_directory_verbatim_args_and_env_while_inspection_masks_secrets() {
     let temp = TempDir::new("run-profile");
     let workspace = temp.child("workspace");

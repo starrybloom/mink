@@ -1,0 +1,3 @@
+[env]
+# Match the Swift app minimum instead of the selected SDK version.
+MACOSX_DEPLOYMENT_TARGET = "14.0"
