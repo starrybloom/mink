@@ -18,6 +18,7 @@ pub mod breakpoints;
 pub mod dap;
 pub mod diagnostics_ipc;
 pub mod events_timeline;
+pub mod format;
 pub mod history;
 pub mod hot_reload;
 pub mod inspection;

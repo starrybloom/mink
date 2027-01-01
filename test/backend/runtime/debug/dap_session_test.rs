@@ -3782,3 +3782,150 @@ fn pending_pause_keeps_a_stop_that_would_auto_resume() {
     assert_eq!(session.endpoint.count("continue"), 0);
     session.finish();
 }
+
+// ---------------------------------------------------------------------------
+// Format specifiers against the real adapter (#826)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn netcoredbg_real_e2e_format_specifiers() {
+    use mink_runtime::debug::SessionDapInspector;
+    use mink_runtime::debug::inspection::{
+        VariableChangeTracker, VirtualVariableStore, enrich_evaluate_result, evaluate_quick_watch,
+        expand_variable_children_enriched,
+    };
+
+    let (Some(major), Some(netcoredbg)) = (dotnet_major_version(), find_bundled_netcoredbg()) else {
+        eprintln!("skipping format E2E: dotnet or netcoredbg is not available");
+        return;
+    };
+    let temp = TempDir::new("netcoredbg-format");
+    let workspace = temp.path().join("workspace");
+    let app_dir = workspace.join("app");
+    std::fs::create_dir_all(&app_dir).unwrap();
+    let framework = format!("net{major}.0");
+    std::fs::write(
+        app_dir.join("app.csproj"),
+        format!(
+            r#"<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>{framework}</TargetFramework></PropertyGroup>
+</Project>
+"#
+        ),
+    )
+    .unwrap();
+    let source = r#"using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+var number = -42;
+var wide = ulong.MaxValue;
+var text = "a\"b";
+var list = new List<int> { 10, -1 };
+var box = new Box();
+Console.WriteLine($"{number}{wide}{text}{list.Count}{box.Hidden}");
+[DebuggerTypeProxy(typeof(BoxProxy))]
+class Box { public int Hidden = 17; }
+class BoxProxy { public BoxProxy(Box box) { } public int Projected => 99; }
+"#;
+    let source_file = app_dir.join("Program.cs");
+    std::fs::write(&source_file, source).unwrap();
+    let build = Command::new("dotnet")
+        .args(["build", "-c", "Debug", "--nologo", "-v:q"])
+        .current_dir(&app_dir)
+        .output()
+        .expect("run dotnet build");
+    assert!(build.status.success());
+
+    let manager = Arc::new(DebugSessionManager::new(
+        workspace.to_string_lossy().into_owned(),
+        temp.path().join("storage"),
+    ));
+    let mut spec = sample_source_spec(&source_file, 9);
+    spec.condition = None;
+    manager.upsert_source_breakpoint(spec);
+    let result = manager.launch_session(DebugLaunchRequest {
+        project_path: String::new(),
+        target_path: String::new(),
+        program_path: app_dir
+            .join("bin/Debug")
+            .join(&framework)
+            .join("app.dll")
+            .to_string_lossy()
+            .into_owned(),
+        working_dir: app_dir.to_string_lossy().into_owned(),
+        args: Vec::new(),
+        env: Vec::new(),
+        configuration: "Debug".to_string(),
+        framework: Some(framework.clone()),
+        profile_name: None,
+        stop_at_entry: false,
+        just_my_code: true,
+        step_over_properties_and_operators: true,
+        hot_reload_enabled: false,
+        diagnostic_tools_enabled: false,
+        bundled_debugger_dir: netcoredbg
+            .parent()
+            .map(|dir| dir.to_string_lossy().into_owned()),
+        bundled_hot_reload_dir: None,
+    });
+    assert!(result.started, "launch failed: {}", result.message);
+    let session_id = result.session_id.expect("session id");
+    let paused = wait_for_session(
+        &manager,
+        session_id,
+        |snapshot| snapshot.stage == DebugSessionStage::Paused,
+        Duration::from_secs(20),
+    );
+    let inspector = SessionDapInspector::new(manager.get_session(session_id).expect("session"));
+    let (stop, frame) = (paused.stop_generation, paused.active_frame_id.expect("frame"));
+    let store = VirtualVariableStore::new();
+    let watch = |expression: &str| {
+        let mut result = evaluate_quick_watch(session_id, stop, frame, expression, &inspector)
+            .expect("current stop");
+        enrich_evaluate_result(session_id, stop, &mut result, &store, &inspector);
+        result
+    };
+    let expand = |reference: u64| {
+        expand_variable_children_enriched(
+            session_id,
+            stop,
+            reference,
+            &[],
+            &VariableChangeTracker::new(),
+            &store,
+            &inspector,
+        )
+        .expect("expand")
+    };
+    let names = |nodes: &[mink_runtime::debug::model::DebugVariableNode]| -> Vec<String> {
+        nodes.iter().map(|node| node.name.clone()).collect()
+    };
+
+    assert_eq!(watch("number,h").value, "0xffffffd6");
+    assert_eq!(watch("number,d").value, "-42");
+    assert_eq!(watch("number,ac").value, "-42");
+    assert_eq!(watch("wide,h").value, "0xffffffffffffffff");
+    assert_eq!(watch("text,nq").value, watch("text").value.trim_matches('"'));
+    assert!(watch("number,zz").error_message.unwrap().contains("',zz'"));
+    assert!(watch("$1").error_message.unwrap().contains("netcoredbg"));
+    assert_eq!(watch("number").value, "-42", "formatting changes nothing");
+
+    let hex = expand(watch("list,h").variables_reference);
+    assert!(
+        hex.iter().any(|node| node.value == "0xffffffff"),
+        "{hex:?}"
+    );
+    let raw = watch("list,raw");
+    let members = names(&expand(raw.variables_reference));
+    assert!(
+        members.iter().any(|name| name == "_items"),
+        "raw members: {} {members:?}",
+        raw.value
+    );
+    let members = names(&expand(watch("box,raw").variables_reference));
+    assert!(
+        members.iter().any(|name| name == "Hidden"),
+        "raw members: {members:?}"
+    );
+    manager.stop_session(session_id).expect("stop");
+}

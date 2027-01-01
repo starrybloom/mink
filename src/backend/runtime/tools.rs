@@ -1651,6 +1651,11 @@ impl WorkspaceTools {
         debug_active_watch_rows(&state)
     }
 
+    /// Why Make Object ID and Delete Object ID are unavailable (#826).
+    pub fn debug_object_id_limitation(&self) -> String {
+        crate::debug::format::OBJECT_ID_UNSUPPORTED.to_string()
+    }
+
     /// Evaluates a QuickWatch expression in the active frame.
     pub fn debug_evaluate_quick_watch(
         &self,
@@ -1759,6 +1764,14 @@ impl WorkspaceTools {
                 &inspector,
             );
             state.stop_cache.invalidate_stop(session_id, stop_generation);
+            for record in &records {
+                state.virtual_variables.remember_format(
+                    session_id,
+                    stop_generation,
+                    &record.expression,
+                    record.variables_reference,
+                );
+            }
             records
         } else if let Some(file) = current_file.as_deref().filter(|file| !file.trim().is_empty()) {
             state.pinned_datatips.list_for_file(file)
@@ -1902,6 +1915,12 @@ impl WorkspaceTools {
         match outcome {
             Ok(entry) => {
                 drop(store);
+                state.virtual_variables.remember_format(
+                    session_id,
+                    stop_generation,
+                    &expression,
+                    entry.variables_reference,
+                );
                 state
                     .output_batcher
                     .dispatch_appended_console_entries(session_id, appended);
@@ -2227,6 +2246,12 @@ fn debug_watch_rows(
         );
         for row in rows.iter_mut().take(24) {
             if row.error_message.is_none() && !row.is_stale
+                && !state.virtual_variables.remember_format(
+                    session_id,
+                    stop_generation,
+                    &row.expression,
+                    row.variables_reference,
+                )
                 && let Some(summary) = crate::debug::inspection::compute_summary(
                     session_id,
                     stop_generation,

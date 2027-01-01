@@ -1288,6 +1288,11 @@ public protocol WorkspaceToolsProtocol: AnyObject, Sendable {
     func debugListWatches(sessionId: UInt64?, stopGeneration: UInt64?, frameId: Int64?)  -> [DebugWatchEntry]
     
     /**
+     * Why Make Object ID and Delete Object ID are unavailable (#826).
+     */
+    func debugObjectIdLimitation()  -> String
+    
+    /**
      * Requests a pause of a running debug session.
      */
     func debugPause(sessionId: UInt64) 
@@ -2251,6 +2256,18 @@ open func debugListWatches(sessionId: UInt64?, stopGeneration: UInt64?, frameId:
         FfiConverterOptionUInt64.lower(sessionId),
         FfiConverterOptionUInt64.lower(stopGeneration),
         FfiConverterOptionInt64.lower(frameId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Why Make Object ID and Delete Object ID are unavailable (#826).
+     */
+open func debugObjectIdLimitation() -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_object_id_limitation(
+            self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
 }
