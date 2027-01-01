@@ -44,7 +44,7 @@ fn bundled_hot_reload_dir() -> Option<PathBuf> {
     for dll in ["MinkHotReloadHook.dll", "MinkHotReloadDelta.dll"] {
         if !dir.join(dll).is_file() {
             eprintln!(
-                "skipping Hot Reload test: bundled {dll} is not provisioned at {}",
+                "skipping Hot Reload test: bundled {dll} is not provisioned at {}; run `just hot-reload`",
                 dir.display()
             );
             return None;
