@@ -1925,13 +1925,15 @@ private func makeTelemetrySample(
 private func makeMemorySnapshot(
     snapshotID: UInt64 = 1,
     sessionID: UInt64 = 1,
+    relativeMs: UInt64? = nil,
     status: String = "complete"
 ) -> MemorySnapshotSummary {
-    MemorySnapshotSummary(
+    let offset = relativeMs ?? snapshotID
+    return MemorySnapshotSummary(
         snapshotID: snapshotID,
         sessionID: sessionID,
-        timestampMs: snapshotID,
-        relativeMs: snapshotID,
+        timestampMs: offset,
+        relativeMs: offset,
         totalObjects: 100,
         totalHeapBytes: 4096,
         status: status
@@ -4271,6 +4273,182 @@ struct DebugControllerAdvancedTests {
         #expect(controller.memorySnapshots.map(\.snapshotID) == [1, 2, 3])
         #expect(controller.selectedMemorySnapshotID == 3)
         #expect(controller.memoryComparison == nil)
+    }
+
+    @Test("memory baseline leaving the interval clears and recomputes; both filtered clears comparison")
+    func memoryIntervalBaselineRecompute() async {
+        let backend = MockDebugBackend()
+        let snapshot = makeSnapshot(stage: .paused, stopGeneration: 1)
+        backend.setSession(snapshot)
+        backend.setMemorySnapshots([
+            makeMemorySnapshot(snapshotID: 1, relativeMs: 100),
+            makeMemorySnapshot(snapshotID: 2, relativeMs: 150),
+        ], for: 1)
+        backend.setCompareMemoryHandler { session, snapshotID, baselineID, _, _ in
+            MemorySnapshotComparison(
+                sessionID: session,
+                snapshotID: snapshotID,
+                baselineSnapshotID: baselineID,
+                rows: [
+                    MemoryHeapTypeRow(
+                        typeName: baselineID == nil ? "Order" : "Order+Baseline",
+                        count: 1,
+                        shallowSizeBytes: 100
+                    )
+                ]
+            )
+        }
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.emit(.sessionUpdated(snapshot))
+        await settleMainActor()
+
+        controller.setSelectedTimeRange(100...200)
+        #expect(controller.memorySnapshots.map(\.snapshotID) == [1, 2])
+        controller.compareMemorySnapshots(snapshotID: 2, baselineID: 1)
+        #expect(controller.selectedMemorySnapshotID == 2)
+        #expect(controller.baselineMemorySnapshotID == 1)
+        #expect(controller.memoryComparison?.baselineSnapshotID == 1)
+
+        let callsBeforeRecompute = backend.memoryCompareCalls.count
+        controller.setSelectedTimeRange(120...200)
+        #expect(controller.memorySnapshots.map(\.snapshotID) == [2])
+        #expect(controller.selectedMemorySnapshotID == 2)
+        #expect(controller.baselineMemorySnapshotID == nil)
+        #expect(controller.memoryComparison?.baselineSnapshotID == nil)
+        #expect(controller.memoryComparison?.rows.map(\.typeName) == ["Order"])
+        #expect(backend.memoryCompareCalls.count == callsBeforeRecompute + 1)
+        #expect(backend.memoryCompareCalls.last?.baselineSnapshotID == nil)
+
+        let callsAfterRecompute = backend.memoryCompareCalls.count
+        controller.setSelectedTimeRange(300...400)
+        #expect(controller.memorySnapshots.isEmpty)
+        #expect(controller.selectedMemorySnapshotID == nil)
+        #expect(controller.baselineMemorySnapshotID == nil)
+        #expect(controller.memoryComparison == nil)
+        #expect(backend.memoryCompareCalls.count == callsAfterRecompute)
+        #expect(controller.memoryEmptyState == .nothingInInterval)
+    }
+
+    @Test("late memory comparison after interval change is dropped")
+    func lateMemoryComparisonDropped() async {
+        let backend = MockDebugBackend()
+        let snapshot = makeSnapshot(stage: .paused, stopGeneration: 1)
+        backend.setSession(snapshot)
+        backend.setMemorySnapshots([
+            makeMemorySnapshot(snapshotID: 1, relativeMs: 100),
+            makeMemorySnapshot(snapshotID: 2, relativeMs: 150),
+        ], for: 1)
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.emit(.sessionUpdated(snapshot))
+        await settleMainActor()
+        controller.setSelectedTimeRange(100...200)
+
+        var mutatedRange = false
+        backend.setCompareMemoryHandler { session, snapshotID, baselineID, _, _ in
+            if !mutatedRange, snapshotID == 2, baselineID == 1 {
+                mutatedRange = true
+                MainActor.assumeIsolated {
+                    controller.setSelectedTimeRange(120...200)
+                }
+            }
+            return MemorySnapshotComparison(
+                sessionID: session,
+                snapshotID: snapshotID,
+                baselineSnapshotID: baselineID,
+                rows: [
+                    MemoryHeapTypeRow(
+                        typeName: baselineID == nil ? "WithoutBaseline" : "WithBaseline",
+                        count: 1,
+                        shallowSizeBytes: 100
+                    )
+                ]
+            )
+        }
+
+        controller.compareMemorySnapshots(snapshotID: 2, baselineID: 1)
+        #expect(mutatedRange)
+        #expect(controller.memorySnapshots.map(\.snapshotID) == [2])
+        #expect(controller.baselineMemorySnapshotID == nil)
+        #expect(controller.memoryComparison?.baselineSnapshotID == nil)
+        #expect(controller.memoryComparison?.rows.map(\.typeName) == ["WithoutBaseline"])
+        #expect(backend.memoryCompareCalls.last?.baselineSnapshotID == nil)
+    }
+
+    @Test("memory capture outside the interval stays in the full list and notifies")
+    func memoryCaptureOutsideInterval() async {
+        let backend = MockDebugBackend()
+        let snapshot = makeSnapshot(stage: .paused, stopGeneration: 1)
+        backend.setSession(snapshot)
+        backend.setMemorySnapshots([makeMemorySnapshot(snapshotID: 1, relativeMs: 150)], for: 1)
+        backend.setTakeMemorySnapshotHandler { session in
+            MemorySnapshotSummary(
+                snapshotID: 2,
+                sessionID: session,
+                timestampMs: 300,
+                relativeMs: 300,
+                totalObjects: 200,
+                totalHeapBytes: 8192,
+                status: "complete"
+            )
+        }
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.emit(.sessionUpdated(snapshot))
+        await settleMainActor()
+        controller.setSelectedTimeRange(100...200)
+        #expect(controller.memorySnapshots.map(\.snapshotID) == [1])
+        #expect(controller.allMemorySnapshots.map(\.snapshotID) == [1])
+
+        controller.takeMemorySnapshot()
+        #expect(controller.memorySnapshots.map(\.snapshotID) == [1])
+        #expect(controller.allMemorySnapshots.map(\.snapshotID) == [1, 2])
+        #expect(controller.memorySnapshotNotice?.contains("Snapshot #2") == true)
+        #expect(controller.memorySnapshotNotice?.contains("outside") == true)
+
+        backend.setMemorySnapshots([
+            makeMemorySnapshot(snapshotID: 1, relativeMs: 150),
+            makeMemorySnapshot(snapshotID: 2, relativeMs: 300),
+        ], for: 1)
+        controller.setSelectedTimeRange(nil)
+        #expect(controller.memorySnapshots.map(\.snapshotID) == [1, 2])
+        #expect(controller.memorySnapshotNotice == nil)
+    }
+
+    @Test("Diagnostic Tools derive all three empty states for Events, CPU and Memory")
+    func diagnosticEmptyStates() async {
+        let backend = MockDebugBackend()
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        #expect(controller.diagnosticEventsEmptyState == .notCollecting)
+        #expect(controller.memoryEmptyState == .notCollecting)
+        #expect(controller.cpuEmptyState == .notCollecting)
+
+        let snapshot = makeSnapshot(stage: .paused, stopGeneration: 1)
+        backend.setSession(snapshot)
+        backend.emit(.sessionUpdated(snapshot))
+        await settleMainActor()
+        controller.refreshTimeline()
+        controller.refreshMemorySnapshots()
+        #expect(controller.diagnosticEventsEmptyState == .nothingCollectedYet)
+        #expect(controller.memoryEmptyState == .nothingCollectedYet)
+        #expect(controller.cpuEmptyState == .notCollecting)
+
+        controller.toggleCPUProfiling()
+        #expect(controller.cpuEmptyState == .nothingCollectedYet)
+
+        backend.setTimelineEvents([makeTimelineEvent(id: 1, relativeMs: 5_000)], for: 1)
+        backend.setMemorySnapshots([makeMemorySnapshot(snapshotID: 1, relativeMs: 5_000)], for: 1)
+        controller.refreshTimeline()
+        controller.refreshMemorySnapshots()
+        controller.setSelectedTimeRange(100...200)
+        #expect(controller.timelineEvents.isEmpty)
+        #expect(controller.memorySnapshots.isEmpty)
+        #expect(controller.diagnosticEventsEmptyState == .nothingInInterval)
+        #expect(controller.memoryEmptyState == .nothingInInterval)
+        // CPU outside-interval state stays deferred until session_sample_count lands.
+        #expect(controller.cpuEmptyState == .nothingCollectedYet)
     }
 
     @Test("Hot Reload save handling, rude edit prompts and rebuild-and-restart")

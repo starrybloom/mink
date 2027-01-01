@@ -374,6 +374,8 @@ public final class DebugController {
     }
 
     public private(set) var memorySnapshots: [MemorySnapshotSummary] = []
+    public private(set) var allMemorySnapshots: [MemorySnapshotSummary] = []
+    public private(set) var memorySnapshotNotice: String?
     public var selectedMemorySnapshotID: UInt64?
     public var baselineMemorySnapshotID: UInt64?
     public private(set) var memoryComparison: MemorySnapshotComparison?
@@ -388,6 +390,49 @@ public final class DebugController {
             guard oldValue != memoryHideSystemTypes, !suppressMemoryRecompare else { return }
             recompareSelectedMemorySnapshotIfNeeded()
         }
+    }
+
+    /// Whether a live debug session is currently collecting diagnostics.
+    public var hasLiveDiagnosticSession: Bool {
+        guard let session = activeSession else { return false }
+        return !session.stage.isTerminal
+    }
+
+    /// Empty-state category for the Events tab derived from the cached session timeline (#879).
+    public var diagnosticEventsEmptyState: DiagnosticEmptyState {
+        let full = activeSessionID.flatMap { timelineBySession[$0] } ?? []
+        if let range = selectedTimeRangeMs, !full.isEmpty,
+           !full.contains(where: { range.contains($0.relativeMs) }) {
+            return .nothingInInterval
+        }
+        if full.isEmpty {
+            return hasLiveDiagnosticSession ? .nothingCollectedYet : .notCollecting
+        }
+        return .nothingCollectedYet
+    }
+
+    /// Empty-state category for the CPU Usage tab.
+    /// shortcut: the outside-interval CPU state waits on the Rust `session_sample_count` field (#879); add it when the binding lands.
+    public var cpuEmptyState: DiagnosticEmptyState {
+        if isCPUProfilingRecording || cpuProfileSnapshot?.isRecording == true {
+            return .nothingCollectedYet
+        }
+        return .notCollecting
+    }
+
+    /// Empty-state category for the Memory Usage tab derived from the full snapshot cache (#879).
+    public var memoryEmptyState: DiagnosticEmptyState {
+        if let range = selectedTimeRangeMs, !allMemorySnapshots.isEmpty,
+           !allMemorySnapshots.contains(where: { range.contains($0.relativeMs) }) {
+            return .nothingInInterval
+        }
+        if memorySnapshots.isEmpty {
+            if !allMemorySnapshots.isEmpty {
+                return .nothingInInterval
+            }
+            return hasLiveDiagnosticSession ? .nothingCollectedYet : .notCollecting
+        }
+        return .nothingCollectedYet
     }
 
     // MARK: - Hot Reload (#259)
@@ -647,6 +692,8 @@ public final class DebugController {
         cpuRecordingBySession.removeAll()
         cpuProfileSnapshot = nil
         memorySnapshots = []
+        allMemorySnapshots = []
+        memorySnapshotNotice = nil
         selectedMemorySnapshotID = nil
         baselineMemorySnapshotID = nil
         memoryComparison = nil
@@ -960,6 +1007,9 @@ public final class DebugController {
         isCPUProfilingRecording = cpuRecordingBySession[sessionID] ?? false
         memoryComparison = nil
         suppressMemoryRecompare = true
+        memorySnapshots = []
+        allMemorySnapshots = []
+        memorySnapshotNotice = nil
         selectedMemorySnapshotID = nil
         baselineMemorySnapshotID = nil
         suppressMemoryRecompare = false
@@ -2961,6 +3011,7 @@ public final class DebugController {
         selectedTimeRangeMs = range
         timeRangeSessionID = activeSessionID
         perfTipIntervalMessage = nil
+        memorySnapshotNotice = nil
         refreshMemorySnapshots()
         refreshTimeline()
         refreshCPUProfile()
@@ -3039,16 +3090,33 @@ public final class DebugController {
     }
 
     private func applyMemorySnapshotSummary(_ summary: MemorySnapshotSummary) {
-        guard summary.snapshotID != 0 else { return }
-        if let range = selectedTimeRangeMs, !range.contains(summary.relativeMs) { return }
-        if let index = memorySnapshots.firstIndex(where: { $0.snapshotID == summary.snapshotID }) {
-            memorySnapshots[index] = summary
-        } else {
-            memorySnapshots.append(summary)
+        guard summary.snapshotID != 0, summary.sessionID == activeSessionID else { return }
+        if allMemorySnapshots.isEmpty {
+            allMemorySnapshots = memorySnapshots
         }
-        memorySnapshots.sort { $0.snapshotID < $1.snapshotID }
+        if let index = allMemorySnapshots.firstIndex(where: { $0.snapshotID == summary.snapshotID }) {
+            allMemorySnapshots[index] = summary
+        } else {
+            allMemorySnapshots.append(summary)
+        }
+        allMemorySnapshots.sort { $0.snapshotID < $1.snapshotID }
+
+        if let range = selectedTimeRangeMs, !range.contains(summary.relativeMs) {
+            memorySnapshots = allMemorySnapshots.filter { range.contains($0.relativeMs) }
+            memorySnapshotNotice = DiagnosticFormatting.memorySnapshotOutsideIntervalNotice(
+                snapshotID: summary.snapshotID,
+                relativeMs: summary.relativeMs,
+                range: range
+            )
+            return
+        }
+
+        memorySnapshots = allMemorySnapshots.filter { snapshot in
+            selectedTimeRangeMs.map { $0.contains(snapshot.relativeMs) } ?? true
+        }
         selectedMemorySnapshotID = summary.snapshotID
         memoryComparison = nil
+        memorySnapshotNotice = nil
     }
 
     public func compareMemorySnapshots(snapshotID: UInt64, baselineID: UInt64?) {
@@ -3058,6 +3126,7 @@ public final class DebugController {
         }
         selectedMemorySnapshotID = snapshotID
         baselineMemorySnapshotID = baselineID
+        memoryComparison = nil
         let search = trimmedOrNil(memorySearchQuery)
         let hideSystemTypes = memoryHideSystemTypes
         perform(.inspection(sessionID), {
@@ -3069,18 +3138,43 @@ public final class DebugController {
                 hideSystemTypes: hideSystemTypes
             )
         }) { controller, comparison in
-            guard controller.activeSessionID == sessionID,
-                  controller.selectedMemorySnapshotID == snapshotID,
-                  controller.baselineMemorySnapshotID == baselineID,
-                  controller.trimmedOrNil(controller.memorySearchQuery) == search,
-                  controller.memoryHideSystemTypes == hideSystemTypes else { return }
-            controller.memoryComparison = comparison.sessionID == sessionID ? comparison : nil
+            guard controller.trimmedOrNil(controller.memorySearchQuery) == search,
+                  controller.memoryHideSystemTypes == hideSystemTypes,
+                  controller.isCurrentMemoryComparison(
+                      comparison,
+                      sessionID: sessionID,
+                      snapshotID: snapshotID,
+                      baselineID: baselineID
+                  ) else { return }
+            controller.memoryComparison = comparison
         }
+    }
+
+    private func isCurrentMemoryComparison(
+        _ comparison: MemorySnapshotComparison,
+        sessionID: UInt64,
+        snapshotID: UInt64,
+        baselineID: UInt64?
+    ) -> Bool {
+        guard activeSessionID == sessionID,
+              selectedMemorySnapshotID == snapshotID,
+              baselineMemorySnapshotID == baselineID,
+              comparison.sessionID == sessionID,
+              comparison.snapshotID == snapshotID,
+              comparison.baselineSnapshotID == baselineID,
+              memorySnapshots.contains(where: { $0.snapshotID == snapshotID })
+        else { return false }
+        if let baselineID {
+            guard memorySnapshots.contains(where: { $0.snapshotID == baselineID }) else { return false }
+        }
+        return true
     }
 
     public func refreshMemorySnapshots() {
         guard let sessionID = activeSessionID, backend != nil else {
             memorySnapshots = []
+            allMemorySnapshots = []
+            memorySnapshotNotice = nil
             selectedMemorySnapshotID = nil
             baselineMemorySnapshotID = nil
             memoryComparison = nil
@@ -3093,15 +3187,38 @@ public final class DebugController {
     }
 
     private func applyMemorySnapshotList(_ loaded: [MemorySnapshotSummary]) {
-        memorySnapshots = loaded.filter { snapshot in
+        guard let sessionID = activeSessionID else { return }
+        allMemorySnapshots = loaded.sorted { $0.snapshotID < $1.snapshotID }
+        let previousBaseline = baselineMemorySnapshotID
+        memorySnapshots = allMemorySnapshots.filter { snapshot in
             selectedTimeRangeMs.map { $0.contains(snapshot.relativeMs) } ?? true
-        }.sorted { $0.snapshotID < $1.snapshotID }
+        }
         if let selected = selectedMemorySnapshotID, !memorySnapshots.contains(where: { $0.snapshotID == selected }) {
             selectedMemorySnapshotID = nil
+        }
+        if selectedMemorySnapshotID == nil {
             memoryComparison = nil
         }
         if let baseline = baselineMemorySnapshotID, !memorySnapshots.contains(where: { $0.snapshotID == baseline }) {
             baselineMemorySnapshotID = nil
+        }
+        if let comparison = memoryComparison,
+           let selected = selectedMemorySnapshotID,
+           !isCurrentMemoryComparison(
+               comparison,
+               sessionID: sessionID,
+               snapshotID: selected,
+               baselineID: baselineMemorySnapshotID
+           ) {
+            memoryComparison = nil
+        }
+        if let selected = selectedMemorySnapshotID,
+           previousBaseline != nil,
+           baselineMemorySnapshotID == nil {
+            compareMemorySnapshots(snapshotID: selected, baselineID: nil)
+        }
+        if selectedTimeRangeMs == nil {
+            memorySnapshotNotice = nil
         }
     }
 

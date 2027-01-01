@@ -1127,7 +1127,7 @@ struct DebugToolWindowsTests {
         #expect(DiagnosticFormatting.evictionBannerText(evictedCount: 0, retainedFromMs: 0) == nil)
         #expect(
             DiagnosticFormatting.evictionBannerText(evictedCount: 15, retainedFromMs: 4_200)
-                == "Showing events from 4200 ms (15 older events evicted)"
+                == "Showing events from 00:04.200 (15 older events evicted)"
         )
 
         let leaf = CpuProfileNode(
@@ -1187,6 +1187,28 @@ struct DebugToolWindowsTests {
         #expect(DiagnosticFormatting.formatSignedCountDiff(0) == "0")
         #expect(DiagnosticFormatting.formatMilliseconds(250) == "250 ms")
         #expect(DiagnosticFormatting.formatMilliseconds(1_500) == "1.50 s")
+        #expect(DiagnosticFormatting.formatTimelineTime(8_378) == "00:08.378")
+        #expect(DiagnosticFormatting.formatTimelineTime(8_420) == "00:08.420")
+        #expect(
+            DiagnosticFormatting.scopedIntervalLabel(for: 8_378...8_420)
+                == "Events · CPU · Memory scoped to 42 ms interval"
+        )
+        #expect(
+            DiagnosticFormatting.memorySnapshotOutsideIntervalNotice(
+                snapshotID: 3,
+                relativeMs: 9_000,
+                range: 8_378...8_420
+            ).contains("Snapshot #3")
+        )
+
+        let emptyStates: [DiagnosticEmptyState] = [.notCollecting, .nothingCollectedYet, .nothingInInterval]
+        for tab in DebugController.DiagnosticToolsTab.allCases {
+            let copies = emptyStates.map { DiagnosticFormatting.emptyStateCopy(tab: tab, state: $0) }
+            #expect(Set(copies.map(\.title)).count == 3)
+            #expect(copies.allSatisfy { !$0.title.isEmpty && !$0.detail.isEmpty })
+            #expect(DiagnosticFormatting.emptyStateCopy(tab: tab, state: .nothingInInterval).title.contains("in this interval"))
+        }
+        #expect(DiagnosticFormatting.emptyStateCopy(tab: .cpuUsage, state: .notCollecting).title == "CPU Profiling is off")
 
         let failedSnap = MemorySnapshotSummary(
             snapshotID: 2,

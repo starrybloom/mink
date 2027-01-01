@@ -120,6 +120,9 @@ extension DesktopAppKitTestSuite {
             backend.setHistoricalSnapshots([DebugHistoricalSnapshot(snapshotID: 99, sessionID: 1, stopGeneration: 1, timestampMs: 8420, reason: .breakpoint)], for: 1)
             backend.setTimelineEvents([DiagnosticTimelineEvent(id: 7, sessionId: 1, timestampMs: 8420, relativeMs: 8420, elapsedMs: 42, category: .breakpoint, title: "Breakpoint hit", detail: "OrderService.cs:25", sourceFile: "/ws/OrderService.cs", sourceLine: 25, snapshotId: 99)], for: 1)
             controller.focusDiagnosticToolsForPerfTip()
+            let rendered = allText(in: audit(DebugDiagnosticToolsView(controller: controller), size: CGSize(width: 1080, height: 600)))
+            #expect(rendered.contains("Events · CPU · Memory scoped to 42 ms interval"))
+            #expect(rendered.contains("00:08.420"))
             for appearance in [NSAppearance.Name.darkAqua, .aqua] {
                 let image = try VisualSnapshotHarness().renderView(DebugDiagnosticToolsView(controller: controller), size: CGSize(width: 1080, height: 600), appearance: appearance)
                 let png = try #require(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
@@ -127,6 +130,63 @@ extension DesktopAppKitTestSuite {
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                 try png.write(to: directory.appendingPathComponent("253-\(appearance == .aqua ? "light" : "dark").png"))
             }
+        }
+
+        @Test("Diagnostic Tools shows scoped label and interval-aware empty states across tabs")
+        func diagnosticScopedEmptyStates() {
+            let (controller, backend) = makeControllerWithBackend()
+            backend.setTimelineEvents([
+                DiagnosticTimelineEvent(
+                    id: 1,
+                    sessionId: 1,
+                    timestampMs: 9_000,
+                    relativeMs: 9_000,
+                    elapsedMs: nil,
+                    category: .breakpoint,
+                    title: "Breakpoint hit",
+                    detail: "OrderService.cs:25",
+                    sourceFile: nil,
+                    sourceLine: nil,
+                    snapshotId: nil
+                )
+            ], for: 1)
+            backend.setMemorySnapshots([
+                MemorySnapshotSummary(
+                    snapshotID: 1,
+                    sessionID: 1,
+                    timestampMs: 9_000,
+                    relativeMs: 9_000,
+                    totalObjects: 10,
+                    totalHeapBytes: 1024,
+                    status: "complete"
+                )
+            ], for: 1)
+            activateSession(makeChromeSession(id: 1), in: controller, backend: backend)
+            controller.setSelectedTimeRange(8_378...8_420)
+            #expect(controller.diagnosticEventsEmptyState == .nothingInInterval)
+            #expect(controller.memoryEmptyState == .nothingInInterval)
+
+            let size = CGSize(width: 1080, height: 600)
+            for tab in DebugController.DiagnosticToolsTab.allCases {
+                controller.activeDiagnosticTab = tab
+                let text = allText(in: audit(DebugDiagnosticToolsView(controller: controller), size: size))
+                #expect(text.contains("Events · CPU · Memory scoped to 42 ms interval"))
+            }
+            controller.activeDiagnosticTab = .events
+            #expect(
+                allText(in: audit(DebugDiagnosticToolsView(controller: controller), size: size))
+                    .contains("No diagnostic events in this interval")
+            )
+            controller.activeDiagnosticTab = .memoryUsage
+            #expect(
+                allText(in: audit(DebugDiagnosticToolsView(controller: controller), size: size))
+                    .contains("No memory snapshots in this interval")
+            )
+            controller.activeDiagnosticTab = .cpuUsage
+            #expect(
+                allText(in: audit(DebugDiagnosticToolsView(controller: controller), size: size))
+                    .contains("CPU Profiling is off")
+            )
         }
 
         @Test("Copy All Frames writes synthetic clipboard text and restores original items")
