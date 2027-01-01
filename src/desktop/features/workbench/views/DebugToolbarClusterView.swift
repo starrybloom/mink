@@ -149,15 +149,6 @@ public struct DebugToolbarClusterView: View {
     // MARK: - Body
 
     public var body: some View {
-        HStack(spacing: 8) {
-            cluster
-            if showsThreadSelector {
-                threadSelector
-            }
-        }
-    }
-
-    private var cluster: some View {
         HStack(spacing: 6) {
             sessionSwitcherMenu
             toolbarDivider
@@ -191,59 +182,6 @@ public struct DebugToolbarClusterView: View {
             .fill(MinkPalette.toolGroupDivider.color)
             .frame(width: 1, height: 16)
             .accessibilityHidden(true)
-    }
-
-    // MARK: - Thread Selector (#123, #881)
-
-    /// Only for a paused live session whose threads are loaded for this stop.
-    var showsThreadSelector: Bool {
-        !controller.isHistoricalMode && !isTransitionInFlight
-            && activeSession?.stage == .paused && !controller.threads.isEmpty
-    }
-
-    private var selectedThread: Int64? {
-        controller.selectedThreadID ?? activeSession?.activeThreadId
-    }
-
-    static func threadLabel(id: Int64, name: String?) -> String {
-        guard let name, !name.isEmpty else { return "#\(id)" }
-        return "#\(id) · \(name)"
-    }
-
-    var threadSelectorTitle: String {
-        guard let id = selectedThread else { return "Select Thread" }
-        return Self.threadLabel(id: id, name: controller.threads.first { $0.id == id }?.name)
-    }
-
-    /// A pop-up button ignores a label frame, so long names are shortened here.
-    var threadSelectorShortTitle: String {
-        let title = threadSelectorTitle
-        return title.count > 28 ? "\(title.prefix(27))…" : title
-    }
-
-    /// Reads and writes the controller's selection, so the Threads window stays in step.
-    private var threadSelector: some View {
-        Menu {
-            ForEach(controller.threads) { thread in
-                Toggle(
-                    Self.threadLabel(id: thread.id, name: thread.name),
-                    isOn: Binding(
-                        get: { selectedThread == thread.id },
-                        set: { _ in controller.selectThread(thread.id) }
-                    )
-                )
-            }
-        } label: {
-            Text(threadSelectorShortTitle)
-                .font(MinkTypography.font(size: 12, weight: .medium, family: .ui))
-                .lineLimit(1)
-        }
-        .menuStyle(.button)
-        .fixedSize()
-        .help(threadSelectorTitle)
-        .accessibilityLabel("Thread")
-        .accessibilityValue(threadSelectorTitle)
-        .accessibilityIdentifier("debug.toolbar.threadSelector")
     }
 
     // MARK: - Session Switcher (#126)
