@@ -2134,6 +2134,8 @@ class Program {
         }
         var box = new Box<int>(42);
         var globals = new GlobalThing[] { new GlobalThing() };
+        var captured = 7;
+        Func<int> appClosure = () => captured + 1;
         new Thread(Idle) { IsBackground = true }.Start();
         new Thread(Spin) { IsBackground = true }.Start();
         Console.WriteLine("READY");
@@ -2152,6 +2154,7 @@ class Program {
             GC.KeepAlive(keep);
             GC.KeepAlive(box);
             GC.KeepAlive(globals);
+            GC.KeepAlive(appClosure);
         }
     }
 }
@@ -3065,5 +3068,127 @@ fn live_heap_hide_system_types_uses_defining_module_and_keeps_app_generics_and_a
             "{name} must stay visible; hidden rows={hidden:?}"
         );
     }
+    fixture.stop();
+}
+fn build_mink_hook_for_test(root: &Path) -> PathBuf {
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let source = fs::read_to_string(
+        repo_root.join("tools/hot-reload/MinkHotReloadHook/StartupHook.cs"),
+    )
+    .expect("read MinkHotReloadHook source");
+    let hook_dir = root.join("hookproj");
+    fs::create_dir_all(&hook_dir).unwrap();
+    fs::write(hook_dir.join("StartupHook.cs"), source).unwrap();
+    fs::write(
+        hook_dir.join("MinkHotReloadHook.csproj"),
+        r#"<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>MinkHotReloadHook</AssemblyName>
+    <RootNamespace>MinkHotReloadHook</RootNamespace>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+  </PropertyGroup>
+</Project>
+"#,
+    )
+    .unwrap();
+    fs::write(
+        hook_dir.join("NuGet.config"),
+        "<configuration><packageSources><clear /></packageSources></configuration>",
+    )
+    .unwrap();
+    let build = Command::new("dotnet")
+        .args([
+            "build",
+            "-c",
+            "Debug",
+            "--nologo",
+            "-v:q",
+            "-p:RestoreIgnoreFailedSources=true",
+        ])
+        .current_dir(&hook_dir)
+        .env("DOTNET_CLI_TELEMETRY_OPTOUT", "1")
+        .env("DOTNET_NOLOGO", "1")
+        .env("DOTNET_SKIP_FIRST_TIME_EXPERIENCE", "1")
+        .output()
+        .expect("run dotnet build for hook");
+    assert!(
+        build.status.success(),
+        "hook build failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let hook = hook_dir.join("bin/Debug/net10.0/MinkHotReloadHook.dll");
+    assert!(hook.is_file(), "missing built hook at {}", hook.display());
+    hook
+}
+
+// #1030: Mink's injected startup hook module contains compiler-generated
+// closure types without a namespace. Hide System Types must classify them by
+// defining module while keeping the app's own closure type visible.
+#[test]
+fn live_heap_hide_system_types_hides_injected_hook_closure_and_keeps_app_closure() {
+    let mut fixture = DotnetFixture::build_and_start_mode("hook-hide", false, "net10.0");
+    fixture.stop();
+    let hook_dll = build_mink_hook_for_test(fixture.temp.path());
+    let socket_path = fixture.temp.path().join("hook.sock");
+    let listener = UnixListener::bind(&socket_path).unwrap();
+    let child = Command::new("dotnet")
+        .arg(&fixture.app_dll)
+        .current_dir(fixture.temp.path())
+        .env("DOTNET_STARTUP_HOOKS", &hook_dll)
+        .env("MINK_HOT_RELOAD_SOCKET", &socket_path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn dotnet app with injected hook");
+    fixture.child = Some(child);
+    // Keep the hook's background thread (and its display-class object) alive.
+    let _connection = listener.accept().unwrap().0;
+    thread::sleep(Duration::from_millis(200));
+
+    let pid = fixture.pid();
+    let memory = MemorySnapshotManager::new();
+    let snapshot = memory.take_snapshot(9, pid, 1);
+    assert_eq!(snapshot.status, "complete", "{:?}", snapshot.error_message);
+    let all = memory
+        .compare_snapshots(9, snapshot.snapshot_id, None, None, false)
+        .rows;
+    let hook_closure = all
+        .iter()
+        .find(|row| row.type_name == "<>c__DisplayClass2_0")
+        .unwrap_or_else(|| panic!("missing hook closure; rows={all:?}"));
+    assert!(
+        hook_closure.is_system_type,
+        "hook closure must be classified as a Mink helper: {hook_closure:?}"
+    );
+    let app_closure = all
+        .iter()
+        .find(|row| row.type_name == "<>c__DisplayClass3_0")
+        .unwrap_or_else(|| panic!("missing app closure; rows={all:?}"));
+    assert!(
+        !app_closure.is_system_type,
+        "app closure must stay visible: {app_closure:?}"
+    );
+
+    let hidden = memory
+        .compare_snapshots(9, snapshot.snapshot_id, None, None, true)
+        .rows;
+    assert!(
+        hidden
+            .iter()
+            .all(|row| row.type_name != "<>c__DisplayClass2_0"),
+        "hook closure must be hidden: {hidden:?}"
+    );
+    assert!(
+        hidden
+            .iter()
+            .any(|row| row.type_name == "<>c__DisplayClass3_0"),
+        "app closure must remain visible: {hidden:?}"
+    );
     fixture.stop();
 }
