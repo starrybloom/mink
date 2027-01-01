@@ -274,6 +274,71 @@ private func waitForIntegrationDebugLaunch(_ backend: MockDebugBackend, count: I
 @Suite("Debug Workbench Integration (Wave 3A)")
 @MainActor
 struct DebugWorkbenchIntegrationTests {
+    @Test("Autos snapshots the selected frame's live document, including inactive, empty and closed files",
+          .bug("https://github.com/starrybloom/mink/issues/838"),
+          arguments: ["// inserted\n// inserted again\nint liveOnly = 1;\nUse(liveOnly);\n", "", nil] as [String?], [true, false])
+    func autosUsesSelectedOpenBuffer(text: String?, active: Bool) async throws {
+        let folder = try makeIntegrationFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let target = folder.appendingPathComponent("OrderService.cs")
+        let diskText = "int diskOnly = 1;\nUse(diskOnly);\n"
+        try diskText.write(to: target, atomically: true, encoding: .utf8)
+        let other = folder.appendingPathComponent("Program.cs")
+        var targetDocument = WorkbenchDocument(id: target.path, fileName: target.lastPathComponent)
+        targetDocument.fileURL = target
+        targetDocument.editableText = diskText
+        var otherDocument = WorkbenchDocument(id: other.path, fileName: other.lastPathComponent)
+        otherDocument.fileURL = other
+        otherDocument.editableText = "// unrelated active file"
+        let model = WorkbenchViewModel()
+        model.configureWorkspace(solutionTree: [], fileTree: [],
+                                 documents: [target.path: targetDocument, other.path: otherDocument])
+        model.openDocument(other.path)
+        if let text {
+            model.openDocument(target.path)
+            model.editDocument(target.path, text: text)
+            if active == false { model.activateDocument(other.path) }
+        }
+        let backend = MockDebugBackend()
+        backend.setCallStack([
+            makeIntegrationFrame(file: other.path, line: 1),
+            makeIntegrationFrame(frameID: 101, file: target.path, line: 4),
+            makeIntegrationFrame(frameID: 102, file: nil, line: nil),
+        ])
+        let controller = model.debugController
+        model.attachDebugBackend(backend, workspaceRoot: folder.path)
+        defer { model.detachDebugBackend() }
+        controller.onOpenLocation = nil
+        var requestedFiles: [String] = []
+        let snapshot = controller.sourceTextForFile
+        controller.sourceTextForFile = { path in
+            MainActor.assertIsolated()
+            requestedFiles.append(path)
+            return snapshot?(path)
+        }
+        backend.emit(.sessionUpdated(makeIntegrationSession(currentFile: other.path, currentLine: 1)))
+        await settleIntegrationMainActor()
+        requestedFiles.removeAll()
+
+        controller.selectFrame(101, navigateToSource: false)
+
+        let call = try #require(backend.getVariablesCalls.last)
+        #expect(call.frameID == 101)
+        #expect(call.sourceFile == target.path)
+        #expect(call.pausedLine == 4)
+        #expect(call.sourceText == text)
+        #expect(requestedFiles == [target.path])
+        #expect(try String(contentsOf: target, encoding: .utf8) == diskText)
+        #expect(model.activeDocumentId == (text != nil && active ? target.path : other.path))
+
+        // A caller without source must not borrow the execution frame's file.
+        requestedFiles.removeAll()
+        controller.selectFrame(102, navigateToSource: false)
+        #expect(backend.getVariablesCalls.last?.sourceFile == nil)
+        #expect(backend.getVariablesCalls.last?.sourceText == nil)
+        #expect(requestedFiles.isEmpty)
+    }
+
     @Test("DesktopShellState attaches and detaches DebugBackend across workspace visits and syncs all 5 debugger preferences")
     func attachesDetachesBackendAndSyncsPreferences() async throws {
         let folderA = try makeIntegrationFolder()
