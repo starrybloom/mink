@@ -105,10 +105,9 @@ public enum MinkTypography {
 
     public static let interFontFamilyNames = ["Inter", "InterVariable", "Inter Variable"]
     public static let jetBrainsMonoFontFamilyNames = [
-        // "JetBrains Mono",
-        // "JetBrainsMono",
-        // "JetBrains Mono Variable",
-        "Menlo"
+        "JetBrains Mono",
+        "JetBrainsMono",
+        "JetBrains Mono Variable",
     ]
 
     private static let normalizedInterFamilyNames: Set<String> = [
@@ -117,10 +116,9 @@ public enum MinkTypography {
         "intervariable",
     ]
     private static let normalizedJetBrainsMonoFamilyNames: Set<String> = [
-        // "jetbrains mono",
-        // "jetbrainsmono",
-        // "jetbrains mono variable",
-        "menlo",
+        "jetbrains mono",
+        "jetbrainsmono",
+        "jetbrains mono variable",
     ]
 
     public static var isInterAvailable: Bool {
@@ -339,21 +337,17 @@ public enum MinkTypography {
         }
     }
 
+    /// Font files shipped in the design-system resource bundle.
+    public static var bundledFontURLs: [URL] {
+        ["ttf", "otf"].flatMap { Bundle.module.urls(forResourcesWithExtension: $0, subdirectory: nil) ?? [] }
+    }
+
     /// Attempts to register any bundled Inter / JetBrains Mono font files from
     /// `Bundle.module` using CoreText. Returns the number of fonts registered.
     @discardableResult
     public static func registerBundledFonts() -> Int {
-        let extensions = ["ttf", "otf"]
-        var urls: [URL] = []
-        for ext in extensions {
-            let candidates = Bundle.module.urls(
-                forResourcesWithExtension: ext,
-                subdirectory: nil
-            ) ?? []
-            urls.append(contentsOf: candidates)
-        }
         var registered = 0
-        for url in urls {
+        for url in bundledFontURLs {
             var error: Unmanaged<CFError>?
             if CTFontManagerRegisterFontsForURL(url as CFURL, .process, &error) {
                 registered += 1
