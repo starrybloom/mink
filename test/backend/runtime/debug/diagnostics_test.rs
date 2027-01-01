@@ -1140,6 +1140,25 @@ fn memory_snapshot_capture_does_not_block_listing_and_refuses_a_second_one() {
 }
 
 #[test]
+fn memory_snapshot_cap_keeps_the_compared_pair_and_reports_the_removed_one() {
+    let manager = MemorySnapshotManager::new();
+    let take = || manager.record_parsed_heap_snapshot(1, 7, 0, Vec::new(), Vec::new(), Vec::new());
+    for _ in 0..10 {
+        assert_eq!(take().removed_snapshot_id, None);
+    }
+    // Snapshot 2 against baseline 1: both outlive older unprotected ones.
+    assert_eq!(manager.compare_snapshots(1, 2, Some(1), None, false).error_message, None);
+
+    assert_eq!(take().removed_snapshot_id, Some(3));
+    assert_eq!(take().removed_snapshot_id, Some(4));
+
+    let listed = manager.list_snapshots(1);
+    let ids: Vec<u64> = listed.iter().map(|summary| summary.snapshot_id).collect();
+    assert_eq!(ids, [1, 2, 5, 6, 7, 8, 9, 10, 11, 12]);
+    assert!(listed.iter().all(|summary| summary.removed_snapshot_id.is_none()));
+}
+
+#[test]
 fn memory_snapshot_paths_are_distinct_and_traversal_is_bounded_across_types() {
     let manager = MemorySnapshotManager::new();
     const CHAIN: u64 = 100_000;
