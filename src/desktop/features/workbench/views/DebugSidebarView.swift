@@ -666,7 +666,7 @@ public struct DebugSidebarView: View {
         )
     }
 
-    private func breakpointTitle(_ bp: BreakpointRecord) -> String {
+    private func breakpointTitle(_ bp: SessionBreakpoint) -> String {
         if bp.kind == .function, let fn = bp.functionName, !fn.isEmpty {
             return fn
         }

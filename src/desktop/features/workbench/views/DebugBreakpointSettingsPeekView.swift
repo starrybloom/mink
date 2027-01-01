@@ -72,7 +72,7 @@ public struct DebugBreakpointSettingsPeekView: View {
         max(340, min(Self.preferredWidth, availableWidth - 24))
     }
 
-    private var editedRecord: BreakpointRecord? {
+    private var editedRecord: SessionBreakpoint? {
         guard let id = controller.editingBreakpointID else { return nil }
         return controller.breakpoints.first { $0.id == id }
     }
