@@ -199,6 +199,7 @@ public struct DebugCallStackView: View {
         .background(MinkPalette.canvas.color)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("debug.callStack.view")
+        .showsClearedSession(controller)
     }
 
     private var headerBar: some View {
@@ -547,6 +548,7 @@ public struct DebugThreadsView: View {
         .background(MinkPalette.canvas.color)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("debug.threads.view")
+        .showsClearedSession(controller)
     }
 
     private var headerBar: some View {

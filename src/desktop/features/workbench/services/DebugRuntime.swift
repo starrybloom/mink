@@ -836,6 +836,17 @@ public final class LiveDebugBackend: DebugBackend, @unchecked Sendable {
             guard workspaceMatches(payload.workspacePath) else { return }
             recordSessionID(payload.sessionId)
             deliver(.sessionUpdated(payload))
+        case let .debugSessionEvicted(payload):
+            guard lock.withLock({ knownSessionIDs.remove(payload.sessionId) != nil }) else { return }
+            deliver(.sessionEvicted(sessionID: payload.sessionId))
+        case let .debugHistoricalSnapshotRecorded(payload):
+            guard ownsSession(payload.sessionId) else { return }
+            deliver(.historicalSnapshotRecorded(
+                sessionID: payload.sessionId,
+                snapshotID: payload.snapshotId,
+                timelineEventID: payload.timelineEventId,
+                navigation: Self.convert(navigation: payload.navigationState)
+            ))
         case let .debugBreakpointsUpdated(payload):
             guard workspaceMatches(payload.workspacePath) else { return }
             deliver(.breakpointsUpdated(payload))
@@ -1159,6 +1170,7 @@ public final class LiveDebugBackend: DebugBackend, @unchecked Sendable {
             count: row.count,
             shallowSizeBytes: row.shallowSizeBytes,
             inclusiveSizeBytes: row.inclusiveSizeBytes,
+            inclusiveIsPartial: row.inclusiveIsPartial,
             countDiff: row.countDiff,
             sizeDiff: row.sizeDiff,
             isNewType: row.isNewType,
@@ -1180,7 +1192,8 @@ public final class LiveDebugBackend: DebugBackend, @unchecked Sendable {
             objectsDiff: memorySummary.objectsDiff,
             heapBytesDiff: memorySummary.heapBytesDiff,
             status: memorySummary.status,
-            errorMessage: memorySummary.errorMessage
+            errorMessage: memorySummary.errorMessage,
+            removedSnapshotID: memorySummary.removedSnapshotId
         )
     }
 

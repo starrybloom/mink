@@ -1,3 +1,4 @@
+import Accessibility
 import Foundation
 import Observation
 
@@ -191,11 +192,23 @@ public final class DebugController {
 
     // MARK: - Breakpoints (#118–#120, #821, #822)
 
-    public private(set) var breakpoints: [BreakpointRecord] = []
+    /// Saved breakpoints with the active session's binding applied.
+    public var breakpoints: [SessionBreakpoint] {
+        let session = activeSession.flatMap { $0.stage.isTerminal ? nil : $0.sessionId }
+        var bindings: [String: BreakpointBinding] = [:]
+        for binding in breakpointBindings where binding.sessionId == session {
+            bindings[binding.breakpointId] = binding
+        }
+        return breakpointDefinitions.map {
+            SessionBreakpoint(definition: $0, binding: bindings[$0.id], sessionID: session)
+        }
+    }
+    private var breakpointDefinitions: [BreakpointRecord] = []
+    private var breakpointBindings: [BreakpointBinding] = []
     public var breakpointsSearchQuery: String = ""
     public private(set) var breakpointWarningMessage: String?
 
-    public var filteredBreakpoints: [BreakpointRecord] {
+    public var filteredBreakpoints: [SessionBreakpoint] {
         let query = breakpointsSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return breakpoints }
         return breakpoints.filter { record in
@@ -373,6 +386,8 @@ public final class DebugController {
     public private(set) var memorySnapshots: [MemorySnapshotSummary] = []
     public var selectedMemorySnapshotID: UInt64?
     public var baselineMemorySnapshotID: UInt64?
+    /// Named in the Memory tab until the next capture or a session change.
+    public private(set) var removedMemorySnapshotID: UInt64?
     public private(set) var memoryComparison: MemorySnapshotComparison?
     public var memorySearchQuery: String = "" {
         didSet {
@@ -430,14 +445,21 @@ public final class DebugController {
     @ObservationIgnored private var localInFlightCommand: String?
     @ObservationIgnored private var localInFlightSessionID: UInt64?
 
-    @ObservationIgnored private var consoleBySession: [UInt64: [DebugConsoleEntry]] = [:]
-    @ObservationIgnored private var timelineBySession: [UInt64: [DiagnosticTimelineEvent]] = [:]
-    @ObservationIgnored private var telemetryBySession: [UInt64: [DiagnosticTelemetrySample]] = [:]
-    @ObservationIgnored private var telemetryRecordingBySession: [UInt64: Bool] = [:]
-    @ObservationIgnored private var cpuRecordingBySession: [UInt64: Bool] = [:]
-    @ObservationIgnored private var hotReloadResultsBySession: [UInt64: HotReloadApplyResult] = [:]
-    @ObservationIgnored private var exceptionHelperBySession: [UInt64: ExceptionHelperInfo] = [:]
-    @ObservationIgnored private var immediateHistoryBySession: [UInt64: [String]] = [:]
+    /// Everything cached for one session, dropped together when Rust evicts it.
+    private struct SessionCache {
+        var console: [DebugConsoleEntry] = []
+        var timeline: [DiagnosticTimelineEvent] = []
+        var telemetry: [DiagnosticTelemetrySample] = []
+        var isRecordingTelemetry = false
+        var isRecordingCPU = false
+        var hotReload: HotReloadApplyResult?
+        var exceptionHelper: ExceptionHelperInfo?
+        var immediateHistory: [String] = []
+    }
+    @ObservationIgnored private var sessionCaches: [UInt64: SessionCache] = [:]
+    @ObservationIgnored private var evictedSessionIDs: Set<UInt64> = []
+    /// Set while the viewed session's data is gone and the user has not moved on.
+    public private(set) var clearedSession: ClearedDebugSession?
     @ObservationIgnored private var stackRevision: UInt64 = 0
     @ObservationIgnored private var frameRevision: UInt64 = 0
     @ObservationIgnored private var expandedRoots: (session: UInt64, method: String, names: Set<String>)?
@@ -549,7 +571,7 @@ public final class DebugController {
                 self.handleBackendEvent(event)
             }
         }
-        self.breakpoints = backend.listBreakpoints(search: nil)
+        self.breakpointDefinitions = backend.listBreakpoints(search: nil)
         self.breakpointWarningMessage = nil
         self.exceptionRules = backend.listExceptionRules(search: nil)
         self.exceptionCapabilities = backend.exceptionCapabilities(sessionID: nil)
@@ -579,7 +601,8 @@ public final class DebugController {
         activeSessionID = nil
         adapterResolution = nil
         lastErrorMessage = nil
-        breakpoints = []
+        breakpointDefinitions = []
+        breakpointBindings = []
         breakpointWarningMessage = nil
         dismissBreakpointSettingsPeek()
         dismissNewFunctionBreakpointSheet()
@@ -593,32 +616,28 @@ public final class DebugController {
         hoverDataTipAnchor = nil
         clearLiveInspectionState()
         consoleEntries = []
-        consoleBySession.removeAll()
+        sessionCaches.removeAll()
+        evictedSessionIDs.removeAll()
+        clearedSession = nil
         timelineEvents = []
-        timelineBySession.removeAll()
         timelineEvictedCount = 0
         timelineRetainedFromMs = nil
         selectedTimelineEventID = nil
         telemetrySamples = []
-        telemetryBySession.removeAll()
-        telemetryRecordingBySession.removeAll()
         isTelemetryRecording = false
         selectedTimeRangeMs = nil
         isCPUProfilingRecording = false
-        cpuRecordingBySession.removeAll()
         cpuProfileSnapshot = nil
         memorySnapshots = []
         selectedMemorySnapshotID = nil
         baselineMemorySnapshotID = nil
+        removedMemorySnapshotID = nil
         memoryComparison = nil
-        hotReloadResultsBySession.removeAll()
         lastHotReloadResult = nil
         pendingRudeEditResult = nil
         historicalNavigationState = nil
         activeHistoricalSnapshot = nil
-        exceptionHelperBySession.removeAll()
         immediateHistory = []
-        immediateHistoryBySession.removeAll()
         immediateHistoryIndex = nil
         immediatePromptError = nil
         immediateInput = ""
@@ -674,6 +693,15 @@ public final class DebugController {
         switch event {
         case .sessionUpdated(let snapshot):
             handleSessionUpdated(snapshot)
+        case .sessionEvicted(let sessionID):
+            handleSessionEvicted(sessionID)
+        case .historicalSnapshotRecorded(let sessionID, let snapshotID, let timelineEventID, let navigation):
+            handleHistoricalSnapshotRecorded(
+                sessionID: sessionID,
+                snapshotID: snapshotID,
+                timelineEventID: timelineEventID,
+                navigation: navigation
+            )
         case .breakpointsUpdated(let event):
             applyBreakpointUpdate(event)
             if let id = editingBreakpointID, !breakpoints.contains(where: { $0.id == id }) {
@@ -701,13 +729,90 @@ public final class DebugController {
         }
     }
 
+    private func updateCache(_ sessionID: UInt64, _ change: (inout SessionCache) -> Void) {
+        guard !evictedSessionIDs.contains(sessionID) else { return }
+        change(&sessionCaches[sessionID, default: SessionCache()])
+    }
+
+    private func handleSessionEvicted(_ sessionID: UInt64) {
+        evictedSessionIDs.insert(sessionID)
+        sessionCaches.removeValue(forKey: sessionID)
+        let evicted = sessions.first { $0.sessionId == sessionID }
+        sessions.removeAll { $0.sessionId == sessionID }
+        guard activeSessionID == sessionID else { return }
+        // Never switch for the user: say what happened and let them choose.
+        clearEvictedActiveSession()
+        guard let evicted else { return }
+        let notice = ClearedDebugSession(cleared: evicted, kept: sessions.last { $0.stage.isTerminal })
+        clearedSession = notice
+        AccessibilityNotification.Announcement("\(ClearedDebugSession.title). \(notice.message)").post()
+    }
+
+    private func clearEvictedActiveSession() {
+        activeSessionID = nil
+        localInFlightCommand = nil
+        localInFlightSessionID = nil
+        loadedInspectionStop = nil
+        expandedRoots = nil
+        activeHistoricalSnapshot = nil
+        historicalNavigationState = nil
+        activeExceptionHelper = nil
+        selectedInnerExceptionIndex = nil
+        activePerfTipElapsedMs = nil
+        activeVisualizerRequest = nil
+        dismissHoverDataTip()
+        dismissQuickWatch()
+        clearLiveInspectionState()
+        consoleEntries = []
+        immediateHistory = []
+        immediateHistoryIndex = nil
+        immediateInput = ""
+        immediatePromptError = nil
+        lastHotReloadResult = nil
+        pendingRudeEditResult = nil
+        isTelemetryRecording = false
+        selectedTimeRangeMs = nil
+        refreshTimeline()
+        refreshTelemetry()
+        refreshMemorySnapshots()
+        refreshCPUProfile()
+        notifyRunStateIfChanged()
+    }
+
+    /// Rust saves a stop's history after announcing the stop; link it when it lands.
+    private func handleHistoricalSnapshotRecorded(
+        sessionID: UInt64,
+        snapshotID: UInt64,
+        timelineEventID: UInt64,
+        navigation: HistoricalNavigationState
+    ) {
+        updateCache(sessionID) { cache in
+            if let index = cache.timeline.firstIndex(where: { $0.id == timelineEventID }) {
+                cache.timeline[index].snapshotId = snapshotID
+            }
+        }
+        guard sessionID == activeSessionID else { return }
+        historicalNavigationState = navigation
+        if let index = timelineEvents.firstIndex(where: { $0.id == timelineEventID }) {
+            timelineEvents[index].snapshotId = snapshotID
+        }
+        // Saving may have evicted older snapshots, which clears their links.
+        refreshTimeline()
+    }
+
     private func handleSessionUpdated(_ snapshot: DebugSessionSnapshot) {
         let previousActive = activeSession
         let previousSignature = currentAIContextSignature()
         let wasActive = snapshot.sessionId == activeSessionID
+        // With cleared data on screen only a new session takes over, not a running one.
+        let isKnown = sessions.contains { $0.sessionId == snapshot.sessionId }
         let shouldAdopt = !snapshot.stage.isTerminal
             && (activeSessionID == nil || previousActive?.stage.isTerminal == true)
             && !wasActive
+            && (clearedSession == nil || !isKnown)
+        if snapshot.stage.isTerminal, clearedSession != nil, clearedSession?.kept == nil {
+            clearedSession?.kept = snapshot
+        }
 
         upsertSession(snapshot)
         if isStoppingLaunch, !launchExistingSessionIDs.contains(snapshot.sessionId),
@@ -785,7 +890,7 @@ public final class DebugController {
             }
             activePerfTipElapsedMs = snapshot.elapsedSinceResumeMs
             if activeExceptionHelper == nil,
-               let cached = exceptionHelperBySession[snapshot.sessionId],
+               let cached = sessionCaches[snapshot.sessionId]?.exceptionHelper,
                cached.stopGeneration == snapshot.stopGeneration {
                 activeExceptionHelper = cached
                 selectedInnerExceptionIndex = nil
@@ -813,7 +918,7 @@ public final class DebugController {
     }
 
     private func handleExceptionPaused(_ info: ExceptionHelperInfo) {
-        exceptionHelperBySession[info.sessionId] = info
+        updateCache(info.sessionId) { $0.exceptionHelper = info }
         if info.sessionId == activeSessionID {
             if let session = activeSession {
                 guard session.stage == .paused else { return }
@@ -827,14 +932,14 @@ public final class DebugController {
     }
 
     private func handleTimelineEventAppended(_ event: DiagnosticTimelineEvent) {
-        var cached = timelineBySession[event.sessionId] ?? []
+        var cached = (sessionCaches[event.sessionId]?.timeline ?? [])
         if let index = cached.firstIndex(where: { $0.id == event.id }) {
             cached[index] = event
         } else {
             cached.append(event)
         }
         cached.sort { ($0.relativeMs, $0.id) < ($1.relativeMs, $1.id) }
-        timelineBySession[event.sessionId] = cached
+        updateCache(event.sessionId) { $0.timeline = cached }
         guard event.sessionId == activeSessionID else { return }
         guard matchesTimelineFilters(event) else { return }
         if let index = timelineEvents.firstIndex(where: { $0.id == event.id }) {
@@ -847,16 +952,16 @@ public final class DebugController {
 
     private func handleTelemetrySampled(_ sample: DiagnosticTelemetrySample) {
         let cached = mergeTelemetrySamples(
-            (telemetryBySession[sample.sessionId] ?? []) + [sample]
+            ((sessionCaches[sample.sessionId]?.telemetry ?? [])) + [sample]
         )
-        telemetryBySession[sample.sessionId] = cached
+        updateCache(sample.sessionId) { $0.telemetry = cached }
         guard sample.sessionId == activeSessionID else { return }
         let visible = cached.filter { sampleInSelectedRange($0) }
         telemetrySamples = visible
     }
 
     private func handleHotReloadUpdated(_ result: HotReloadApplyResult) {
-        hotReloadResultsBySession[result.sessionId] = result
+        updateCache(result.sessionId) { $0.hotReload = result }
         guard result.sessionId == activeSessionID else { return }
         lastHotReloadResult = result
         applyHotReloadPromptState(result)
@@ -884,6 +989,7 @@ public final class DebugController {
             perfTipIntervalMessage = nil
         }
         expandedRoots = nil
+        clearedSession = nil
         activeSessionID = sessionID
         localInFlightCommand = nil
         localInFlightSessionID = nil
@@ -912,12 +1018,13 @@ public final class DebugController {
 
         restoreConsoleAndHistory(for: sessionID, queryConsoleFromBackend: queryConsoleFromBackend)
         restoreHotReloadState(for: sessionID)
-        isTelemetryRecording = telemetryRecordingBySession[sessionID] ?? false
-        isCPUProfilingRecording = cpuRecordingBySession[sessionID] ?? false
+        isTelemetryRecording = (sessionCaches[sessionID]?.isRecordingTelemetry ?? false)
+        isCPUProfilingRecording = (sessionCaches[sessionID]?.isRecordingCPU ?? false)
         memoryComparison = nil
         suppressMemoryRecompare = true
         selectedMemorySnapshotID = nil
         baselineMemorySnapshotID = nil
+        removedMemorySnapshotID = nil
         suppressMemoryRecompare = false
 
         if snapshot.stage == .paused {
@@ -1012,20 +1119,20 @@ public final class DebugController {
             let entries = backend.queryConsole(sessionID: sessionID, categories: [], search: nil)
             mergeConsoleEntries(sessionID: sessionID, queried: entries)
         } else {
-            consoleEntries = consoleBySession[sessionID] ?? []
+            consoleEntries = (sessionCaches[sessionID]?.console ?? [])
         }
         let backendHistory = backend?.consoleHistory(sessionID: sessionID) ?? []
-        var merged = immediateHistoryBySession[sessionID] ?? []
+        var merged = (sessionCaches[sessionID]?.immediateHistory ?? [])
         for command in backendHistory where !merged.contains(command) {
             merged.append(command)
         }
-        immediateHistoryBySession[sessionID] = merged
+        updateCache(sessionID) { $0.immediateHistory = merged }
         immediateHistory = merged
         immediateHistoryIndex = nil
     }
 
     private func restoreHotReloadState(for sessionID: UInt64) {
-        let result = hotReloadResultsBySession[sessionID]
+        let result = sessionCaches[sessionID]?.hotReload
         lastHotReloadResult = result
         if let result {
             applyHotReloadPromptState(result)
@@ -1572,8 +1679,9 @@ public final class DebugController {
 
     // MARK: - Breakpoints
 
-    private func applyBreakpointUpdate(_ event: BreakpointUpdateEvent) {
-        breakpoints = event.breakpoints
+    func applyBreakpointUpdate(_ event: BreakpointUpdateEvent) {
+        breakpointDefinitions = event.breakpoints
+        breakpointBindings = event.bindings
         breakpointWarningMessage = event.warningMessage
     }
 
@@ -1584,7 +1692,7 @@ public final class DebugController {
         applyBreakpointUpdate(event)
     }
 
-    public func breakpointsForFile(_ filePath: String) -> [BreakpointRecord] {
+    public func breakpointsForFile(_ filePath: String) -> [SessionBreakpoint] {
         breakpoints.filter { record in
             guard record.kind == .source, let path = record.canonicalPath else { return false }
             return DiagnosticTargetIdentity.pathsMatch(path, filePath)
@@ -1615,7 +1723,7 @@ public final class DebugController {
         populateBreakpointPeek(from: record)
     }
 
-    private func populateBreakpointPeek(from record: BreakpointRecord) {
+    private func populateBreakpointPeek(from record: SessionBreakpoint) {
         editingBreakpointID = record.id
         let path = record.canonicalPath ?? ""
         let line = record.boundLine ?? record.requestedLine ?? 0
@@ -1731,7 +1839,7 @@ public final class DebugController {
         dismissBreakpointSettingsPeek()
     }
 
-    public func navigateToBreakpoint(_ record: BreakpointRecord) {
+    public func navigateToBreakpoint(_ record: SessionBreakpoint) {
         guard record.kind == .source,
               let path = record.canonicalPath,
               let line = record.boundLine ?? record.requestedLine else { return }
@@ -1755,7 +1863,7 @@ public final class DebugController {
         if var helper = activeExceptionHelper, helper.exceptionType == exceptionType {
             helper.breakWhenThrownEnabled = breakWhenThrown
             activeExceptionHelper = helper
-            exceptionHelperBySession[helper.sessionId] = helper
+            updateCache(helper.sessionId) { $0.exceptionHelper = helper }
         }
     }
 
@@ -1788,7 +1896,7 @@ public final class DebugController {
         exceptionRules = updated
         helper.breakWhenThrownEnabled = newValue
         activeExceptionHelper = helper
-        exceptionHelperBySession[helper.sessionId] = helper
+        updateCache(helper.sessionId) { $0.exceptionHelper = helper }
     }
 
     public func dismissExceptionHelper() {
@@ -1939,7 +2047,7 @@ public final class DebugController {
            existing.stopGeneration == stopGeneration {
             return
         }
-        if let cached = exceptionHelperBySession[sessionID],
+        if let cached = sessionCaches[sessionID]?.exceptionHelper,
            cached.stopGeneration == stopGeneration {
             activeExceptionHelper = cached
             selectedInnerExceptionIndex = nil
@@ -1965,7 +2073,7 @@ public final class DebugController {
            helper.stopGeneration == stopGeneration {
             activeExceptionHelper = helper
             selectedInnerExceptionIndex = nil
-            exceptionHelperBySession[sessionID] = helper
+            updateCache(sessionID) { $0.exceptionHelper = helper }
         } else {
             activeExceptionHelper = nil
             selectedInnerExceptionIndex = nil
@@ -1992,7 +2100,7 @@ public final class DebugController {
                existing.stopGeneration == stopGeneration {
                 return false
             }
-            if let cached = exceptionHelperBySession[sessionID],
+            if let cached = sessionCaches[sessionID]?.exceptionHelper,
                cached.stopGeneration == stopGeneration {
                 activeExceptionHelper = cached
                 selectedInnerExceptionIndex = nil
@@ -2726,25 +2834,25 @@ public final class DebugController {
     // MARK: - Debug Console & Immediate
 
     private func appendConsoleEntry(_ entry: DebugConsoleEntry) {
-        if (consoleBySession[entry.sessionId] ?? []).contains(where: { $0.seq == entry.seq }) {
+        if ((sessionCaches[entry.sessionId]?.console ?? [])).contains(where: { $0.seq == entry.seq }) {
             return
         }
-        consoleBySession[entry.sessionId, default: []].append(entry)
+        updateCache(entry.sessionId) { $0.console.append(entry) }
         if entry.sessionId == activeSessionID {
-            consoleEntries = consoleBySession[entry.sessionId] ?? []
+            consoleEntries = (sessionCaches[entry.sessionId]?.console ?? [])
         }
     }
 
     private func mergeConsoleEntries(sessionID: UInt64, queried: [DebugConsoleEntry]) {
         var bySeq: [UInt64: DebugConsoleEntry] = [:]
-        for entry in (consoleBySession[sessionID] ?? []) + queried {
+        for entry in ((sessionCaches[sessionID]?.console ?? [])) + queried {
             bySeq[entry.seq] = entry
         }
         let merged = bySeq.values.sorted { lhs, rhs in
             if lhs.seq != rhs.seq { return lhs.seq < rhs.seq }
             return lhs.timestampMs < rhs.timestampMs
         }
-        consoleBySession[sessionID] = merged
+        updateCache(sessionID) { $0.console = merged }
         if activeSessionID == sessionID {
             consoleEntries = merged
         }
@@ -2781,7 +2889,7 @@ public final class DebugController {
         if immediateHistory.last != trimmed {
             immediateHistory.append(trimmed)
         }
-        immediateHistoryBySession[context.sessionID] = immediateHistory
+        updateCache(context.sessionID) { $0.immediateHistory = immediateHistory }
     }
 
     public func recallPreviousImmediateCommand() {
@@ -2814,7 +2922,7 @@ public final class DebugController {
     public func clearConsole() {
         if let sessionID = activeSessionID, let backend {
             backend.clearConsole(sessionID: sessionID)
-            consoleBySession[sessionID] = []
+            updateCache(sessionID) { $0.console = [] }
             consoleEntries = []
         } else {
             consoleEntries = []
@@ -2890,16 +2998,34 @@ public final class DebugController {
         )
         guard activeSessionID == sessionID else { return }
         var byID: [UInt64: DiagnosticTimelineEvent] = [:]
-        for event in (timelineBySession[sessionID] ?? []) + result.events {
+        for event in ((sessionCaches[sessionID]?.timeline ?? [])) + result.events {
             byID[event.id] = event
         }
         let all = byID.values.sorted { ($0.relativeMs, $0.id) < ($1.relativeMs, $1.id) }
-        timelineBySession[sessionID] = all
+        updateCache(sessionID) { $0.timeline = all }
         timelineEvictedCount = result.evictedCount
         timelineRetainedFromMs = result.retainedFromMs
         timelineEvents = all.filter { matchesTimelineFilters($0) }
         if let selected = selectedTimelineEventID, !timelineEvents.contains(where: { $0.id == selected }) {
             selectedTimelineEventID = nil
+        }
+    }
+
+    /// A stop whose history was never saved, or has since been dropped (#850).
+    /// The latest stop of a paused session may still be capturing, so it waits.
+    public func isMissingHistoricalSnapshot(_ event: DiagnosticTimelineEvent) -> Bool {
+        guard event.snapshotId == nil, Self.isStopEvent(event) else { return false }
+        guard sessions.first(where: { $0.sessionId == event.sessionId })?.stage == .paused else { return true }
+        let events = sessionCaches[event.sessionId]?.timeline ?? timelineEvents
+        return events.last(where: Self.isStopEvent)?.id != event.id
+    }
+
+    /// The timeline rows Rust records for a debugger stop.
+    private static func isStopEvent(_ event: DiagnosticTimelineEvent) -> Bool {
+        switch event.category {
+        case .breakpoint, .step, .exception: true
+        case .lifecycle: event.title == "Paused at entry" || event.title == "Debugger paused"
+        default: false
         }
     }
 
@@ -2931,8 +3057,8 @@ public final class DebugController {
             rangeEndMs: selectedTimeRangeMs?.upperBound
         )
         guard activeSessionID == sessionID else { return }
-        let combined = mergeTelemetrySamples((telemetryBySession[sessionID] ?? []) + loaded)
-        telemetryBySession[sessionID] = combined
+        let combined = mergeTelemetrySamples(((sessionCaches[sessionID]?.telemetry ?? [])) + loaded)
+        updateCache(sessionID) { $0.telemetry = combined }
         telemetrySamples = combined.filter { sampleInSelectedRange($0) }
     }
 
@@ -2942,7 +3068,7 @@ public final class DebugController {
         backend.setTelemetryRecording(sessionID: session.sessionId, recording: newValue)
         guard activeSessionID == session.sessionId else { return }
         isTelemetryRecording = newValue
-        telemetryRecordingBySession[session.sessionId] = newValue
+        updateCache(session.sessionId) { $0.isRecordingTelemetry = newValue }
     }
 
     public func setSelectedTimeRange(_ range: ClosedRange<UInt64>?) {
@@ -2967,7 +3093,7 @@ public final class DebugController {
         } else {
             isCPUProfilingRecording = false
         }
-        cpuRecordingBySession[sessionID] = isCPUProfilingRecording
+        updateCache(sessionID) { $0.isRecordingCPU = isCPUProfilingRecording }
         refreshCPUProfile(syncRecording: false)
     }
 
@@ -2992,9 +3118,9 @@ public final class DebugController {
         cpuProfileSnapshot = snapshot
         if syncRecording {
             isCPUProfilingRecording = snapshot.isRecording
-            cpuRecordingBySession[sessionID] = snapshot.isRecording
+            updateCache(sessionID) { $0.isRecordingCPU = snapshot.isRecording }
         } else {
-            cpuRecordingBySession[sessionID] = isCPUProfilingRecording
+            updateCache(sessionID) { $0.isRecordingCPU = isCPUProfilingRecording }
         }
     }
 
@@ -3035,6 +3161,11 @@ public final class DebugController {
 
     private func applyMemorySnapshotSummary(_ summary: MemorySnapshotSummary) {
         guard summary.snapshotID != 0 else { return }
+        removedMemorySnapshotID = summary.removedSnapshotID
+        if let removed = summary.removedSnapshotID {
+            memorySnapshots.removeAll { $0.snapshotID == removed }
+            if baselineMemorySnapshotID == removed { baselineMemorySnapshotID = nil }
+        }
         if let range = selectedTimeRangeMs, !range.contains(summary.relativeMs) { return }
         if let index = memorySnapshots.firstIndex(where: { $0.snapshotID == summary.snapshotID }) {
             memorySnapshots[index] = summary
@@ -3073,6 +3204,7 @@ public final class DebugController {
             memorySnapshots = []
             selectedMemorySnapshotID = nil
             baselineMemorySnapshotID = nil
+            removedMemorySnapshotID = nil
             memoryComparison = nil
             return
         }
@@ -3102,7 +3234,7 @@ public final class DebugController {
                     backend.applyHotReload(sessionID: sessionID, updatedFiles: updatedFiles)
                 }.value
                 guard let self, self.attachGeneration == generation else { return }
-                self.hotReloadResultsBySession[sessionID] = result
+                self.updateCache(sessionID) { $0.hotReload = result }
                 guard self.activeSessionID == sessionID else { return }
                 self.lastHotReloadResult = result
                 self.applyHotReloadPromptState(result)
@@ -3111,7 +3243,7 @@ public final class DebugController {
         }
         let result = backend.applyHotReload(sessionID: sessionID, updatedFiles: updatedFiles)
         guard activeSessionID == sessionID else { return }
-        hotReloadResultsBySession[sessionID] = result
+        updateCache(sessionID) { $0.hotReload = result }
         lastHotReloadResult = result
         applyHotReloadPromptState(result)
     }

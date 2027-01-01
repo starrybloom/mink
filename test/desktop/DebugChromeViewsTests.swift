@@ -499,7 +499,7 @@ extension DesktopAppKitTestSuite {
                 DebugStackFrame(stopGeneration: 1, threadID: 1, frameID: 10, moduleName: "Harbor.Api.dll", methodSignature: "OrderService.Create()", sourceFile: "/ws/OrderService.cs", sourceLine: 42, hasSource: true),
             ])
             backend.setBreakpoints([
-                BreakpointRecord(id: "bp-1", kind: .source, canonicalPath: "/ws/OrderService.cs", requestedLine: 42, boundLine: 42, functionName: nil, enabled: true, condition: nil, hitCountOperator: nil, hitCountValue: nil, verificationState: .verified, verificationMessage: nil, sessionId: 1),
+                SessionBreakpoint(id: "bp-1", kind: .source, canonicalPath: "/ws/OrderService.cs", requestedLine: 42, boundLine: 42, functionName: nil, enabled: true, condition: nil, hitCountOperator: nil, hitCountValue: nil, verificationState: .verified, verificationMessage: nil, sessionId: 1),
             ])
             backend.setWatches([
                 DebugWatchEntry(id: "w-1", expression: "order.Total", value: "129.50", typeName: "decimal", isStale: false),
