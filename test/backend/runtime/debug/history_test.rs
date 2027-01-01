@@ -1,5 +1,5 @@
 use mink_runtime::debug::history::{HistoricalSnapshotStore, PerfTipTracker};
-use mink_runtime::debug::model::{DebugHistoricalSnapshot, DebugStopReason};
+use mink_runtime::debug::model::{DebugHistoricalSnapshot, DebugStackFrame, DebugStopReason};
 
 fn snapshot(
     session_id: u64,
@@ -220,4 +220,46 @@ fn historical_snapshots_select_by_id_return_to_live_and_clear_session() {
         unknown.live_reverse_explanation,
         "Read-only historical snapshots captured at previous stops. True reverse execution is disabled because the active .NET debug adapter does not support runtime rewind."
     );
+}
+
+#[test]
+fn historical_snapshots_carry_collapsed_frame_count() {
+    let mut store = HistoricalSnapshotStore::new();
+    let mut stopped = snapshot(7, 1, 1, 1_000, DebugStopReason::Breakpoint);
+    stopped.frames = vec![
+        DebugStackFrame {
+            stop_generation: 1,
+            thread_id: 1,
+            frame_id: 100,
+            module_name: "Program".to_string(),
+            method_signature: "Program.Main()".to_string(),
+            source_file: Some("Program.cs".to_string()),
+            source_line: Some(10),
+            source_column: Some(1),
+            is_external_code: false,
+            has_source: true,
+            collapsed_frame_count: 0,
+        },
+        DebugStackFrame {
+            stop_generation: 1,
+            thread_id: 1,
+            frame_id: -1,
+            module_name: String::new(),
+            method_signature: "[External Code]".to_string(),
+            source_file: None,
+            source_line: None,
+            source_column: None,
+            is_external_code: true,
+            has_source: false,
+            collapsed_frame_count: 4,
+        },
+    ];
+    store.record_stop_snapshot(stopped);
+
+    let selected = store.select_snapshot_by_id(7, 1).unwrap();
+    assert_eq!(selected.frames.len(), 2);
+    assert_eq!(selected.frames[0].collapsed_frame_count, 0);
+    assert_eq!(selected.frames[1].method_signature, "[External Code]");
+    assert_eq!(selected.frames[1].collapsed_frame_count, 4);
+    assert!(selected.frames[1].frame_id < 0);
 }
