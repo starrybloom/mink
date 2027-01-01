@@ -19,7 +19,9 @@ use mink_runtime::debug::events_timeline::{EventsTimelineStore, TimelineQueryRes
 use mink_runtime::debug::memory_snapshot::{
     HeapSnapshotEdge, HeapSnapshotObject, HeapSnapshotRoot, MemorySnapshotManager,
 };
-use mink_runtime::debug::model::{DiagnosticEventCategory, DiagnosticTelemetrySample};
+use mink_runtime::debug::model::{
+    CpuFrameSourceUnavailableReason, DiagnosticEventCategory, DiagnosticTelemetrySample,
+};
 use mink_runtime::debug::profiler::{
     CpuProfiler, RawCpuSample, RawProfileFrame, UNRESOLVED_FRAME_LABEL,
 };
@@ -2028,4 +2030,474 @@ fn live_dotnet_process_socket_telemetry_profiler_and_memory_snapshot() {
     );
     assert!(fixture.is_alive(), "heap snapshot must never kill target");
     fixture.stop();
+}
+
+// ---------------------------------------------------------------------------
+// #833 CPU frame source navigation live fixture
+// ---------------------------------------------------------------------------
+
+struct CpuNavigationFixture {
+    temp: TempDir,
+    child: Child,
+    start_file: PathBuf,
+    twin_a: PathBuf,
+    twin_b: PathBuf,
+    twin_a_dll: PathBuf,
+    twin_b_dll: PathBuf,
+    twin_a_pdb: PathBuf,
+    twin_b_pdb: PathBuf,
+    pick_int_line_a: u32,
+    pick_string_line_a: u32,
+    kickoff_start_line_a: u32,
+    kickoff_end_line_a: u32,
+    pick_int_line_b: u32,
+    pick_string_line_b: u32,
+    kickoff_start_line_b: u32,
+    kickoff_end_line_b: u32,
+}
+
+impl Drop for CpuNavigationFixture {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn line_containing(path: &Path, needle: &str) -> u32 {
+    fs::read_to_string(path)
+        .expect("read fixture source")
+        .lines()
+        .position(|line| line.contains(needle))
+        .map(|index| index as u32 + 1)
+        .unwrap_or_else(|| panic!("missing {needle} in {}", path.display()))
+}
+
+fn method_range(path: &Path, signature: &str) -> (u32, u32) {
+    let text = fs::read_to_string(path).expect("read fixture source");
+    let lines: Vec<&str> = text.lines().collect();
+    let start = lines
+        .iter()
+        .position(|line| line.contains(signature))
+        .expect("method signature line");
+    let mut end = start;
+    let mut braces = 0i32;
+    let mut saw_open = false;
+    for (index, line) in lines.iter().enumerate().skip(start) {
+        for character in line.chars() {
+            if character == '{' {
+                braces += 1;
+                saw_open = true;
+            } else if character == '}' {
+                braces -= 1;
+            }
+        }
+        end = index;
+        if saw_open && braces <= 0 {
+            break;
+        }
+    }
+    (start as u32 + 1, end as u32 + 1)
+}
+
+fn build_csharp_debug_project(
+    dir: &Path,
+    project_name: &str,
+    csproj: &str,
+    source_name: &str,
+    source: &str,
+) {
+    fs::create_dir_all(dir).unwrap();
+    fs::write(dir.join(project_name), csproj).unwrap();
+    fs::write(
+        dir.join("NuGet.config"),
+        "<configuration><packageSources><clear /></packageSources></configuration>",
+    )
+    .unwrap();
+    fs::write(dir.join(source_name), source).unwrap();
+    let build = Command::new("dotnet")
+        .args([
+            "build",
+            "-c",
+            "Debug",
+            "--nologo",
+            "-v:q",
+            "-p:RestoreIgnoreFailedSources=true",
+        ])
+        .current_dir(dir)
+        .env("DOTNET_CLI_TELEMETRY_OPTOUT", "1")
+        .env("DOTNET_NOLOGO", "1")
+        .env("DOTNET_SKIP_FIRST_TIME_EXPERIENCE", "1")
+        .output()
+        .expect("run dotnet build");
+    assert!(
+        build.status.success(),
+        "dotnet build in {} failed:\nstdout:\n{}\nstderr:\n{}",
+        dir.display(),
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+}
+
+fn twin_project(assembly_name: &str) -> String {
+    format!(
+        r#"<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>{assembly_name}</AssemblyName>
+  </PropertyGroup>
+</Project>
+"#
+    )
+}
+
+fn twin_source(extra_leading_lines: usize) -> String {
+    format!(
+        "{}namespace Twin;\npublic class Worker\n{{\n    public int Pick(int x) {{ int sum = 0; for (int i = 0; i < 120000; i++) {{ sum += (i ^ x) * 3; }} return sum; }}\n    public int Pick(string x) {{ int sum = x.Length; for (int i = 0; i < 100000; i++) {{ sum += (i + x.Length) * 5; }} return sum; }}\n    public async Task<int> KickoffAsync(int x)\n    {{\n        int sum = 0;\n        for (int i = 0; i < 12000; i++) {{ sum += (i ^ x) * 7; }}\n        await Task.Yield();\n        for (int i = 0; i < 12000; i++) {{ sum += i * 3; }}\n        return sum;\n    }}\n}}\n",
+        "\n".repeat(extra_leading_lines)
+    )
+}
+
+fn build_cpu_navigation_fixture() -> CpuNavigationFixture {
+    let temp = TempDir::new("cpu-nav");
+    let twin_a_dir = temp.path().join("TwinA");
+    let twin_b_dir = temp.path().join("TwinB");
+    let app_dir = temp.path().join("App");
+    build_csharp_debug_project(
+        &twin_a_dir,
+        "Twin.csproj",
+        &twin_project("Twin"),
+        "Twin.cs",
+        &twin_source(0),
+    );
+    build_csharp_debug_project(
+        &twin_b_dir,
+        "Twin.csproj",
+        &twin_project("Twin"),
+        "Twin.cs",
+        &twin_source(4),
+    );
+    let twin_a_dll = twin_a_dir.join("bin/Debug/net9.0/Twin.dll");
+    let twin_b_dll = twin_b_dir.join("bin/Debug/net9.0/Twin.dll");
+    let twin_a_pdb = twin_a_dir.join("bin/Debug/net9.0/Twin.pdb");
+    let twin_b_pdb = twin_b_dir.join("bin/Debug/net9.0/Twin.pdb");
+    let twin_a = twin_a_dir.join("Twin.cs");
+    let twin_b = twin_b_dir.join("Twin.cs");
+    assert!(twin_a_dll.is_file() && twin_a_pdb.is_file());
+    assert!(twin_b_dll.is_file() && twin_b_pdb.is_file());
+
+    build_csharp_debug_project(
+        &app_dir,
+        "App.csproj",
+        &twin_project("App").replace("<TargetFramework>", "<OutputType>Exe</OutputType><TargetFramework>"),
+        "Program.cs",
+        r#"using System;
+using System.IO;
+using System.Reflection;
+using System.Runtime.Loader;
+using System.Threading.Tasks;
+
+sealed class TwinContext : AssemblyLoadContext
+{
+    public TwinContext(string name) : base(name, false) { }
+    protected override Assembly Load(AssemblyName name) => null;
+}
+
+class Program
+{
+    static void Main(string[] args)
+    {
+        var workers = new (object Worker, MethodInfo PickInt, MethodInfo PickString, MethodInfo Kickoff)[args.Length];
+        for (int index = 0; index < args.Length; index++)
+        {
+            var context = new TwinContext("twin-" + index);
+            var assembly = context.LoadFromAssemblyPath(Path.GetFullPath(args[index]));
+            var type = assembly.GetType("Twin.Worker");
+            workers[index] = (
+                Activator.CreateInstance(type),
+                type.GetMethod("Pick", new[] { typeof(int) }),
+                type.GetMethod("Pick", new[] { typeof(string) }),
+                type.GetMethod("KickoffAsync", new[] { typeof(int) }));
+        }
+        Console.WriteLine("READY");
+        Console.Out.Flush();
+        while (!File.Exists("start")) Thread.Sleep(5);
+        long accumulator = 0;
+        int counter = 0;
+        while (true)
+        {
+            foreach (var worker in workers)
+            {
+                accumulator += (int)worker.PickInt.Invoke(worker.Worker, new object[] { counter + 1 });
+                accumulator += (int)worker.PickString.Invoke(worker.Worker, new object[] { "abc" });
+                var task = (Task<int>)worker.Kickoff.Invoke(worker.Worker, new object[] { counter + 2 });
+                accumulator += task.GetAwaiter().GetResult();
+            }
+            counter++;
+            if (accumulator == long.MinValue) Console.WriteLine(accumulator);
+        }
+    }
+}
+"#,
+    );
+    let app_dll = app_dir.join("bin/Debug/net9.0/App.dll");
+    assert!(app_dll.is_file());
+    let mut child = Command::new("dotnet")
+        .arg(&app_dll)
+        .arg(&twin_a_dll)
+        .arg(&twin_b_dll)
+        .current_dir(&app_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn CPU navigation fixture");
+    let stdout = child.stdout.take().expect("piped stdout");
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        use std::io::BufRead;
+        let reader = std::io::BufReader::new(stdout);
+        for line in reader.lines().map_while(Result::ok) {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut ready = false;
+    while Instant::now() < deadline {
+        match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(line) if line.contains("READY") => {
+                ready = true;
+                break;
+            }
+            Ok(_) => {}
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    assert!(ready, "CPU navigation fixture did not become ready");
+    let start_file = app_dir.join("start");
+    let kickoff_a = method_range(&twin_a, "KickoffAsync");
+    let kickoff_b = method_range(&twin_b, "KickoffAsync");
+    CpuNavigationFixture {
+        temp,
+        child,
+        start_file,
+        twin_a,
+        twin_b,
+        twin_a_dll,
+        twin_b_dll,
+        twin_a_pdb,
+        twin_b_pdb,
+        pick_int_line_a: line_containing(&twin_a_dir.join("Twin.cs"), "Pick(int x)"),
+        pick_string_line_a: line_containing(&twin_a_dir.join("Twin.cs"), "Pick(string x)"),
+        kickoff_start_line_a: kickoff_a.0,
+        kickoff_end_line_a: kickoff_a.1,
+        pick_int_line_b: line_containing(&twin_b_dir.join("Twin.cs"), "Pick(int x)"),
+        pick_string_line_b: line_containing(&twin_b_dir.join("Twin.cs"), "Pick(string x)"),
+        kickoff_start_line_b: kickoff_b.0,
+        kickoff_end_line_b: kickoff_b.1,
+    }
+}
+
+fn collect_cpu_nodes<'a>(
+    nodes: &'a [mink_runtime::debug::model::CpuProfileNode],
+    out: &mut Vec<&'a mink_runtime::debug::model::CpuProfileNode>,
+) {
+    for node in nodes {
+        out.push(node);
+        collect_cpu_nodes(&node.children, out);
+    }
+}
+
+#[test]
+fn cpu_frame_source_navigation_resolves_live_identity_async_overloads_and_rejects_mismatch() {
+    let fixture = build_cpu_navigation_fixture();
+    let profiler = CpuProfiler::with_capacity(40_000);
+    profiler
+        .start_recording(833, fixture.child.id())
+        .expect("start CPU profiler");
+    thread::sleep(Duration::from_millis(150));
+    fs::write(&fixture.start_file, "go").unwrap();
+    thread::sleep(Duration::from_millis(900));
+    profiler.stop_recording(833);
+    let no_resolver = |_: &str, _: &str| None;
+    let snapshot = profiler.build_snapshot(833, 0, u64::MAX, false, true, &no_resolver);
+    assert!(snapshot.total_samples > 0, "expected live CPU samples");
+
+    let mut call_tree_nodes = Vec::new();
+    collect_cpu_nodes(&snapshot.call_tree, &mut call_tree_nodes);
+    let mut hot_path_nodes = Vec::new();
+    collect_cpu_nodes(&snapshot.hot_paths, &mut hot_path_nodes);
+    for surface in [&call_tree_nodes, &hot_path_nodes] {
+        assert!(
+            surface.iter().any(|node| node.source_identity.is_some()
+                && (node.function_name.contains("Pick")
+                    || node.function_name.contains("KickoffAsync")
+                    || node.function_name.contains("MoveNext"))),
+            "expected identity-bearing Twin worker nodes, got {:?}",
+            surface
+                .iter()
+                .map(|node| (&node.function_name, &node.module_name, &node.source_identity))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    let canonical_a = fs::canonicalize(&fixture.twin_a).unwrap();
+    let canonical_b = fs::canonicalize(&fixture.twin_b).unwrap();
+    let resolve = |node: &mink_runtime::debug::model::CpuProfileNode| {
+        profiler.resolve_cpu_frame_source(
+            833,
+            node.source_identity.clone(),
+            node.is_external_code,
+            node.is_unresolved,
+        )
+    };
+    let mut resolved_pick_paths = std::collections::BTreeSet::new();
+    let mut resolved_pick_lines_a = std::collections::BTreeSet::new();
+    let mut resolved_pick_lines_b = std::collections::BTreeSet::new();
+    let mut async_resolved = 0usize;
+    let mut resolved_call_tree = 0usize;
+    let mut resolved_hot_path = 0usize;
+    let mut mismatch_node = None;
+    for node in call_tree_nodes.iter().chain(hot_path_nodes.iter()) {
+        if node.is_external_code {
+            let resolution = resolve(node);
+            assert_eq!(
+                resolution.unavailable_reason,
+                Some(CpuFrameSourceUnavailableReason::ExternalCode),
+                "external node should return explicit external reason: {resolution:?}"
+            );
+            continue;
+        }
+        if node.is_unresolved {
+            let resolution = resolve(node);
+            assert_eq!(
+                resolution.unavailable_reason,
+                Some(CpuFrameSourceUnavailableReason::UnresolvedFrame),
+                "unresolved node should return explicit unresolved reason: {resolution:?}"
+            );
+            continue;
+        }
+        if node.function_name.contains(".Pick") && node.source_identity.is_some() {
+            let resolution = resolve(node);
+            let location = resolution.location.as_ref().unwrap_or_else(|| {
+                panic!("Pick node should resolve: {node:?} -> {resolution:?}")
+            });
+            let path = PathBuf::from(&location.file_path);
+            if path == canonical_a {
+                resolved_pick_paths.insert("A");
+                resolved_pick_lines_a.insert(location.line);
+                if mismatch_node.is_none() {
+                    mismatch_node = Some(node.source_identity.clone().unwrap());
+                }
+            } else if path == canonical_b {
+                resolved_pick_paths.insert("B");
+                resolved_pick_lines_b.insert(location.line);
+            } else {
+                panic!("unexpected Pick source path {}", location.file_path);
+            }
+            assert!(!location.module_mvid.is_empty());
+        }
+        if node.source_identity.is_some()
+            && node.function_name.contains("<KickoffAsync>")
+            && node.function_name.ends_with(".MoveNext")
+        {
+            let resolution = resolve(node);
+            let location = resolution
+                .location
+                .as_ref()
+                .unwrap_or_else(|| panic!("async node should resolve: {node:?} -> {resolution:?}"));
+            let path = PathBuf::from(&location.file_path);
+            let (start, end) = if path == canonical_a {
+                (fixture.kickoff_start_line_a, fixture.kickoff_end_line_a)
+            } else if path == canonical_b {
+                (fixture.kickoff_start_line_b, fixture.kickoff_end_line_b)
+            } else {
+                panic!("unexpected async source path {}", location.file_path);
+            };
+            assert!(
+                location.is_async_state_machine,
+                "async state machine mapping expected: {resolution:?}"
+            );
+            assert!(
+                (start..=end).contains(&location.line),
+                "async frame mapped to {} line {} outside KickoffAsync [{start}, {end}]",
+                location.file_path,
+                location.line
+            );
+            async_resolved += 1;
+        }
+        if node.source_identity.is_some() && !node.is_external_code && !node.is_unresolved {
+            let resolution = resolve(node);
+            if resolution.resolved {
+                if call_tree_nodes.iter().any(|candidate| std::ptr::eq(*candidate, *node)) {
+                    resolved_call_tree += 1;
+                } else {
+                    resolved_hot_path += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(
+        resolved_pick_paths.len(),
+        2,
+        "both same-named Twin assemblies should resolve to their own source: lines A={resolved_pick_lines_a:?} B={resolved_pick_lines_b:?}"
+    );
+    assert!(resolved_pick_lines_a.contains(&fixture.pick_int_line_a));
+    assert!(resolved_pick_lines_a.contains(&fixture.pick_string_line_a));
+    assert!(resolved_pick_lines_b.contains(&fixture.pick_int_line_b));
+    assert!(resolved_pick_lines_b.contains(&fixture.pick_string_line_b));
+    assert!(async_resolved > 0, "expected resolved async state machine node");
+    assert!(resolved_call_tree > 0, "expected resolved call-tree node");
+    assert!(resolved_hot_path > 0, "expected resolved hot-path node");
+
+    let mock_unresolved =
+        profiler.resolve_cpu_frame_source(833, None, false, true);
+    assert_eq!(
+        mock_unresolved.unavailable_reason,
+        Some(CpuFrameSourceUnavailableReason::UnresolvedFrame)
+    );
+    let mock_external = profiler.resolve_cpu_frame_source(833, None, true, false);
+    assert_eq!(
+        mock_external.unavailable_reason,
+        Some(CpuFrameSourceUnavailableReason::ExternalCode)
+    );
+    let missing_identity = profiler.resolve_cpu_frame_source(833, None, false, false);
+    assert_eq!(
+        missing_identity.unavailable_reason,
+        Some(CpuFrameSourceUnavailableReason::MissingIdentity)
+    );
+
+    let identity = mismatch_node.expect("TwinA Pick identity");
+    let a_source_node_identity = identity.clone();
+    let resolve_identity = |identity: &mink_runtime::debug::model::CpuFrameSourceIdentity| {
+        profiler.resolve_cpu_frame_source(833, Some(identity.clone()), false, false)
+    };
+    let original_resolution = resolve_identity(&identity);
+    assert!(original_resolution.resolved, "{original_resolution:?}");
+    let backup_pdb = fixture.temp.path().join("TwinA.pdb.backup");
+    fs::copy(&fixture.twin_a_pdb, &backup_pdb).unwrap();
+    thread::sleep(Duration::from_millis(25));
+    fs::copy(&fixture.twin_b_pdb, &fixture.twin_a_pdb).unwrap();
+    let mismatched_pdb = resolve_identity(&a_source_node_identity);
+    assert_eq!(
+        mismatched_pdb.unavailable_reason,
+        Some(CpuFrameSourceUnavailableReason::PdbMismatch),
+        "mismatched sidecar PDB must be rejected: {mismatched_pdb:?}"
+    );
+    thread::sleep(Duration::from_millis(25));
+    fs::copy(&backup_pdb, &fixture.twin_a_pdb).unwrap();
+    let restored_pdb = resolve_identity(&a_source_node_identity);
+    assert!(restored_pdb.resolved, "restored PDB should resolve: {restored_pdb:?}");
+    thread::sleep(Duration::from_millis(25));
+    fs::copy(&fixture.twin_b_dll, &fixture.twin_a_dll).unwrap();
+    let replaced_module = resolve_identity(&a_source_node_identity);
+    assert_eq!(
+        replaced_module.unavailable_reason,
+        Some(CpuFrameSourceUnavailableReason::ModuleIdentityMismatch),
+        "replaced module PE identity must be rejected: {replaced_module:?}"
+    );
 }
