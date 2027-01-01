@@ -438,6 +438,7 @@ fn spawn_fake_hook(
     socket_path: PathBuf,
     apply_seen: mpsc::Sender<()>,
     release_apply: mpsc::Receiver<()>,
+    acknowledge: bool,
 ) -> thread::JoinHandle<usize> {
     thread::spawn(move || {
         let mut stream = loop {
@@ -476,6 +477,9 @@ fn spawn_fake_hook(
                 apply_count += 1;
                 let _ = apply_seen.send(());
                 let _ = release_apply.recv();
+                if !acknowledge {
+                    break;
+                }
                 json!({"id": id, "ok": true})
             };
             let mut text = serde_json::to_string(&response).expect("fake hook response JSON");
@@ -652,7 +656,7 @@ fn hot_reload_requires_running_and_does_not_queue_during_pause() {
 }
 
 #[test]
-fn hot_reload_reports_uncertain_when_state_changes_after_dispatch() {
+fn hot_reload_reports_uncertain_when_the_acknowledgement_is_lost() {
     let temp = TempDir::new("uncertain");
     let (program_path, app_dll) = build_debug_app(&temp);
     let program_path_string = program_path.to_string_lossy().into_owned();
@@ -680,7 +684,7 @@ fn hot_reload_reports_uncertain_when_state_changes_after_dispatch() {
     );
     let (apply_tx, apply_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel();
-    let hook = spawn_fake_hook(socket_path, apply_tx, release_rx);
+    let hook = spawn_fake_hook(socket_path, apply_tx, release_rx, false);
     let running = Arc::new(AtomicBool::new(true));
     let running_for_apply = Arc::clone(&running);
     let apply_session = Arc::clone(&session);
@@ -734,4 +738,65 @@ fn hot_reload_reports_uncertain_when_state_changes_after_dispatch() {
     session.cleanup_session(60);
     let apply_count = hook.join().expect("fake hook join");
     assert_eq!(apply_count, 1, "disabled retry must not dispatch another apply");
+}
+
+#[test]
+fn hot_reload_reports_applied_when_acknowledged_before_a_stop() {
+    let temp = TempDir::new("acknowledged");
+    let (program_path, app_dll) = build_debug_app(&temp);
+    let program_path_string = program_path.to_string_lossy().into_owned();
+    let baseline_text = fs::read_to_string(&program_path).unwrap();
+    let updated_text = baseline_text.replace("return \"V1\";", "return \"V2\";");
+    let hot_reload_dir = bundled_hot_reload_dir();
+    let session = Arc::new(HotReloadSession::new());
+    let env = session
+        .prepare_launch_environment(
+            60,
+            &hot_reload_dir,
+            &app_dll,
+            vec![HotReloadSourceFile::new(
+                program_path_string.clone(),
+                baseline_text,
+            )],
+        )
+        .expect("prepare uncertain session");
+    let socket_path = PathBuf::from(
+        env.iter()
+            .find(|variable| variable.key == "MINK_HOT_RELOAD_SOCKET")
+            .expect("socket env")
+            .value
+            .clone(),
+    );
+    let (apply_tx, apply_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let hook = spawn_fake_hook(socket_path, apply_tx, release_rx, true);
+    let running = Arc::new(AtomicBool::new(true));
+    let running_for_apply = Arc::clone(&running);
+    let apply_session = Arc::clone(&session);
+    let (result_tx, result_rx) = mpsc::channel();
+    let apply_thread = thread::spawn(move || {
+        let result = apply_session.apply_code_changes_checked(
+            60,
+            vec![HotReloadSourceFile::new(
+                program_path_string.clone(),
+                updated_text.clone(),
+            )],
+            None,
+            &move || running_for_apply.load(Ordering::SeqCst),
+        );
+        let _ = result_tx.send(result.clone());
+        result
+    });
+    if let Err(error) = apply_rx.recv_timeout(Duration::from_secs(20)) {
+        let early = result_rx.try_recv();
+        panic!("hook apply request not dispatched: {error}; result={early:?}");
+    }
+    running.store(false, Ordering::SeqCst);
+    let _ = release_tx.send(());
+    let result = apply_thread.join().expect("apply thread");
+    assert_eq!(result.outcome, HotReloadApplyOutcome::Applied, "{}", result.summary);
+    assert!(result.applied);
+    assert!(!result.requires_rebuild_and_restart);
+    session.cleanup_session(60);
+    assert_eq!(hook.join().expect("fake hook join"), 1);
 }

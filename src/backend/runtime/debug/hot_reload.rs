@@ -504,21 +504,11 @@ impl HotReloadSession {
                 .as_mut()
                 .expect("hook connection present")
                 .request(&apply_request);
-            if !is_running() {
-                return uncertain_result(session_id, entry);
-            }
+            // An acknowledged delta is applied even if the debuggee stops right
+            // after; only a lost acknowledgement leaves the outcome unknown.
             let response = match request_result {
                 Ok(value) => value,
-                Err(error) => {
-                    return failure_result(
-                        session_id,
-                        false,
-                        &format!(
-                            "Failed to send the Hot Reload delta to the running process: {error}. Rebuild and restart the target."
-                        ),
-                        true,
-                    );
-                }
+                Err(_) => return uncertain_result(session_id, entry),
             };
             if response.get("ok").and_then(Value::as_bool) != Some(true) {
                 let detail = response
@@ -535,9 +525,6 @@ impl HotReloadSession {
                 );
             }
             applied_any_delta = true;
-        }
-        if !is_running() {
-            return uncertain_result(session_id, entry);
         }
 
         entry.generation = entry.generation.saturating_add(1);
@@ -787,7 +774,7 @@ fn parse_delta_response(stdout_text: &str, stderr_text: &str) -> Result<Value, S
     ))
 }
 
-const UNCERTAIN_HOT_RELOAD_SUMMARY: &str = "The debug session state changed after the Hot Reload update was dispatched, so application is uncertain. No further Hot Reload will be attempted for this process; rebuild and restart the target.";
+const UNCERTAIN_HOT_RELOAD_SUMMARY: &str = "The Hot Reload update was dispatched but could not be confirmed, so application is uncertain. No further Hot Reload will be attempted for this process; rebuild and restart the target.";
 
 pub(crate) fn not_prepared_result(session_id: u64) -> HotReloadApplyResult {
     failure_result(
