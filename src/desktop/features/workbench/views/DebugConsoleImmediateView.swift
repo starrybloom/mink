@@ -4,6 +4,8 @@ import SwiftUI
 
 /// Pure formatting and gating helpers for the Debug Console & Immediate Window (#824).
 public enum DebugConsoleSupport {
+    public static let timestampColumnWidth: CGFloat = 88
+
     public static let allCategories: [DebugConsoleCategory] = [
         .stdout,
         .stderr,
@@ -348,8 +350,11 @@ public struct DebugConsoleImmediateView: View {
 
                 Text(DebugConsoleSupport.formatTimestamp(milliseconds: entry.timestampMs))
                     .font(MinkTypography.font(size: 11, weight: .regular, family: .monospaced))
+                    .monospacedDigit()
+                    .lineLimit(1)
                     .foregroundStyle(MinkPalette.gutter.color)
-                    .frame(width: 78, alignment: .leading)
+                    .frame(width: DebugConsoleSupport.timestampColumnWidth, alignment: .leading)
+                    .accessibilityIdentifier("debug.console.entry.\(entry.seq).timestamp")
 
                 Text(entry.categoryLabel)
                     .font(MinkTypography.font(for: .badge))
@@ -412,53 +417,86 @@ public struct DebugConsoleImmediateView: View {
     }
 
     private func inlineObjectChildRow(_ row: DebugVariableTreeRow) -> some View {
-        HStack(spacing: 6) {
-            if row.isExpanding {
-                ProgressView()
-                    .controlSize(.mini)
-                    .frame(width: 12, height: 12)
-            } else if row.canExpand {
-                Button {
-                    if row.isExpanded {
-                        controller.collapseVariable(reference: row.node.variablesReference)
-                    } else {
-                        controller.expandVariable(reference: row.node.variablesReference, ancestors: row.ancestors)
+        let formattedValue = DebugValueFormatting.formatDisplayValue(
+            raw: row.node.value,
+            typeName: row.node.typeName,
+            hexadecimal: controller.hexadecimalDisplay
+        )
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6) {
+                if row.isExpanding {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .frame(width: 12, height: 12)
+                } else if row.canExpand {
+                    Button {
+                        if row.isExpanded {
+                            controller.collapseVariable(reference: row.node.variablesReference)
+                        } else {
+                            controller.expandVariable(reference: row.node.variablesReference, ancestors: row.ancestors)
+                        }
+                    } label: {
+                        MinkIcon(
+                            row.isExpanded ? .chevronDown : .chevronRight,
+                            size: 10,
+                            tint: MinkPalette.sub.color
+                        )
+                        .frame(width: 12, height: 12)
                     }
-                } label: {
-                    MinkIcon(
-                        row.isExpanded ? .chevronDown : .chevronRight,
-                        size: 10,
-                        tint: MinkPalette.sub.color
-                    )
-                    .frame(width: 12, height: 12)
+                    .buttonStyle(.plain)
+                } else {
+                    Color.clear.frame(width: 12, height: 12)
                 }
-                .buttonStyle(.plain)
-            } else {
-                Color.clear.frame(width: 12, height: 12)
-            }
 
-            Text(row.node.name)
-                .font(MinkTypography.font(size: 12, weight: .medium, family: .monospaced))
-                .foregroundStyle(MinkPalette.symbol.color)
-            Text("=")
-                .font(MinkTypography.font(size: 12, weight: .regular, family: .monospaced))
-                .foregroundStyle(MinkPalette.muted.color)
-            Text(row.node.value)
-                .font(MinkTypography.font(size: 12, weight: .regular, family: .monospaced))
-                .foregroundStyle(MinkPalette.code.color)
-                .lineLimit(1)
-                .truncationMode(.tail)
-            if !row.node.typeName.isEmpty {
-                Text("(\(row.node.typeName))")
-                    .font(MinkTypography.font(size: 11, weight: .regular, family: .monospaced))
-                    .foregroundStyle(MinkPalette.type.color)
+                Text(row.node.name)
+                    .font(MinkTypography.font(size: 12, weight: .medium, family: .monospaced))
+                    .foregroundStyle(MinkPalette.symbol.color)
+                Text("=")
+                    .font(MinkTypography.font(size: 12, weight: .regular, family: .monospaced))
+                    .foregroundStyle(MinkPalette.muted.color)
+                Text(formattedValue)
+                    .font(MinkTypography.font(size: 12, weight: .regular, family: .monospaced))
+                    .foregroundStyle(MinkPalette.code.color)
                     .lineLimit(1)
+                    .truncationMode(.tail)
+                if !row.node.typeName.isEmpty {
+                    Text("(\(row.node.typeName))")
+                        .font(MinkTypography.font(size: 11, weight: .regular, family: .monospaced))
+                        .foregroundStyle(MinkPalette.type.color)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
             }
-            Spacer(minLength: 4)
+            .padding(.leading, 36 + CGFloat(row.depth) * 14)
+            .padding(.trailing, 10)
+            .padding(.vertical, 2)
+            .contextMenu {
+                DebugVariableRowContextMenu(
+                    row: row,
+                    canEdit: false,
+                    allowsAddWatch: !controller.isHistoricalMode,
+                    hexadecimalDisplay: controller.hexadecimalDisplay,
+                    onInspectVisualizer: { controller.openVisualizer(for: $0) },
+                    onAddWatch: { controller.addWatch($0) },
+                    onCopy: DebugVariableTreeSupport.copyToPasteboard,
+                    onToggleHexadecimalDisplay: { controller.hexadecimalDisplay.toggle() },
+                    onSetValue: nil,
+                    onQuickWatch: { controller.openQuickWatch(expression: $0) },
+                    objectIDLimitation: controller.objectIDLimitation
+                )
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("\(row.node.name), \(DebugVariableTreeSupport.accessibilityValueDescription(for: row.node))")
+            .accessibilityIdentifier("debug.console.child.\(row.id)")
+
+            if let expansionError = row.expansionError, !expansionError.isEmpty {
+                DebugVariableInlineErrorView(
+                    message: expansionError,
+                    depth: row.depth + 1,
+                    identifier: "debug.console.childExpandError.\(row.node.name)"
+                )
+            }
         }
-        .padding(.leading, 36 + CGFloat(row.depth) * 14)
-        .padding(.trailing, 10)
-        .padding(.vertical, 2)
     }
 
     // MARK: - Immediate Prompt

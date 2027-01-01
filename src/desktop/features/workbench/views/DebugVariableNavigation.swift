@@ -18,6 +18,7 @@ final class DebugVariableNavigation {
     var matches: [String] = []
     var searching = false
     var completed = false
+    var limitMessage: String?
     var focusSearch = 0
     var focusGrid = 0
     var step = 0
@@ -31,6 +32,18 @@ final class DebugVariableNavigation {
         selected = nil
         searching = false
         completed = false
+        limitMessage = nil
+    }
+
+    func cancelSearch() {
+        task?.cancel()
+        task = nil
+        matches = []
+        scrollTarget = nil
+        selected = nil
+        searching = false
+        completed = false
+        limitMessage = nil
     }
 
     func expansionsChanged(from old: [UInt64: [DebugVariableNode]], to new: [UInt64: [DebugVariableNode]]) {
@@ -45,17 +58,24 @@ final class DebugVariableNavigation {
             return
         }
         searching = true
+        limitMessage = nil
         task = Task { await find(roots: roots, controller: controller, backwards: backwards) }
     }
 
     func find(roots: [DebugVariableNode], controller: DebugController, backwards: Bool) async {
-        let ids = await controller.searchVariables(roots, query: query.trimmingCharacters(in: .whitespacesAndNewlines), depth: depth)
+        limitMessage = nil
+        let outcome = await controller.searchVariablesWithOutcome(
+            roots,
+            query: query.trimmingCharacters(in: .whitespacesAndNewlines),
+            depth: depth
+        )
         guard !Task.isCancelled else { return }
         searching = false
-        guard let ids else { return }
-        matches = ids
+        guard let outcome else { return }
+        matches = outcome.matches
+        limitMessage = outcome.limitMessage
         completed = true
-        selected = backwards ? ids.last : ids.first
+        selected = backwards ? matches.last : matches.first
         scrollTarget = selected
     }
 
@@ -100,20 +120,35 @@ struct DebugVariableSearchBar: View {
             MinkIcon(.search, size: 11, tint: MinkPalette.muted.color).accessibilityHidden(true)
             TextField("Search \(title)…", text: $navigation.query)
                 .textFieldStyle(.plain)
+                .font(MinkTypography.font(for: .meta))
+                .foregroundStyle(MinkPalette.ink.color)
                 .focused($focused)
                 .onSubmit { submit(NSEvent.modifierFlags.contains(.shift)) }
                 .onExitCommand { navigation.query = "" }
                 .frame(minWidth: 48, idealWidth: 124, maxWidth: 200)
                 .accessibilityIdentifier("\(prefix).filter")
             if navigation.searching {
-                ProgressView().controlSize(.mini)
+                ProgressView()
+                    .controlSize(.mini)
+                    .tint(MinkPalette.accent.color)
+                Button("Cancel") { navigation.cancelSearch() }
+                    .font(MinkTypography.font(for: .badge))
+                    .foregroundStyle(MinkPalette.link.color)
+                    .accessibilityLabel("Cancel search")
+                    .accessibilityIdentifier("\(prefix).searchCancel")
             } else if navigation.completed {
                 let index = navigation.matches.firstIndex(of: navigation.selected ?? "")
-                Text("\(index.map { $0 + 1 } ?? 0)/\(navigation.matches.count)").monospacedDigit().fixedSize()
+                Text("\(index.map { $0 + 1 } ?? 0)/\(navigation.matches.count)")
+                    .monospacedDigit()
+                    .foregroundStyle(MinkPalette.sub.color)
+                    .fixedSize()
             }
             if !navigation.query.isEmpty {
-                Button { navigation.query = "" } label: { Image(systemName: "xmark") }
-                    .accessibilityLabel("Clear search")
+                Button { navigation.query = "" } label: {
+                    MinkIcon(.x, size: 10, tint: MinkPalette.sub.color)
+                }
+                .accessibilityLabel("Clear search")
+                .accessibilityIdentifier("\(prefix).searchClear")
             }
         }
         .padding(.horizontal, 5).frame(height: 20)
@@ -124,7 +159,8 @@ struct DebugVariableSearchBar: View {
     private var arrows: some View {
         ForEach([true, false], id: \.self) { backwards in
             Button { submit(backwards) } label: {
-                Image(systemName: backwards ? "arrow.up" : "arrow.down").frame(width: 16, height: 20)
+                MinkIcon(backwards ? .chevronUp : .chevronDown, size: 11, tint: MinkPalette.sub.color)
+                    .frame(width: 16, height: 20)
             }
             .disabled(navigation.query.isEmpty || navigation.searching)
             .help(backwards ? "Previous match (Shift+F3)" : "Next match (F3)")
@@ -137,7 +173,11 @@ struct DebugVariableSearchBar: View {
             Picker("Search depth", selection: $navigation.depth) {
                 ForEach(1...10, id: \.self) { Text("\($0)").tag($0) }
             }.pickerStyle(.inline)
-        } label: { Text("Depth \(navigation.depth)").fixedSize() }
+        } label: {
+            Text("Depth \(navigation.depth)")
+                .foregroundStyle(MinkPalette.sub.color)
+                .fixedSize()
+        }
         .menuStyle(.borderlessButton).fixedSize()
         .help("Search depth (1 searches top-level variables only)")
     }
@@ -147,6 +187,14 @@ struct DebugVariableSearchBar: View {
             field
             arrows
             depthMenu
+            if let limitMessage = navigation.limitMessage {
+                Text(limitMessage)
+                    .font(MinkTypography.font(size: 10.5, weight: .medium, family: .ui))
+                    .foregroundStyle(MinkPalette.warn.color)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .accessibilityIdentifier("\(prefix).searchLimit")
+            }
         }
         .font(.system(size: 11)).buttonStyle(.plain)
         .onChange(of: navigation.focusSearch) { _, _ in focused = true }

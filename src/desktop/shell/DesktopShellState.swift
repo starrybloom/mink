@@ -3520,7 +3520,9 @@ public final class DesktopShellState {
     }
 
     public func openQuickWatchAtCaret() {
-        workbenchViewModel.debugController.openQuickWatch(expression: activeDebugExpression())
+        let debug = workbenchViewModel.debugController
+        let expression = debug.variableGridQuickWatchExpression ?? activeDebugExpression()
+        debug.openQuickWatch(expression: expression)
     }
 
     public func applyHotReloadChanges() {

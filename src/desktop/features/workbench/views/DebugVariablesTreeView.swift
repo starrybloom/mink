@@ -159,7 +159,18 @@ struct DebugVariableGrid<Rows: View>: View {
     let collapse: (UInt64) -> Void
     let edit: (DebugVariableTreeRow) -> Void
     var remove: ((DebugVariableTreeRow) -> Void)? = nil
+    var quickWatch: ((DebugVariableTreeRow) -> Void)? = nil
+    var onQuickWatchTargetChange: ((String?) -> Void)? = nil
     @FocusState private var focused: Bool
+
+    private func notifyQuickWatchTarget() {
+        guard focused,
+              let row = items.first(where: { $0.id == navigation.selected }) else {
+            onQuickWatchTargetChange?(nil)
+            return
+        }
+        onQuickWatchTargetChange?(DebugVariableTreeSupport.copyableExpression(for: row.node))
+    }
 
     private func key(_ press: KeyPress) -> KeyPress.Result {
         guard focused else { return .ignored }
@@ -177,6 +188,10 @@ struct DebugVariableGrid<Rows: View>: View {
         let row = items[i]
         if press.key == "c", press.modifiers == .command, index != nil {
             DebugVariableTreeSupport.copyToPasteboard(row.node.value)
+            return .handled
+        }
+        if press.key == KeyEquivalent("\u{f70c}"), press.modifiers == [.shift] {
+            if index != nil { quickWatch?(row) }
             return .handled
         }
         guard press.modifiers.intersection([.command, .shift, .control, .option]).isEmpty else { return .ignored }
@@ -244,6 +259,10 @@ struct DebugVariableGrid<Rows: View>: View {
                 .focusEffectDisabled()
                 .focused($focused)
                 .onChange(of: navigation.focusGrid) { focused = true }
+                .onChange(of: focused) { _, _ in notifyQuickWatchTarget() }
+                .onChange(of: navigation.selected) { _, _ in notifyQuickWatchTarget() }
+                .onChange(of: items) { _, _ in notifyQuickWatchTarget() }
+                .onDisappear { onQuickWatchTargetChange?(nil) }
                 .onKeyPress(action: key)
                 .accessibilityIdentifier(identifier)
             }
@@ -345,6 +364,93 @@ struct DebugVariableSearch {
     }
 }
 
+/// Shared variable-row context menu used by debugger grids and Console object children (#863).
+struct DebugVariableRowContextMenu: View {
+    let row: DebugVariableTreeRow
+    let canEdit: Bool
+    let allowsAddWatch: Bool
+    let hexadecimalDisplay: Bool
+    let onInspectVisualizer: ((DebugVariableNode) -> Void)?
+    let onAddWatch: ((String) -> Void)?
+    let onCopy: (String) -> Void
+    let onToggleHexadecimalDisplay: (() -> Void)?
+    let onSetValue: (() -> Void)?
+    let onQuickWatch: ((String) -> Void)?
+    var objectIDLimitation: String = ""
+
+    @ViewBuilder
+    var body: some View {
+        let expression = DebugVariableTreeSupport.copyableExpression(for: row.node)
+        if let onInspectVisualizer,
+           let kind = DebugVisualizerSupport.kind(
+               forValue: row.node.value,
+               typeName: row.node.typeName,
+               variablesReference: row.node.variablesReference,
+               hasChildren: row.node.hasChildren
+           ) {
+            Button(kind.actionLabel) {
+                onInspectVisualizer(row.node)
+            }
+            Divider()
+        }
+        if let onAddWatch, allowsAddWatch {
+            Button("Add Watch") {
+                onAddWatch(expression)
+            }
+        }
+        if let onQuickWatch {
+            Button("QuickWatch…") {
+                onQuickWatch(expression)
+            }
+        }
+        Button("Copy Value") {
+            onCopy(row.node.value)
+        }
+        Button("Copy Expression") {
+            onCopy(expression)
+        }
+        if let onToggleHexadecimalDisplay {
+            Divider()
+            Button(hexadecimalDisplay ? "✓ Hexadecimal Display" : "Hexadecimal Display") {
+                onToggleHexadecimalDisplay()
+            }
+        }
+        DebugObjectIDMenuItems(
+            limitation: objectIDLimitation,
+            variablesReference: row.node.variablesReference
+        )
+        if canEdit, let onSetValue {
+            Divider()
+            Button("Set Value…") {
+                onSetValue()
+            }
+        }
+    }
+}
+
+/// Shared inline variable expansion error view used by debugger grids and Console children (#863).
+struct DebugVariableInlineErrorView: View {
+    let message: String
+    let depth: Int
+    let identifier: String
+
+    var body: some View {
+        HStack(spacing: 6) {
+            MinkIcon(.triangleAlert, size: 12, tint: MinkPalette.fail.color)
+            Text(message)
+                .font(MinkTypography.font(for: .meta))
+                .foregroundStyle(MinkPalette.fail.color)
+                .lineLimit(2)
+            Spacer(minLength: 4)
+        }
+        .padding(.leading, 12 + CGFloat(depth) * 14)
+        .padding(.trailing, 8)
+        .padding(.vertical, 4)
+        .background(MinkPalette.fail.color.opacity(0.10))
+        .accessibilityIdentifier(identifier)
+    }
+}
+
 /// Reusable, lazy 3-column (`Name`, `Value`, `Type`) debugger variable tree grid
 /// shared by Autos, Locals, Watch children, QuickWatch, and Console object results (#124, #125).
 @MainActor
@@ -355,6 +461,7 @@ public struct DebugVariablesTreeView: View {
     public let expansionErrors: [UInt64: String]
     public let setVariableError: String?
     public let isReadOnly: Bool
+    public let allowsAddWatch: Bool
     public let accessibilityPrefix: String
     public let rootParentReference: UInt64
     public let filterQuery: String
@@ -364,6 +471,8 @@ public struct DebugVariablesTreeView: View {
     public let onCollapse: (UInt64) -> Void
     public let onSetValue: ((UInt64, String, String, @escaping @MainActor () -> Void) -> Void)?
     public let onAddWatch: ((String) -> Void)?
+    public let onQuickWatch: ((String) -> Void)?
+    public let onQuickWatchTargetChange: ((String?) -> Void)?
     public let onInspectVisualizer: ((DebugVariableNode) -> Void)?
     public let onToggleHexadecimalDisplay: (() -> Void)?
     public let objectIDLimitation: String
@@ -386,6 +495,7 @@ public struct DebugVariablesTreeView: View {
         expansionErrors: [UInt64: String],
         setVariableError: String? = nil,
         isReadOnly: Bool = false,
+        allowsAddWatch: Bool? = nil,
         accessibilityPrefix: String = "debug.variables",
         rootParentReference: UInt64 = 0,
         showsHeader: Bool = true,
@@ -395,6 +505,8 @@ public struct DebugVariablesTreeView: View {
         onCollapse: @escaping (UInt64) -> Void,
         onSetValue: ((UInt64, String, String, @escaping @MainActor () -> Void) -> Void)? = nil,
         onAddWatch: ((String) -> Void)? = nil,
+        onQuickWatch: ((String) -> Void)? = nil,
+        onQuickWatchTargetChange: ((String?) -> Void)? = nil,
         onInspectVisualizer: ((DebugVariableNode) -> Void)? = nil,
         onToggleHexadecimalDisplay: (() -> Void)? = nil,
         objectIDLimitation: String = "",
@@ -407,6 +519,7 @@ public struct DebugVariablesTreeView: View {
         self.expansionErrors = expansionErrors
         self.setVariableError = setVariableError
         self.isReadOnly = isReadOnly
+        self.allowsAddWatch = allowsAddWatch ?? !isReadOnly
         self.accessibilityPrefix = accessibilityPrefix
         self.rootParentReference = rootParentReference
         self.filterQuery = filterQuery
@@ -416,6 +529,8 @@ public struct DebugVariablesTreeView: View {
         self.onCollapse = onCollapse
         self.onSetValue = onSetValue
         self.onAddWatch = onAddWatch
+        self.onQuickWatch = onQuickWatch
+        self.onQuickWatchTargetChange = onQuickWatchTargetChange
         self.onInspectVisualizer = onInspectVisualizer
         self.onToggleHexadecimalDisplay = onToggleHexadecimalDisplay
         self.objectIDLimitation = objectIDLimitation
@@ -439,7 +554,11 @@ public struct DebugVariablesTreeView: View {
                           navigation: navigation, items: rows, expand: onExpand, collapse: onCollapse,
                           edit: { row in
                               if !isReadOnly && row.node.canSetValue && onSetValue != nil { beginInlineEdit(for: row) }
-                          }) { columns in
+                          },
+                          quickWatch: onQuickWatch.map { handler in
+                              { row in handler(DebugVariableTreeSupport.copyableExpression(for: row.node)) }
+                          },
+                          onQuickWatchTargetChange: onQuickWatchTargetChange) { columns in
             ForEach(rows) { row in
                 rowView(for: row, columns: columns)
             }
@@ -498,7 +617,19 @@ public struct DebugVariablesTreeView: View {
                 navigation.selectByClick(row.id)
             }
             .contextMenu {
-                contextMenuItems(for: row, canEdit: canEdit)
+                DebugVariableRowContextMenu(
+                    row: row,
+                    canEdit: canEdit,
+                    allowsAddWatch: allowsAddWatch,
+                    hexadecimalDisplay: hexadecimalDisplay,
+                    onInspectVisualizer: onInspectVisualizer,
+                    onAddWatch: onAddWatch,
+                    onCopy: onCopy,
+                    onToggleHexadecimalDisplay: onToggleHexadecimalDisplay,
+                    onSetValue: canEdit ? { beginInlineEdit(for: row) } : nil,
+                    onQuickWatch: onQuickWatch,
+                    objectIDLimitation: objectIDLimitation
+                )
             }
             .accessibilityElement(children: .combine)
             .accessibilityLabel("\(row.node.name), \(DebugVariableTreeSupport.accessibilityValueDescription(for: row.node))")
@@ -517,12 +648,10 @@ public struct DebugVariablesTreeView: View {
             }
 
             if let expansionError = row.expansionError, !expansionError.isEmpty {
-                inlineErrorRow(
+                DebugVariableInlineErrorView(
                     message: expansionError,
                     depth: row.depth + 1,
-                    identifier: "\(accessibilityPrefix).expandError.\(row.node.name)",
-                    dismissTitle: nil,
-                    onDismiss: nil
+                    identifier: "\(accessibilityPrefix).expandError.\(row.node.name)"
                 )
             }
         }
@@ -704,50 +833,6 @@ public struct DebugVariablesTreeView: View {
         .padding(.vertical, 4)
         .background(MinkPalette.fail.color.opacity(0.10))
         .accessibilityIdentifier(identifier)
-    }
-
-    @ViewBuilder
-    private func contextMenuItems(for row: DebugVariableTreeRow, canEdit: Bool) -> some View {
-        let expression = DebugVariableTreeSupport.copyableExpression(for: row.node)
-        if let onInspectVisualizer,
-           let kind = DebugVisualizerSupport.kind(
-               forValue: row.node.value,
-               typeName: row.node.typeName,
-               variablesReference: row.node.variablesReference,
-               hasChildren: row.node.hasChildren
-           ) {
-            Button(kind.actionLabel) {
-                onInspectVisualizer(row.node)
-            }
-            Divider()
-        }
-        if let onAddWatch, !isReadOnly {
-            Button("Add Watch") {
-                onAddWatch(expression)
-            }
-        }
-        Button("Copy Value") {
-            onCopy(row.node.value)
-        }
-        Button("Copy Expression") {
-            onCopy(expression)
-        }
-        if let onToggleHexadecimalDisplay {
-            Divider()
-            Button(hexadecimalDisplay ? "✓ Hexadecimal Display" : "Hexadecimal Display") {
-                onToggleHexadecimalDisplay()
-            }
-        }
-        DebugObjectIDMenuItems(
-            limitation: objectIDLimitation,
-            variablesReference: row.node.variablesReference
-        )
-        if canEdit {
-            Divider()
-            Button("Set Value…") {
-                beginInlineEdit(for: row)
-            }
-        }
     }
 
     private func beginInlineEdit(for row: DebugVariableTreeRow) {

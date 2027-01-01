@@ -2,6 +2,17 @@ import Accessibility
 import Foundation
 import Observation
 
+/// Outcome of a nested variable search, including whether a safety budget stopped it (#866).
+public struct DebugVariableSearchOutcome: Sendable, Equatable {
+    public let matches: [String]
+    public let limitMessage: String?
+
+    public init(matches: [String], limitMessage: String? = nil) {
+        self.matches = matches
+        self.limitMessage = limitMessage
+    }
+}
+
 /// Owns the native debugger workbench state for one workspace visit
 /// (Milestone #19): adapter/session lifecycle, multi-session isolation,
 /// execution control, breakpoints, exception settings/helper, inspection,
@@ -340,6 +351,13 @@ public final class DebugController {
 
     public var hexadecimalDisplay: Bool = false
     public private(set) var activeVisualizerRequest: DebugVisualizerRequest?
+    /// Expression of the focused variable-grid row for QuickWatch (`Shift+F9`).
+    @ObservationIgnored public private(set) var variableGridQuickWatchExpression: String?
+
+    public func setVariableGridQuickWatchExpression(_ expression: String?) {
+        let trimmed = expression?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        variableGridQuickWatchExpression = trimmed.isEmpty ? nil : trimmed
+    }
 
     public private(set) var watches: [DebugWatchEntry] = []
     public private(set) var isQuickWatchOpen: Bool = false
@@ -2677,8 +2695,19 @@ public final class DebugController {
 
     // MARK: - Variables
 
+    public static let variableSearchExpandBudget = 200
+    public static let variableSearchNodeBudget = 2_000
+
     // Keep speculative expansions private until the search has a matching path.
     func searchVariables(_ roots: [DebugVariableNode], query: String, depth: Int) async -> [String]? {
+        await searchVariablesWithOutcome(roots, query: query, depth: depth)?.matches
+    }
+
+    func searchVariablesWithOutcome(
+        _ roots: [DebugVariableNode],
+        query: String,
+        depth: Int
+    ) async -> DebugVariableSearchOutcome? {
         let context = currentLiveStopContext()
         let revision = frameRevision
         let generation = attachGeneration
@@ -2688,18 +2717,41 @@ public final class DebugController {
         }
         let search = DebugVariableSearch(query: query, hexadecimal: hexadecimalDisplay, expanded: [:])
         var children = expandedVariableChildren
-        if let context, let backend, depth > 1 {
+        var limitMessage: String?
+        var nodesVisited = 0
+        var countedRefs = Set<UInt64>()
+        func consumeNodes(_ count: Int) -> Bool {
+            guard count > 0 else { return true }
+            if nodesVisited + count > Self.variableSearchNodeBudget {
+                nodesVisited = Self.variableSearchNodeBudget
+                limitMessage = "Search limit reached (2,000 nodes)."
+                return false
+            }
+            nodesVisited += count
+            return true
+        }
+        _ = consumeNodes(roots.count)
+        if limitMessage == nil, let context, let backend, depth > 1 {
             var level = [(roots, [UInt64]())]
             var visited = Set<UInt64>()
-            for _ in 1..<depth {
+            var expandCalls = 0
+            searchLoop: for _ in 1..<depth {
                 var next = [([DebugVariableNode], [UInt64])]()
                 for (nodes, ancestors) in level {
                     for node in nodes where node.hasChildren {
+                        if limitMessage != nil { break searchLoop }
                         let ref = node.variablesReference
                         guard ref != 0, visited.insert(ref).inserted else { continue }
+                        if node.id.hasPrefix("raw:") || node.id.hasPrefix("more:") { continue }
+                        let isSkippedGroup = node.name == "Non-Public members" || node.name == "Static members"
+                        if isSkippedGroup, children[ref] == nil { continue }
                         if children[ref] == nil {
                             guard valid() else { return nil }
-                            guard !node.id.hasPrefix("raw:"), !node.id.hasPrefix("more:") else { continue }
+                            guard expandCalls < Self.variableSearchExpandBudget else {
+                                limitMessage = "Search limit reached (200 expansions)."
+                                break searchLoop
+                            }
+                            expandCalls += 1
                             let result = await withCheckedContinuation { continuation in
                                 backend.callExecutor.run(.inspection(context.sessionID), {
                                     backend.expandVariable(sessionID: context.sessionID, stopGeneration: context.stopGeneration,
@@ -2709,7 +2761,11 @@ public final class DebugController {
                             guard valid() else { return nil }
                             if result.count == 1, let only = result.first, only.errorMessage != nil,
                                !only.hasChildren, only.variablesReference == 0 { continue }
+                            guard consumeNodes(result.count) else { break searchLoop }
                             children[ref] = result
+                            countedRefs.insert(ref)
+                        } else if countedRefs.insert(ref).inserted {
+                            guard consumeNodes(children[ref]?.count ?? 0) else { break searchLoop }
                         }
                         if let nodes = children[ref] { next.append((nodes, ancestors + [ref])) }
                     }
@@ -2729,7 +2785,7 @@ public final class DebugController {
             expandedVariableChildren[ref] = children[ref]
             variableExpansionErrors.removeValue(forKey: ref)
         }
-        return hits.map(\.id)
+        return DebugVariableSearchOutcome(matches: hits.map(\.id), limitMessage: limitMessage)
     }
 
     public func expandVariable(reference: UInt64, ancestors: [UInt64]) {
@@ -3019,6 +3075,7 @@ public final class DebugController {
         isQuickWatchOpen = false
         quickWatchExpression = ""
         quickWatchResult = nil
+        variableGridQuickWatchExpression = nil
     }
 
     // MARK: - Value Visualizers (Text/JSON/XML & IEnumerable Collection Table)
@@ -3241,6 +3298,11 @@ public final class DebugController {
         }
         pendingImmediateSessionIDs.insert(context.sessionID)
         immediatePromptError = nil
+        if immediateHistory.last != trimmed {
+            immediateHistory.append(trimmed)
+        }
+        let history = immediateHistory
+        updateCache(context.sessionID) { $0.immediateHistory = history }
         perform(.inspection(context.sessionID), {
             $0.evaluateImmediate(
                 sessionID: context.sessionID,
@@ -3265,11 +3327,6 @@ public final class DebugController {
             controller.immediateInput = ""
             controller.immediatePromptError = nil
             controller.immediateHistoryIndex = nil
-            if controller.immediateHistory.last != trimmed {
-                controller.immediateHistory.append(trimmed)
-            }
-            let history = controller.immediateHistory
-            controller.updateCache(context.sessionID) { $0.immediateHistory = history }
         }
     }
 
