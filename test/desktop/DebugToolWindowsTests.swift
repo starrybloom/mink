@@ -835,7 +835,7 @@ struct DebugToolWindowsTests {
     @Test("Copy All Frames stays empty after resume when a late call-stack response arrives and does not fetch")
     func callStackCopyAllFramesIgnoresLateResponseAfterResume() async {
         let backend = MockDebugBackend()
-        backend.setPrefersAsyncBlockingCalls(true)
+        backend.useQueuedCallExecutor()
         let gate = DispatchSemaphore(value: 0)
         let lateFrame = DebugStackFrame(
             stopGeneration: 3,

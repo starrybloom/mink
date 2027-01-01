@@ -678,12 +678,11 @@ private struct DebugCompactVariableRowItemView: View {
     }
 
     private func commitEdit() {
-        let updated = controller.setVariableValue(
+        controller.setVariableValue(
             parentReference: parentReference,
             name: node.name,
             value: draftValue
-        )
-        if updated != nil {
+        ) {
             isEditing = false
         }
     }
@@ -1360,12 +1359,11 @@ public struct DebugDataTipPopoverView: View {
     }
 
     private func commitRootValueEdit() {
-        let updated = controller.setVariableValue(
+        controller.setVariableValue(
             parentReference: 0,
             name: result.expression,
             value: editDraftValue
-        )
-        if updated != nil {
+        ) {
             isEditingValue = false
         }
     }

@@ -55,7 +55,7 @@ public final class DebugController {
                 historicalSnapshotLimit = clamped
                 return
             }
-            backend?.setHistoricalBudget(limit: UInt32(clamped))
+            perform(.workspace, { $0.setHistoricalBudget(limit: UInt32(clamped)) })
         }
     }
     public var defaultLaunchRequest: DebugLaunchRequest?
@@ -328,7 +328,7 @@ public final class DebugController {
 
     public var isImmediatePromptEnabled: Bool {
         guard !isHistoricalMode, let session = activeSession else { return false }
-        return session.stage == .paused
+        return session.stage == .paused && !pendingImmediateSessionIDs.contains(session.sessionId)
     }
 
     // MARK: - PerfTips (#253)
@@ -352,7 +352,7 @@ public final class DebugController {
     public var timelineSearchQuery: String = "" {
         didSet {
             guard oldValue != timelineSearchQuery, !suppressDiagnosticRefresh else { return }
-            refreshTimeline()
+            scheduleTimelineFilter()
         }
     }
     public private(set) var selectedTimelineEventID: UInt64?
@@ -443,6 +443,19 @@ public final class DebugController {
     @ObservationIgnored private var expandedRoots: (session: UInt64, method: String, names: Set<String>)?
     @ObservationIgnored private var loadedInspectionStop: InspectionStop?
     @ObservationIgnored private var hoverDataTipGeneration: UInt64 = 0
+    @ObservationIgnored private var watchRevision: UInt64 = 0
+    @ObservationIgnored private var sessionSelectionRevision: UInt64 = 0
+    @ObservationIgnored private var isScanningProcesses = false
+    @ObservationIgnored private var needsProcessRescan = false
+    @ObservationIgnored private var timelineFilterTask: Task<Void, Never>?
+    private var pendingImmediateSessionIDs: Set<UInt64> = []
+
+    /// Lets a completion tell whether it was deferred past the call that issued it.
+    private final class CallProgress {
+        var returned = false
+        var node: DebugVariableNode?
+        var started = true
+    }
 
     @ObservationIgnored private var suppressDiagnosticRefresh = false
     @ObservationIgnored private var suppressCPUProfileRefresh = false
@@ -478,6 +491,22 @@ public final class DebugController {
     @ObservationIgnored private var lastReportedRunState = ReportedRunState(sessionID: nil, stage: nil)
 
     public init() {}
+
+    // MARK: - Backend calls
+
+    /// Runs a backend call off the main actor. Results from a replaced backend are dropped.
+    private func perform<Value: Sendable>(
+        _ lane: DebugCallLane,
+        _ work: @escaping @Sendable (any DebugBackend) -> Value,
+        then apply: @escaping @MainActor (DebugController, Value) -> Void = { _, _ in }
+    ) {
+        guard let backend else { return }
+        let generation = attachGeneration
+        backend.callExecutor.run(lane, { work(backend) }) { [weak self] value in
+            guard let self, self.attachGeneration == generation else { return }
+            apply(self, value)
+        }
+    }
 
     // MARK: - Helpers
 
@@ -549,18 +578,24 @@ public final class DebugController {
                 self.handleBackendEvent(event)
             }
         }
-        self.breakpoints = backend.listBreakpoints(search: nil)
         self.breakpointWarningMessage = nil
-        self.exceptionRules = backend.listExceptionRules(search: nil)
-        self.exceptionCapabilities = backend.exceptionCapabilities(sessionID: nil)
-        self.watches = backend.listWatches(sessionID: nil, stopGeneration: nil, frameID: nil)
-        self.pinnedDataTips = backend.listPinnedDatatips(
-            sessionID: nil,
-            stopGeneration: nil,
-            frameID: nil,
-            currentFile: nil
-        )
-        backend.setHistoricalBudget(limit: UInt32(Self.clampHistoricalSnapshotLimit(historicalSnapshotLimit)))
+        let budget = UInt32(Self.clampHistoricalSnapshotLimit(historicalSnapshotLimit))
+        perform(.workspace, { backend in
+            backend.setHistoricalBudget(limit: budget)
+            return (
+                backend.listBreakpoints(search: nil),
+                backend.listExceptionRules(search: nil),
+                backend.exceptionCapabilities(sessionID: nil),
+                backend.listWatches(sessionID: nil, stopGeneration: nil, frameID: nil),
+                backend.listPinnedDatatips(sessionID: nil, stopGeneration: nil, frameID: nil, currentFile: nil)
+            )
+        }) { controller, loaded in
+            controller.breakpoints = loaded.0
+            controller.exceptionRules = loaded.1
+            if controller.exceptionCapabilities == nil { controller.exceptionCapabilities = loaded.2 }
+            controller.watches = loaded.3
+            controller.pinnedDataTips = loaded.4
+        }
         isResettingState = false
         notifyRunStateIfChanged()
     }
@@ -649,6 +684,10 @@ public final class DebugController {
         defaultLaunchRequest = nil
         loadedInspectionStop = nil
         activeVisualizerRequest = nil
+        pendingImmediateSessionIDs.removeAll()
+        isScanningProcesses = false
+        needsProcessRescan = false
+        timelineFilterTask?.cancel()
         dismissQuickWatch()
         isResettingState = false
         if hadActiveSession {
@@ -659,13 +698,14 @@ public final class DebugController {
 
     @discardableResult
     public func resolveAdapter() -> DebugAdapterResolution? {
-        guard let backend else {
+        guard backend != nil else {
             adapterResolution = nil
             return nil
         }
-        let resolution = backend.resolveAdapter(bundledDebuggerDir: nil, bundledHotReloadDir: nil)
-        adapterResolution = resolution
-        return resolution
+        perform(.workspace, { $0.resolveAdapter(bundledDebuggerDir: nil, bundledHotReloadDir: nil) }) {
+            $0.adapterResolution = $1
+        }
+        return adapterResolution
     }
 
     // MARK: - Backend events
@@ -921,28 +961,36 @@ public final class DebugController {
         suppressMemoryRecompare = false
 
         if snapshot.stage == .paused {
-            if restoreHistoricalFromBackend, let backend {
-                historicalNavigationState = backend.historicalNavigationState(sessionID: sessionID)
-                if let nav = historicalNavigationState,
-                   let index = nav.activeSnapshotIndex {
-                    let snapshots = backend.listHistoricalSnapshots(sessionID: sessionID)
-                    if Int(index) < snapshots.count {
-                        applyHistoricalSnapshot(snapshots[Int(index)], refreshNavigation: false)
-                    } else {
-                        loadInspectionForActiveSession(preserveSelection: false)
+            if restoreHistoricalFromBackend, backend != nil {
+                let stopGeneration = snapshot.stopGeneration
+                perform(.inspection(sessionID), { backend in
+                    let navigation = backend.historicalNavigationState(sessionID: sessionID)
+                    var historical: DebugHistoricalSnapshot?
+                    if let index = navigation.activeSnapshotIndex {
+                        let snapshots = backend.listHistoricalSnapshots(sessionID: sessionID)
+                        if Int(index) < snapshots.count { historical = snapshots[Int(index)] }
                     }
-                } else {
-                    loadInspectionForActiveSession(preserveSelection: false)
+                    return (navigation, historical)
+                }) { controller, loaded in
+                    guard controller.activeSessionID == sessionID,
+                          controller.activeSession?.stopGeneration == stopGeneration else { return }
+                    controller.historicalNavigationState = loaded.0
+                    if let historical = loaded.1 {
+                        controller.applyHistoricalSnapshot(historical, refreshNavigation: false)
+                    } else {
+                        controller.loadInspectionForActiveSession(preserveSelection: false)
+                    }
                 }
             } else {
                 loadInspectionForActiveSession(preserveSelection: false)
             }
-        } else if let backend {
-            historicalNavigationState = backend.historicalNavigationState(sessionID: sessionID)
-            clearLiveInspectionState()
         } else {
             historicalNavigationState = nil
             clearLiveInspectionState()
+            perform(.inspection(sessionID), { $0.historicalNavigationState(sessionID: sessionID) }) {
+                guard $0.activeSessionID == sessionID else { return }
+                $0.historicalNavigationState = $1
+            }
         }
 
         if refreshDiagnostics && backend != nil {
@@ -976,7 +1024,13 @@ public final class DebugController {
     }
 
     public func selectSession(sessionID: UInt64) {
-        guard let backend else {
+        selectSession(sessionID: sessionID, then: {})
+    }
+
+    private func selectSession(sessionID: UInt64, then completion: @escaping @MainActor () -> Void) {
+        sessionSelectionRevision &+= 1
+        let revision = sessionSelectionRevision
+        guard backend != nil else {
             if let existing = sessions.first(where: { $0.sessionId == sessionID }) {
                 var cleared = existing
                 cleared.hasUnseenBackgroundStop = false
@@ -988,40 +1042,53 @@ public final class DebugController {
                     refreshDiagnostics: false
                 )
                 notifyRunStateIfChanged()
+                completion()
             }
             return
         }
-        guard let selected = backend.selectSession(sessionID: sessionID)
-                ?? sessions.first(where: { $0.sessionId == sessionID }) else {
-            return
+        perform(.workspace, { $0.selectSession(sessionID: sessionID) }) { controller, fetched in
+            guard controller.sessionSelectionRevision == revision,
+                  let selected = fetched ?? controller.sessions.first(where: { $0.sessionId == sessionID }) else {
+                return
+            }
+            var cleared = selected
+            cleared.hasUnseenBackgroundStop = false
+            controller.upsertSession(cleared)
+            controller.activateSessionState(
+                cleared,
+                restoreHistoricalFromBackend: cleared.stage == .paused,
+                queryConsoleFromBackend: true,
+                refreshDiagnostics: true
+            )
+            controller.notifyRunStateIfChanged()
+            completion()
         }
-        var cleared = selected
-        cleared.hasUnseenBackgroundStop = false
-        upsertSession(cleared)
-        activateSessionState(
-            cleared,
-            restoreHistoricalFromBackend: cleared.stage == .paused,
-            queryConsoleFromBackend: true,
-            refreshDiagnostics: true
-        )
-        notifyRunStateIfChanged()
     }
 
     private func restoreConsoleAndHistory(for sessionID: UInt64, queryConsoleFromBackend: Bool) {
-        if queryConsoleFromBackend, let backend {
-            let entries = backend.queryConsole(sessionID: sessionID, categories: [], search: nil)
-            mergeConsoleEntries(sessionID: sessionID, queried: entries)
-        } else {
-            consoleEntries = consoleBySession[sessionID] ?? []
-        }
-        let backendHistory = backend?.consoleHistory(sessionID: sessionID) ?? []
-        var merged = immediateHistoryBySession[sessionID] ?? []
-        for command in backendHistory where !merged.contains(command) {
-            merged.append(command)
-        }
-        immediateHistoryBySession[sessionID] = merged
-        immediateHistory = merged
+        consoleEntries = consoleBySession[sessionID] ?? []
+        immediateHistory = immediateHistoryBySession[sessionID] ?? []
         immediateHistoryIndex = nil
+        perform(.workspace, { backend in
+            (
+                queryConsoleFromBackend
+                    ? backend.queryConsole(sessionID: sessionID, categories: [], search: nil)
+                    : [],
+                backend.consoleHistory(sessionID: sessionID)
+            )
+        }) { controller, loaded in
+            if queryConsoleFromBackend {
+                controller.mergeConsoleEntries(sessionID: sessionID, queried: loaded.0)
+            }
+            var merged = controller.immediateHistoryBySession[sessionID] ?? []
+            for command in loaded.1 where !merged.contains(command) {
+                merged.append(command)
+            }
+            controller.immediateHistoryBySession[sessionID] = merged
+            if controller.activeSessionID == sessionID {
+                controller.immediateHistory = merged
+            }
+        }
     }
 
     private func restoreHotReloadState(for sessionID: UInt64) {
@@ -1100,35 +1167,33 @@ public final class DebugController {
            !resolved.isEmpty {
             request.programPath = resolved
         }
-        if backend.prefersAsyncBlockingCalls {
-            guard !isLaunchingSession else { return false }
-            launchExistingSessionIDs = Set(sessions.map(\.sessionId))
-            isLaunchingSession = true
-            lastErrorMessage = nil
-            let generation = attachGeneration
-            let launch = launchGeneration
-            notifyRunStateIfChanged()
-            Task { @MainActor [weak self] in
-                let result = await Task.detached(priority: .userInitiated) {
-                    backend.launch(request)
-                }.value
-                guard let self, self.attachGeneration == generation else {
-                    if let id = result.sessionID { Task.detached { backend.stop(sessionID: id) } }
-                    return
+        guard !isLaunchingSession else { return false }
+        launchExistingSessionIDs = Set(sessions.map(\.sessionId))
+        isLaunchingSession = true
+        lastErrorMessage = nil
+        let generation = attachGeneration
+        let launch = launchGeneration
+        let resolvedRequest = request
+        let progress = CallProgress()
+        notifyRunStateIfChanged()
+        let executor = backend.callExecutor
+        executor.run(.immediate, { backend.launch(resolvedRequest) }) { [weak self] result in
+            guard let self, self.attachGeneration == generation else {
+                if let id = result.sessionID {
+                    executor.run(.immediate, { backend.stop(sessionID: id) }, then: { _ in })
                 }
-                self.isLaunchingSession = false
-                if self.launchGeneration != launch {
-                    if let id = result.sessionID { self.stopSessionOnce(id, backend: backend) }
-                    self.isStoppingLaunch = false
-                    self.notifyRunStateIfChanged()
-                    return
-                }
-                self.applyLaunchResult(result)
+                return
             }
-            return true
+            self.isLaunchingSession = false
+            if self.launchGeneration != launch {
+                if let id = result.sessionID { self.stopSessionOnce(id, backend: backend) }
+                self.isStoppingLaunch = false
+                self.notifyRunStateIfChanged()
+                return
+            }
+            progress.started = self.applyLaunchResult(result)
         }
-        let result = backend.launch(request)
-        return applyLaunchResult(result)
+        return progress.started
     }
 
     @discardableResult
@@ -1152,18 +1217,26 @@ public final class DebugController {
 
     private func activateStartedSession(sessionID: UInt64) {
         activeSessionID = sessionID
-        if let backend {
-            if let snapshot = backend.selectSession(sessionID: sessionID)
-                ?? backend.listSessions().first(where: { $0.sessionId == sessionID }) {
-                upsertSession(snapshot)
-                activateSessionState(
+        let progress = CallProgress()
+        perform(.workspace, { backend in
+            backend.selectSession(sessionID: sessionID)
+                ?? backend.listSessions().first(where: { $0.sessionId == sessionID })
+        }) { controller, fetched in
+            guard controller.activeSessionID == sessionID else { return }
+            // Events that arrived while waiting are newer than the fetched snapshot.
+            let received = progress.returned ? controller.sessions.first { $0.sessionId == sessionID } : nil
+            if let snapshot = received ?? fetched {
+                controller.upsertSession(snapshot)
+                controller.activateSessionState(
                     snapshot,
                     restoreHistoricalFromBackend: false,
                     queryConsoleFromBackend: false,
                     refreshDiagnostics: false
                 )
             }
+            controller.notifyRunStateIfChanged()
         }
+        progress.returned = true
         notifyRunStateIfChanged()
     }
 
@@ -1183,32 +1256,24 @@ public final class DebugController {
             lastErrorMessage = "The debugger is unavailable."
             return
         }
-        if backend.prefersAsyncBlockingCalls {
-            launchGeneration &+= 1
-            let launch = launchGeneration
-            let generation = attachGeneration
-            let previousID = session.sessionId
-            launchExistingSessionIDs = Set(sessions.map(\.sessionId)).subtracting([previousID])
-            isLaunchingSession = true
-            lastErrorMessage = nil
-            Task { @MainActor [weak self] in
-                let result = await Task.detached(priority: .userInitiated) {
-                    backend.restart(sessionID: previousID)
-                }.value
-                guard let self, self.attachGeneration == generation else { return }
-                self.isLaunchingSession = false
-                if self.launchGeneration != launch {
-                    if let id = result.sessionID { self.stopSessionOnce(id, backend: backend) }
-                    self.isStoppingLaunch = false
-                    self.notifyRunStateIfChanged()
-                    return
-                }
-                self.applyRestartResult(result, previousSessionID: previousID)
+        launchGeneration &+= 1
+        let launch = launchGeneration
+        let generation = attachGeneration
+        let previousID = session.sessionId
+        launchExistingSessionIDs = Set(sessions.map(\.sessionId)).subtracting([previousID])
+        isLaunchingSession = true
+        lastErrorMessage = nil
+        backend.callExecutor.run(.immediate, { backend.restart(sessionID: previousID) }) { [weak self] result in
+            guard let self, self.attachGeneration == generation else { return }
+            self.isLaunchingSession = false
+            if self.launchGeneration != launch {
+                if let id = result.sessionID { self.stopSessionOnce(id, backend: backend) }
+                self.isStoppingLaunch = false
+                self.notifyRunStateIfChanged()
+                return
             }
-            return
+            self.applyRestartResult(result, previousSessionID: previousID)
         }
-        let result = backend.restart(sessionID: session.sessionId)
-        applyRestartResult(result, previousSessionID: session.sessionId)
     }
 
     private func applyRestartResult(_ result: DebugStartResult, previousSessionID: UInt64) {
@@ -1224,12 +1289,13 @@ public final class DebugController {
         hoverDataTipAnchor = nil
         activeVisualizerRequest = nil
         activePerfTipElapsedMs = nil
-        if let newID = result.sessionID, let backend {
+        if let newID = result.sessionID {
             if newID == previousSessionID {
-                if let snapshot = backend.selectSession(sessionID: newID) {
-                    upsertSession(snapshot)
-                    loadedInspectionStop = nil
-                    activateSessionState(
+                perform(.workspace, { $0.selectSession(sessionID: newID) }) { controller, snapshot in
+                    guard let snapshot, controller.activeSessionID == newID else { return }
+                    controller.upsertSession(snapshot)
+                    controller.loadedInspectionStop = nil
+                    controller.activateSessionState(
                         snapshot,
                         restoreHistoricalFromBackend: false,
                         queryConsoleFromBackend: false,
@@ -1280,11 +1346,7 @@ public final class DebugController {
 
     private func stopSessionOnce(_ sessionID: UInt64, backend: any DebugBackend) {
         guard stopRequestedSessionIDs.insert(sessionID).inserted else { return }
-        if backend.prefersAsyncBlockingCalls {
-            Task.detached(priority: .userInitiated) { backend.stop(sessionID: sessionID) }
-        } else {
-            backend.stop(sessionID: sessionID)
-        }
+        backend.callExecutor.run(.immediate, { backend.stop(sessionID: sessionID) }, then: { _ in })
     }
 
     public func canDetachSession(sessionID: UInt64) -> Bool {
@@ -1301,11 +1363,7 @@ public final class DebugController {
     public func detachSession(sessionID: UInt64) {
         guard canDetachSession(sessionID: sessionID), let backend else { return }
         detachRequestedSessionIDs.insert(sessionID)
-        if backend.prefersAsyncBlockingCalls {
-            Task.detached(priority: .userInitiated) { backend.detach(sessionID: sessionID) }
-        } else {
-            backend.detach(sessionID: sessionID)
-        }
+        backend.callExecutor.run(.immediate, { backend.detach(sessionID: sessionID) }, then: { _ in })
     }
 
     public func detachAllAttachedSessions() {
@@ -1334,14 +1392,25 @@ public final class DebugController {
     }
 
     public func refreshProcesses() {
-        guard let backend else {
+        guard backend != nil else {
             processList = []
             return
         }
-        processList = backend.listProcesses(
-            dotnetOnly: processFilterDotNetOnly,
-            searchQuery: trimmedOrNil(processSearchQuery)
-        )
+        // One scan at a time; `filteredProcesses` applies the search text locally.
+        guard !isScanningProcesses else {
+            needsProcessRescan = true
+            return
+        }
+        isScanningProcesses = true
+        let dotnetOnly = processFilterDotNetOnly
+        perform(.immediate, { $0.listProcesses(dotnetOnly: dotnetOnly, searchQuery: nil) }) { controller, processes in
+            controller.isScanningProcesses = false
+            controller.processList = processes
+            if controller.needsProcessRescan {
+                controller.needsProcessRescan = false
+                controller.refreshProcesses()
+            }
+        }
     }
 
     public func attachToProcess(pid: UInt32, processName: String?) {
@@ -1357,24 +1426,16 @@ public final class DebugController {
             diagnosticToolsEnabled: diagnosticToolsEnabled,
             bundledDebuggerDir: nil
         )
-        if backend.prefersAsyncBlockingCalls {
-            let generation = attachGeneration
-            isLaunchingSession = true
-            isAttachingSession = true
-            attachErrorMessage = nil
-            Task { @MainActor [weak self] in
-                let result = await Task.detached(priority: .userInitiated) {
-                    backend.attach(request)
-                }.value
-                guard let self, self.attachGeneration == generation else { return }
-                self.isLaunchingSession = false
-                self.isAttachingSession = false
-                self.applyAttachResult(result)
-            }
-            return
+        let generation = attachGeneration
+        isLaunchingSession = true
+        isAttachingSession = true
+        attachErrorMessage = nil
+        backend.callExecutor.run(.immediate, { backend.attach(request) }) { [weak self] result in
+            guard let self, self.attachGeneration == generation else { return }
+            self.isLaunchingSession = false
+            self.isAttachingSession = false
+            self.applyAttachResult(result)
         }
-        let result = backend.attach(request)
-        applyAttachResult(result)
     }
 
     private func applyAttachResult(_ result: DebugStartResult) {
@@ -1406,9 +1467,10 @@ public final class DebugController {
         guard let backend else { return }
         localInFlightCommand = "continue"
         localInFlightSessionID = current.sessionId
-        clearTransientExecutionState()
+        clearInspectionForResume()
         markAIContextPreviewStale()
-        backend.continueExecution(sessionID: current.sessionId)
+        let id = current.sessionId
+        backend.callExecutor.run(.control(id), { backend.continueExecution(sessionID: id) }, then: { _ in })
     }
 
     public func pauseExecution() {
@@ -1417,7 +1479,8 @@ public final class DebugController {
         guard let backend else { return }
         localInFlightCommand = "pause"
         localInFlightSessionID = session.sessionId
-        backend.pause(sessionID: session.sessionId)
+        let id = session.sessionId
+        backend.callExecutor.run(.immediate, { backend.pause(sessionID: id) }, then: { _ in })
     }
 
     public func stepInto() {
@@ -1440,7 +1503,7 @@ public final class DebugController {
 
     private func performStep(
         command: String,
-        action: (any DebugBackend, UInt64) -> Void
+        action: @escaping @Sendable (any DebugBackend, UInt64) -> Void
     ) {
         guard let session = activeSession, session.stage == .paused else { return }
         if isHistoricalMode { exitHistoricalModeForExecution() }
@@ -1449,9 +1512,10 @@ public final class DebugController {
         guard let backend else { return }
         localInFlightCommand = command
         localInFlightSessionID = current.sessionId
-        clearTransientExecutionState()
+        clearInspectionForResume()
         markAIContextPreviewStale()
-        action(backend, current.sessionId)
+        let id = current.sessionId
+        backend.callExecutor.run(.control(id), { action(backend, id) }, then: { _ in })
     }
 
     public func showNextStatement() {
@@ -1491,7 +1555,7 @@ public final class DebugController {
             lastErrorMessage = "Run to cursor path cannot be empty."
             return
         }
-        guard let backend else {
+        guard backend != nil else {
             lastErrorMessage = "The debugger is unavailable."
             return
         }
@@ -1503,20 +1567,7 @@ public final class DebugController {
                 return
             }
             guard effectiveInFlightCommand(for: current) == nil else { return }
-            let result = backend.runToLocation(
-                sessionID: current.sessionId,
-                canonicalPath: canonical,
-                line: line
-            )
-            guard result.started else {
-                lastErrorMessage = trimmedOrNil(result.message) ?? "Run to cursor could not start."
-                return
-            }
-            lastErrorMessage = nil
-            localInFlightCommand = "runToLocation"
-            localInFlightSessionID = current.sessionId
-            clearTransientExecutionState()
-            markAIContextPreviewStale()
+            dispatchRunToLocation(sessionID: current.sessionId, canonicalPath: canonical, line: line)
             return
         }
         guard lastLaunchRequest != nil || defaultLaunchRequest != nil else {
@@ -1536,20 +1587,43 @@ public final class DebugController {
               let backend else { return }
         guard effectiveInFlightCommand(for: snapshot) == nil else { return }
         pendingTransientStop = nil
-        let result = backend.runToLocation(
-            sessionID: snapshot.sessionId,
-            canonicalPath: pending.canonicalPath,
-            line: pending.line
-        )
-        guard result.started else {
-            lastErrorMessage = trimmedOrNil(result.message) ?? "Run to cursor could not start."
-            return
-        }
-        lastErrorMessage = nil
+        dispatchRunToLocation(sessionID: snapshot.sessionId, canonicalPath: pending.canonicalPath, line: pending.line)
+    }
+
+    private func dispatchRunToLocation(sessionID: UInt64, canonicalPath: String, line: UInt32) {
         localInFlightCommand = "runToLocation"
-        localInFlightSessionID = snapshot.sessionId
-        clearTransientExecutionState()
+        localInFlightSessionID = sessionID
+        clearInspectionForResume()
         markAIContextPreviewStale()
+        perform(.control(sessionID), {
+            $0.runToLocation(sessionID: sessionID, canonicalPath: canonicalPath, line: line)
+        }) { controller, result in
+            guard controller.activeSessionID == sessionID else { return }
+            if result.started {
+                controller.lastErrorMessage = nil
+                return
+            }
+            controller.lastErrorMessage = controller.trimmedOrNil(result.message) ?? "Run to cursor could not start."
+            controller.localInFlightCommand = nil
+            controller.localInFlightSessionID = nil
+            controller.loadInspectionForActiveSession(preserveSelection: false)
+        }
+    }
+
+    /// Clears the paused view before the resume call is sent, so it never looks current.
+    private func clearInspectionForResume() {
+        rememberExpandedRoots()
+        clearTransientExecutionState()
+        stackRevision &+= 1
+        frameRevision &+= 1
+        callStack = []
+        selectedFrameID = nil
+        locals = []
+        autos = []
+        expandedVariableChildren.removeAll()
+        expandingVariableRefs.removeAll()
+        variableExpansionErrors.removeAll()
+        loadedInspectionStop = nil
     }
 
     private func clearTransientExecutionState() {
@@ -1563,8 +1637,8 @@ public final class DebugController {
 
     private func exitHistoricalModeForExecution() {
         guard isHistoricalMode else { return }
-        if let session = activeSession, let backend {
-            historicalNavigationState = backend.returnToLive(sessionID: session.sessionId)
+        if let session = activeSession {
+            returnBackendToLive(sessionID: session.sessionId)
         }
         activeHistoricalSnapshot = nil
         loadedInspectionStop = nil
@@ -1578,10 +1652,12 @@ public final class DebugController {
     }
 
     public func toggleSourceBreakpoint(filePath: String, line: UInt32) {
-        guard let backend else { return }
         let canonical = DiagnosticTargetIdentity.canonicalPath(filePath)
-        let event = backend.toggleSourceBreakpoint(path: canonical, line: line)
-        applyBreakpointUpdate(event)
+        mutateBreakpoints { $0.toggleSourceBreakpoint(path: canonical, line: line) }
+    }
+
+    private func mutateBreakpoints(_ work: @escaping @Sendable (any DebugBackend) -> BreakpointUpdateEvent) {
+        perform(.workspace, work) { $0.applyBreakpointUpdate($1) }
     }
 
     public func breakpointsForFile(_ filePath: String) -> [BreakpointRecord] {
@@ -1636,7 +1712,7 @@ public final class DebugController {
     }
 
     public func saveBreakpointSettings() {
-        guard let backend else {
+        guard backend != nil else {
             editingBreakpointError = "The debugger is unavailable."
             return
         }
@@ -1668,9 +1744,8 @@ public final class DebugController {
             hitCountOperator: editingHitCountOperator,
             hitCountValue: hitCountValue
         )
-        let event = backend.upsertSourceBreakpoint(spec)
         editingBreakpointError = nil
-        applyBreakpointUpdate(event)
+        mutateBreakpoints { $0.upsertSourceBreakpoint(spec) }
         dismissBreakpointSettingsPeek()
     }
 
@@ -1694,40 +1769,36 @@ public final class DebugController {
             newFunctionBreakpointError = "Enter a function name."
             return
         }
-        guard let backend else {
+        guard backend != nil else {
             newFunctionBreakpointError = "The debugger is unavailable."
             return
         }
         let condition = trimmedOrNil(newFunctionBreakpointCondition)
-        let event = backend.upsertFunctionBreakpoint(
-            FunctionBreakpointSpec(id: nil, functionName: name, enabled: true, condition: condition)
-        )
+        let spec = FunctionBreakpointSpec(id: nil, functionName: name, enabled: true, condition: condition)
         newFunctionBreakpointError = nil
-        applyBreakpointUpdate(event)
+        mutateBreakpoints { $0.upsertFunctionBreakpoint(spec) }
         dismissNewFunctionBreakpointSheet()
     }
 
     public func setBreakpointEnabled(id: String, enabled: Bool) {
-        guard let backend else { return }
-        applyBreakpointUpdate(backend.setBreakpointEnabled(id: id, enabled: enabled))
+        mutateBreakpoints { $0.setBreakpointEnabled(id: id, enabled: enabled) }
     }
 
     public func setAllBreakpointsEnabled(_ enabled: Bool) {
-        guard let backend else { return }
-        applyBreakpointUpdate(backend.setAllBreakpointsEnabled(enabled: enabled))
+        mutateBreakpoints { $0.setAllBreakpointsEnabled(enabled: enabled) }
     }
 
     public func deleteBreakpoint(id: String) {
-        guard let backend else { return }
-        applyBreakpointUpdate(backend.deleteBreakpoint(id: id))
+        guard backend != nil else { return }
+        mutateBreakpoints { $0.deleteBreakpoint(id: id) }
         if editingBreakpointID == id {
             dismissBreakpointSettingsPeek()
         }
     }
 
     public func deleteAllBreakpoints() {
-        guard let backend else { return }
-        applyBreakpointUpdate(backend.deleteAllBreakpoints())
+        guard backend != nil else { return }
+        mutateBreakpoints { $0.deleteAllBreakpoints() }
         dismissBreakpointSettingsPeek()
     }
 
@@ -1745,13 +1816,14 @@ public final class DebugController {
         breakWhenThrown: Bool,
         breakOnUserUnhandled: Bool
     ) {
-        guard let backend else { return }
-        let updated = backend.setExceptionRule(
-            exceptionType: exceptionType,
-            breakWhenThrown: breakWhenThrown,
-            breakOnUserUnhandled: breakOnUserUnhandled
-        )
-        exceptionRules = updated
+        guard backend != nil else { return }
+        mutateExceptionRules {
+            $0.setExceptionRule(
+                exceptionType: exceptionType,
+                breakWhenThrown: breakWhenThrown,
+                breakOnUserUnhandled: breakOnUserUnhandled
+            )
+        }
         if var helper = activeExceptionHelper, helper.exceptionType == exceptionType {
             helper.breakWhenThrownEnabled = breakWhenThrown
             activeExceptionHelper = helper
@@ -1761,31 +1833,35 @@ public final class DebugController {
 
     public func addCustomExceptionRule(_ exceptionType: String) {
         let trimmed = exceptionType.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let backend else { return }
-        exceptionRules = backend.addCustomExceptionRule(exceptionType: trimmed)
+        guard !trimmed.isEmpty else { return }
+        mutateExceptionRules { $0.addCustomExceptionRule(exceptionType: trimmed) }
+    }
+
+    private func mutateExceptionRules(_ work: @escaping @Sendable (any DebugBackend) -> [ExceptionRule]) {
+        perform(.workspace, work) { $0.exceptionRules = $1 }
     }
 
     public func removeCustomExceptionRule(_ exceptionType: String) {
-        guard let backend else { return }
-        exceptionRules = backend.removeCustomExceptionRule(exceptionType: exceptionType)
+        mutateExceptionRules { $0.removeCustomExceptionRule(exceptionType: exceptionType) }
     }
 
     public func restoreDefaultExceptionRules() {
-        guard let backend else { return }
-        exceptionRules = backend.restoreDefaultExceptionRules()
+        mutateExceptionRules { $0.restoreDefaultExceptionRules() }
     }
 
     public func toggleBreakWhenActiveExceptionThrown() {
-        guard var helper = activeExceptionHelper, let backend else { return }
+        guard var helper = activeExceptionHelper, backend != nil else { return }
         let newValue = !helper.breakWhenThrownEnabled
         let existing = exceptionRules.first(where: { $0.exceptionType == helper.exceptionType })
         let breakOnUserUnhandled = existing?.breakOnUserUnhandled ?? true
-        let updated = backend.setExceptionRule(
-            exceptionType: helper.exceptionType,
-            breakWhenThrown: newValue,
-            breakOnUserUnhandled: breakOnUserUnhandled
-        )
-        exceptionRules = updated
+        let exceptionType = helper.exceptionType
+        mutateExceptionRules {
+            $0.setExceptionRule(
+                exceptionType: exceptionType,
+                breakWhenThrown: newValue,
+                breakOnUserUnhandled: breakOnUserUnhandled
+            )
+        }
         helper.breakWhenThrownEnabled = newValue
         activeExceptionHelper = helper
         exceptionHelperBySession[helper.sessionId] = helper
@@ -1838,59 +1914,6 @@ public final class DebugController {
         setVariableError = nil
     }
 
-    private func loadInspectionForActiveSession(preserveSelection: Bool) {
-        guard let backend, let session = activeSession else {
-            clearLiveInspectionState()
-            return
-        }
-        guard !isHistoricalMode, session.stage == .paused else {
-            clearLiveInspectionState()
-            return
-        }
-        if backend.prefersAsyncBlockingCalls {
-            loadInspectionForActiveSessionAsync(backend: backend, session: session, preserveSelection: preserveSelection)
-            return
-        }
-        let sessionID = session.sessionId
-        let stopGeneration = session.stopGeneration
-        let loadedThreads = backend.getThreads(sessionID: sessionID, stopGeneration: stopGeneration)
-        guard matchesActivePausedContext(sessionID: sessionID, stopGeneration: stopGeneration) else { return }
-        threads = loadedThreads
-
-        let chosenThreadID = resolveChosenThreadID(
-            loadedThreads: loadedThreads,
-            session: session,
-            preserveSelection: preserveSelection
-        )
-        selectedThreadID = chosenThreadID
-        let threadID = chosenThreadID ?? session.activeThreadId ?? 0
-
-        let loadedStack = backend.getCallStack(
-            sessionID: sessionID,
-            stopGeneration: stopGeneration,
-            threadID: threadID,
-            justMyCode: justMyCode,
-            showExternalCode: showExternalCode
-        )
-        guard matchesActivePausedContext(sessionID: sessionID, stopGeneration: stopGeneration) else { return }
-        callStack = loadedStack
-
-        let chosenFrameID = resolveChosenFrameID(
-            loadedStack: loadedStack,
-            session: session,
-            preserveSelection: preserveSelection
-        )
-        selectedFrameID = chosenFrameID
-        loadFrameScopedInspection(session: session, frameID: chosenFrameID)
-
-        applyExceptionHelperSync(backend: backend, session: session)
-
-        guard matchesActivePausedContext(sessionID: sessionID, stopGeneration: stopGeneration) else { return }
-        historicalNavigationState = backend.historicalNavigationState(sessionID: sessionID)
-        exceptionCapabilities = backend.exceptionCapabilities(sessionID: sessionID)
-        loadedInspectionStop = InspectionStop(sessionID: sessionID, stopGeneration: stopGeneration)
-    }
-
     private func resolveChosenThreadID(
         loadedThreads: [DebugThreadInfo],
         session: DebugSessionSnapshot,
@@ -1931,29 +1954,7 @@ public final class DebugController {
         return selectedThreadID == session.activeThreadId ? session.activeFrameId : nil
     }
 
-    private func applyExceptionHelperSync(backend: any DebugBackend, session: DebugSessionSnapshot) {
-        let sessionID = session.sessionId
-        let stopGeneration = session.stopGeneration
-        if let existing = activeExceptionHelper,
-           existing.sessionId == sessionID,
-           existing.stopGeneration == stopGeneration {
-            return
-        }
-        if let cached = exceptionHelperBySession[sessionID],
-           cached.stopGeneration == stopGeneration {
-            activeExceptionHelper = cached
-            selectedInnerExceptionIndex = nil
-            return
-        }
-        if session.stopReason == .exception {
-            let helper = backend.getExceptionHelper(sessionID: sessionID, stopGeneration: stopGeneration)
-            guard matchesActivePausedContext(sessionID: sessionID, stopGeneration: stopGeneration) else { return }
-            commitFetchedExceptionHelper(helper, sessionID: sessionID, stopGeneration: stopGeneration)
-        } else {
-            activeExceptionHelper = nil
-            selectedInnerExceptionIndex = nil
-        }
-    }
+
 
     private func commitFetchedExceptionHelper(
         _ helper: ExceptionHelperInfo?,
@@ -1972,14 +1973,14 @@ public final class DebugController {
         }
     }
 
-    private func loadInspectionForActiveSessionAsync(
-        backend: any DebugBackend,
-        session: DebugSessionSnapshot,
-        preserveSelection: Bool
-    ) {
+    private func loadInspectionForActiveSession(preserveSelection: Bool) {
+        guard backend != nil, let session = activeSession,
+              !isHistoricalMode, session.stage == .paused else {
+            clearLiveInspectionState()
+            return
+        }
         stackRevision &+= 1
         let revision = stackRevision
-        let generation = attachGeneration
         let sessionID = session.sessionId
         let stopGeneration = session.stopGeneration
         let useJustMyCode = justMyCode
@@ -2009,65 +2010,68 @@ public final class DebugController {
 
         loadedInspectionStop = InspectionStop(sessionID: sessionID, stopGeneration: stopGeneration)
 
-        Task { @MainActor [weak self] in
-            let initial = await Task.detached(priority: .userInitiated) {
-                let loadedThreads = backend.getThreads(sessionID: sessionID, stopGeneration: stopGeneration)
-                let chosenThreadID: Int64? = {
-                    if preserveSelection,
-                       let current = priorSelectedThread,
-                       loadedThreads.isEmpty || loadedThreads.contains(where: { $0.id == current }) {
-                        return current
-                    }
-                    if let activeThreadFallback,
-                       loadedThreads.isEmpty || loadedThreads.contains(where: { $0.id == activeThreadFallback }) {
-                        return activeThreadFallback
-                    }
-                    return loadedThreads.first(where: { $0.isActive })?.id
-                        ?? loadedThreads.first?.id
-                        ?? activeThreadFallback
-                }()
-                let threadID = chosenThreadID ?? activeThreadFallback ?? 0
-                let loadedStack = backend.getCallStack(
-                    sessionID: sessionID,
-                    stopGeneration: stopGeneration,
-                    threadID: threadID,
-                    justMyCode: useJustMyCode,
-                    showExternalCode: useShowExternalCode
-                )
-                let helper = shouldFetchExceptionHelper
-                    ? backend.getExceptionHelper(sessionID: sessionID, stopGeneration: stopGeneration)
-                    : nil
-                let navState = backend.historicalNavigationState(sessionID: sessionID)
-                let exCaps = backend.exceptionCapabilities(sessionID: sessionID)
-                return (loadedThreads, chosenThreadID, loadedStack, helper, navState, exCaps)
-            }.value
-            guard let self,
-                  self.stackRevision == revision,
-                  self.attachGeneration == generation,
-                  self.matchesActivePausedContext(sessionID: sessionID, stopGeneration: stopGeneration) else {
+        let progress = CallProgress()
+        perform(.inspection(sessionID), { backend in
+            let loadedThreads = backend.getThreads(sessionID: sessionID, stopGeneration: stopGeneration)
+            let chosenThreadID: Int64? = {
+                if preserveSelection,
+                   let current = priorSelectedThread,
+                   loadedThreads.isEmpty || loadedThreads.contains(where: { $0.id == current }) {
+                    return current
+                }
+                if let activeThreadFallback,
+                   loadedThreads.isEmpty || loadedThreads.contains(where: { $0.id == activeThreadFallback }) {
+                    return activeThreadFallback
+                }
+                return loadedThreads.first(where: { $0.isActive })?.id
+                    ?? loadedThreads.first?.id
+                    ?? activeThreadFallback
+            }()
+            let loadedStack = backend.getCallStack(
+                sessionID: sessionID,
+                stopGeneration: stopGeneration,
+                threadID: chosenThreadID ?? activeThreadFallback ?? 0,
+                justMyCode: useJustMyCode,
+                showExternalCode: useShowExternalCode
+            )
+            let helper = shouldFetchExceptionHelper
+                ? backend.getExceptionHelper(sessionID: sessionID, stopGeneration: stopGeneration)
+                : nil
+            return (
+                loadedThreads,
+                chosenThreadID,
+                loadedStack,
+                helper,
+                backend.historicalNavigationState(sessionID: sessionID),
+                backend.exceptionCapabilities(sessionID: sessionID)
+            )
+        }) { controller, loaded in
+            guard controller.stackRevision == revision,
+                  controller.matchesActivePausedContext(sessionID: sessionID, stopGeneration: stopGeneration) else {
                 return
             }
-            let (loadedThreads, chosenThreadID, loadedStack, helper, navState, exCaps) = initial
-            self.threads = loadedThreads
-            self.selectedThreadID = chosenThreadID
-            self.callStack = loadedStack
-            let chosenFrameID = self.resolveChosenFrameID(
+            let (loadedThreads, chosenThreadID, loadedStack, helper, navigation, capabilities) = loaded
+            controller.threads = loadedThreads
+            controller.selectedThreadID = chosenThreadID
+            controller.callStack = loadedStack
+            let chosenFrameID = controller.resolveChosenFrameID(
                 loadedStack: loadedStack,
                 session: session,
                 preserveSelection: preserveSelection
             )
-            self.selectedFrameID = chosenFrameID
-            if session.currentFile == nil && self.pendingTransientStop == nil {
-                self.navigateToActivePausedLocation(for: session)
+            controller.selectedFrameID = chosenFrameID
+            // A caller that is still running navigates by itself once the frames are in.
+            if progress.returned && session.currentFile == nil && controller.pendingTransientStop == nil {
+                controller.navigateToActivePausedLocation(for: session)
             }
-            self.loadFrameScopedInspection(session: session, frameID: chosenFrameID)
+            controller.loadFrameScopedInspection(session: session, frameID: chosenFrameID)
             if shouldFetchExceptionHelper {
-                self.commitFetchedExceptionHelper(helper, sessionID: sessionID, stopGeneration: stopGeneration)
+                controller.commitFetchedExceptionHelper(helper, sessionID: sessionID, stopGeneration: stopGeneration)
             }
-            self.historicalNavigationState = navState
-            self.exceptionCapabilities = exCaps
-            self.loadedInspectionStop = InspectionStop(sessionID: sessionID, stopGeneration: stopGeneration)
+            controller.historicalNavigationState = navigation
+            controller.exceptionCapabilities = capabilities
         }
+        progress.returned = true
     }
 
     private var inspectionRoots: [(name: String, reference: UInt64)] {
@@ -2086,10 +2090,10 @@ public final class DebugController {
     }
 
     private func loadFrameScopedInspection(session: DebugSessionSnapshot, frameID: Int64?) {
-        guard let backend else { return }
+        guard backend != nil else { return }
         frameRevision &+= 1
         let revision = frameRevision
-        let generation = attachGeneration
+        let watches = watchRevision
         let sessionID = session.sessionId
         let stop = session.stopGeneration
         expandedVariableChildren.removeAll()
@@ -2099,70 +2103,61 @@ public final class DebugController {
         let frame = callStack.first { $0.frameID == frameID }
         let file = frame == nil ? session.currentFile : frame?.sourceFile
         let line = frame == nil ? session.currentLine : frame?.sourceLine
+        // The open editor buffer is read here, on the main actor, before the call leaves it.
         let sourceText = frameID == nil ? nil : file.flatMap { sourceTextForFile?($0) }
-        typealias Inspection = (DebugVariablesSnapshot?, [DebugWatchEntry], [PinnedDataTipRecord])
-        let fetch: @Sendable () -> Inspection = {
-            let variables = frameID.flatMap {
-                backend.getVariables(sessionID: sessionID, stopGeneration: stop, frameID: $0,
-                                     sourceFile: file, pausedLine: line, sourceText: sourceText)
-            }
-            let watches = backend.listWatches(sessionID: sessionID, stopGeneration: stop, frameID: frameID)
-            let pinned = backend.listPinnedDatatips(sessionID: sessionID, stopGeneration: stop, frameID: frameID, currentFile: nil)
-            return (variables, watches, pinned)
-        }
-        let apply: @MainActor (Inspection) -> Void = { [weak self] result in
-            guard let self, self.attachGeneration == generation, self.frameRevision == revision,
-                  self.matchesActivePausedContext(sessionID: sessionID, stopGeneration: stop, frameID: frameID) else { return }
+        perform(.inspection(sessionID), { backend in
+            (
+                frameID.flatMap {
+                    backend.getVariables(sessionID: sessionID, stopGeneration: stop, frameID: $0,
+                                         sourceFile: file, pausedLine: line, sourceText: sourceText)
+                },
+                backend.listWatches(sessionID: sessionID, stopGeneration: stop, frameID: frameID),
+                backend.listPinnedDatatips(sessionID: sessionID, stopGeneration: stop, frameID: frameID, currentFile: nil)
+            )
+        }) { controller, result in
+            guard controller.frameRevision == revision,
+                  controller.matchesActivePausedContext(sessionID: sessionID, stopGeneration: stop, frameID: frameID) else { return }
             if let variables = result.0, variables.sessionID == sessionID,
                variables.stopGeneration == stop, variables.frameID == frameID {
-                self.locals = variables.locals
-                self.autos = variables.autos
+                controller.locals = variables.locals
+                controller.autos = variables.autos
             } else {
-                self.locals = []
-                self.autos = []
+                controller.locals = []
+                controller.autos = []
             }
-            self.watches = result.1
-            self.pinnedDataTips = result.2
-            defer { self.expandedRoots = nil }
-            if let roots = self.expandedRoots, roots.session == sessionID, roots.method == frame?.methodSignature {
-                for root in self.inspectionRoots where root.reference != 0 && roots.names.contains(root.name)
-                    && self.expandedVariableChildren[root.reference] == nil {
-                    self.expandVariable(reference: root.reference, ancestors: [])
+            // A watch or pin edit made meanwhile is newer than this read.
+            if controller.watchRevision == watches {
+                controller.watches = result.1
+                controller.pinnedDataTips = result.2
+            }
+            defer { controller.expandedRoots = nil }
+            if let roots = controller.expandedRoots, roots.session == sessionID, roots.method == frame?.methodSignature {
+                for root in controller.inspectionRoots where root.reference != 0 && roots.names.contains(root.name)
+                    && controller.expandedVariableChildren[root.reference] == nil {
+                    controller.expandVariable(reference: root.reference, ancestors: [])
                 }
             }
-        }
-        if backend.prefersAsyncBlockingCalls {
-            Task { apply(await Task.detached(priority: .userInitiated, operation: fetch).value) }
-        } else {
-            apply(fetch())
         }
     }
 
     private func refreshCallStackPreservingSelection() {
-        guard let backend, let session = activeSession, !isHistoricalMode, session.stage == .paused else { return }
+        guard backend != nil, let session = activeSession, !isHistoricalMode, session.stage == .paused else { return }
         stackRevision &+= 1
         let revision = stackRevision
-        let generation = attachGeneration
         let threadID = selectedThreadID ?? session.activeThreadId ?? 0
         let justMine = justMyCode
         let external = showExternalCode
-        let fetch: @Sendable () -> [DebugStackFrame] = {
+        perform(.inspection(session.sessionId), { backend in
             backend.getCallStack(sessionID: session.sessionId, stopGeneration: session.stopGeneration,
                                  threadID: threadID, justMyCode: justMine, showExternalCode: external)
-        }
-        let apply: @MainActor ([DebugStackFrame]) -> Void = { [weak self] stack in
-            guard let self, self.attachGeneration == generation, self.stackRevision == revision,
-                  self.matchesActivePausedContext(sessionID: session.sessionId, stopGeneration: session.stopGeneration) else { return }
-            self.callStack = stack
-            let chosen = self.resolveChosenFrameID(loadedStack: stack, session: session, preserveSelection: true)
-            self.selectedFrameID = chosen
-            self.loadFrameScopedInspection(session: session, frameID: chosen)
-            self.invalidateAIContextPreviewIfContextChanged(previousSignature: self.aiContextSignature)
-        }
-        if backend.prefersAsyncBlockingCalls {
-            Task { apply(await Task.detached(priority: .userInitiated, operation: fetch).value) }
-        } else {
-            apply(fetch())
+        }) { controller, stack in
+            guard controller.stackRevision == revision,
+                  controller.matchesActivePausedContext(sessionID: session.sessionId, stopGeneration: session.stopGeneration) else { return }
+            controller.callStack = stack
+            let chosen = controller.resolveChosenFrameID(loadedStack: stack, session: session, preserveSelection: true)
+            controller.selectedFrameID = chosen
+            controller.loadFrameScopedInspection(session: session, frameID: chosen)
+            controller.invalidateAIContextPreviewIfContextChanged(previousSignature: controller.aiContextSignature)
         }
     }
 
@@ -2227,10 +2222,12 @@ public final class DebugController {
                         if children[ref] == nil {
                             guard valid() else { return nil }
                             guard !node.id.hasPrefix("raw:"), !node.id.hasPrefix("more:") else { continue }
-                            let result = await Task.detached(priority: .userInitiated) {
-                                backend.expandVariable(sessionID: context.sessionID, stopGeneration: context.stopGeneration,
-                                                       variablesReference: ref, ancestorRefs: ancestors)
-                            }.value
+                            let result = await withCheckedContinuation { continuation in
+                                backend.callExecutor.run(.inspection(context.sessionID), {
+                                    backend.expandVariable(sessionID: context.sessionID, stopGeneration: context.stopGeneration,
+                                                           variablesReference: ref, ancestorRefs: ancestors)
+                                }, then: { continuation.resume(returning: $0) })
+                            }
                             guard valid() else { return nil }
                             if result.count == 1, let only = result.first, only.errorMessage != nil,
                                !only.hasChildren, only.variablesReference == 0 { continue }
@@ -2258,51 +2255,32 @@ public final class DebugController {
     }
 
     public func expandVariable(reference: UInt64, ancestors: [UInt64]) {
-        guard !isHistoricalMode, let session = activeSession, session.stage == .paused, let backend else { return }
+        guard !isHistoricalMode, let session = activeSession, session.stage == .paused, backend != nil else { return }
         guard !expandingVariableRefs.contains(reference) else { return }
         let sessionID = session.sessionId
         let stopGeneration = session.stopGeneration
         let frameID = selectedFrameID ?? session.activeFrameId ?? callStack.first?.frameID
         expandingVariableRefs.insert(reference)
         variableExpansionErrors.removeValue(forKey: reference)
-        if backend.prefersAsyncBlockingCalls {
-            let generation = attachGeneration
-            let revision = frameRevision
-            Task { @MainActor [weak self] in
-                let nodes = await Task.detached(priority: .userInitiated) {
-                    backend.expandVariable(
-                        sessionID: sessionID,
-                        stopGeneration: stopGeneration,
-                        variablesReference: reference,
-                        ancestorRefs: ancestors
-                    )
-                }.value
-                guard let self, self.attachGeneration == generation, self.frameRevision == revision else { return }
-                self.expandingVariableRefs.remove(reference)
-                self.applyExpandedVariableNodes(
-                    nodes,
-                    reference: reference,
-                    sessionID: sessionID,
-                    stopGeneration: stopGeneration,
-                    frameID: frameID
-                )
-            }
-            return
+        let revision = frameRevision
+        perform(.inspection(sessionID), {
+            $0.expandVariable(
+                sessionID: sessionID,
+                stopGeneration: stopGeneration,
+                variablesReference: reference,
+                ancestorRefs: ancestors
+            )
+        }) { controller, nodes in
+            guard controller.frameRevision == revision else { return }
+            controller.expandingVariableRefs.remove(reference)
+            controller.applyExpandedVariableNodes(
+                nodes,
+                reference: reference,
+                sessionID: sessionID,
+                stopGeneration: stopGeneration,
+                frameID: frameID
+            )
         }
-        let nodes = backend.expandVariable(
-            sessionID: sessionID,
-            stopGeneration: stopGeneration,
-            variablesReference: reference,
-            ancestorRefs: ancestors
-        )
-        expandingVariableRefs.remove(reference)
-        applyExpandedVariableNodes(
-            nodes,
-            reference: reference,
-            sessionID: sessionID,
-            stopGeneration: stopGeneration,
-            frameID: frameID
-        )
     }
 
     private func applyExpandedVariableNodes(
@@ -2365,13 +2343,14 @@ public final class DebugController {
     public func setVariableValue(
         parentReference: UInt64,
         name: String,
-        value: String
+        value: String,
+        onCommitted: @escaping @MainActor () -> Void = {}
     ) -> DebugVariableNode? {
         guard !isHistoricalMode else {
             setVariableError = "Variables cannot be changed while viewing historical snapshots."
             return nil
         }
-        guard let session = activeSession, session.stage == .paused, let backend else {
+        guard let session = activeSession, session.stage == .paused, backend != nil else {
             setVariableError = "Variables can only be changed while paused in a live debug session."
             return nil
         }
@@ -2379,97 +2358,116 @@ public final class DebugController {
             setVariableError = "Select a paused frame before editing a variable."
             return nil
         }
-        let node = backend.setVariable(
-            sessionID: session.sessionId,
-            stopGeneration: session.stopGeneration,
-            frameID: frameID,
-            parentVariablesReference: parentReference,
-            name: name,
-            value: value
-        )
-        guard matchesActivePausedContext(
-            sessionID: session.sessionId,
-            stopGeneration: session.stopGeneration,
-            frameID: frameID
-        ) else {
-            setVariableError = "The debugger state changed; the variable value was not changed."
-            return nil
-        }
-        if let error = trimmedOrNil(node.errorMessage ?? "") {
-            setVariableError = error
-            return nil
-        }
         setVariableError = nil
-
-        let hoverWasExpanded = activeHoverDataTip.map { expandedVariableChildren[$0.variablesReference] != nil } ?? false
-        rememberExpandedRoots()
-        loadFrameScopedInspection(session: session, frameID: frameID)
-        if isQuickWatchOpen { reevaluateQuickWatch() }
-        if parentReference == 0 {
-            for index in locals.indices where locals[index].name == name { locals[index].value = node.value }
-            for index in autos.indices where autos[index].name == name { autos[index].value = node.value }
-            for index in watches.indices where watches[index].expression == name { watches[index].value = node.value }
-        } else if let tip = activeHoverDataTip, let anchor = hoverDataTipAnchor {
-            requestHoverDataTip(expression: tip.expression, filePath: anchor.filePath, line: anchor.line) { [weak self] in
-                guard hoverWasExpanded, let self, let ref = self.activeHoverDataTip?.variablesReference,
-                      ref != 0, self.expandedVariableChildren[ref] == nil else { return }
-                self.expandVariable(reference: ref, ancestors: [])
+        let sessionID = session.sessionId
+        let stopGeneration = session.stopGeneration
+        let progress = CallProgress()
+        perform(.control(sessionID), {
+            $0.setVariable(
+                sessionID: sessionID,
+                stopGeneration: stopGeneration,
+                frameID: frameID,
+                parentVariablesReference: parentReference,
+                name: name,
+                value: value
+            )
+        }) { controller, node in
+            guard controller.matchesActivePausedContext(
+                sessionID: session.sessionId,
+                stopGeneration: session.stopGeneration,
+                frameID: frameID
+            ) else {
+                controller.setVariableError = "The debugger state changed; the variable value was not changed."
+                return
             }
+            if let error = controller.trimmedOrNil(node.errorMessage ?? "") {
+                controller.setVariableError = error
+                return
+            }
+            controller.setVariableError = nil
+
+            let hoverWasExpanded = controller.activeHoverDataTip.map { controller.expandedVariableChildren[$0.variablesReference] != nil } ?? false
+            controller.rememberExpandedRoots()
+            controller.loadFrameScopedInspection(session: session, frameID: frameID)
+            if controller.isQuickWatchOpen { controller.reevaluateQuickWatch() }
+            if parentReference == 0 {
+                for index in controller.locals.indices where controller.locals[index].name == name { controller.locals[index].value = node.value }
+                for index in controller.autos.indices where controller.autos[index].name == name { controller.autos[index].value = node.value }
+                for index in controller.watches.indices where controller.watches[index].expression == name { controller.watches[index].value = node.value }
+            } else if let tip = controller.activeHoverDataTip, let anchor = controller.hoverDataTipAnchor {
+                controller.requestHoverDataTip(expression: tip.expression, filePath: anchor.filePath, line: anchor.line) { [weak controller] in
+                    guard hoverWasExpanded, let controller, let ref = controller.activeHoverDataTip?.variablesReference,
+                          ref != 0, controller.expandedVariableChildren[ref] == nil else { return }
+                    controller.expandVariable(reference: ref, ancestors: [])
+                }
+            }
+            if parentReference == 0, var tip = controller.activeHoverDataTip, tip.expression == name {
+                tip.value = node.value
+                if !node.typeName.isEmpty { tip.typeName = node.typeName }
+                tip.variablesReference = node.variablesReference
+                tip.hasChildren = node.hasChildren
+                tip.errorMessage = nil
+                controller.activeHoverDataTip = tip
+            }
+            progress.node = node
+            onCommitted()
         }
-        if parentReference == 0, var tip = activeHoverDataTip, tip.expression == name {
-            tip.value = node.value
-            if !node.typeName.isEmpty { tip.typeName = node.typeName }
-            tip.variablesReference = node.variablesReference
-            tip.hasChildren = node.hasChildren
-            tip.errorMessage = nil
-            activeHoverDataTip = tip
-        }
-        return node
+        // nil while the call is still running; `onCommitted` reports success.
+        return progress.node
     }
 
     // MARK: - Watches & QuickWatch
 
     public func addWatch(_ expression: String) {
         let trimmed = expression.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !isHistoricalMode, let backend else { return }
-        watches = backend.addWatch(expression: trimmed)
+        guard !trimmed.isEmpty, !isHistoricalMode else { return }
+        mutateWatches { $0.addWatch(expression: trimmed) }
     }
 
     public func updateWatch(id: String, expression: String) {
         let trimmed = expression.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !isHistoricalMode, let backend else { return }
-        watches = backend.updateWatch(id: id, expression: trimmed)
+        guard !trimmed.isEmpty, !isHistoricalMode else { return }
+        mutateWatches { $0.updateWatch(id: id, expression: trimmed) }
     }
 
     public func removeWatch(id: String) {
-        guard let backend else { return }
-        watches = backend.removeWatch(id: id)
+        mutateWatches { $0.removeWatch(id: id) }
     }
 
     public func clearWatches() {
-        guard let backend else { return }
-        watches = backend.clearWatches()
+        mutateWatches { $0.clearWatches() }
+    }
+
+    private func mutateWatches(_ work: @escaping @Sendable (any DebugBackend) -> [DebugWatchEntry]) {
+        watchRevision &+= 1
+        perform(.workspace, work) { $0.watches = $1 }
     }
 
     public func refreshWatch(id: String) {
-        guard !isHistoricalMode, let backend else { return }
+        guard !isHistoricalMode else { return }
         if let session = activeSession, session.stage == .paused {
+            let sessionID = session.sessionId
+            let stopGeneration = session.stopGeneration
             let frameID = selectedFrameID ?? session.activeFrameId ?? callStack.first?.frameID
-            let loaded = backend.listWatches(
-                sessionID: session.sessionId,
-                stopGeneration: session.stopGeneration,
-                frameID: frameID
-            )
-            guard matchesActivePausedContext(
-                sessionID: session.sessionId,
-                stopGeneration: session.stopGeneration,
-                frameID: frameID
-            ) else { return }
-            watches = loaded
+            perform(.inspection(sessionID), {
+                $0.listWatches(sessionID: sessionID, stopGeneration: stopGeneration, frameID: frameID)
+            }) { controller, loaded in
+                guard controller.matchesActivePausedContext(
+                    sessionID: sessionID,
+                    stopGeneration: stopGeneration,
+                    frameID: frameID
+                ) else { return }
+                controller.watches = loaded
+            }
         } else {
-            let loaded = backend.listWatches(sessionID: activeSessionID, stopGeneration: nil, frameID: nil)
-            if activeSessionID == nil || activeSession != nil {
-                watches = loaded
+            let sessionID = activeSessionID
+            perform(.workspace, {
+                $0.listWatches(sessionID: sessionID, stopGeneration: nil, frameID: nil)
+            }) { controller, loaded in
+                if controller.activeSessionID == sessionID,
+                   sessionID == nil || controller.activeSession != nil {
+                    controller.watches = loaded
+                }
             }
         }
     }
@@ -2491,7 +2489,7 @@ public final class DebugController {
     private func evaluateQuickWatch() {
         let expression = quickWatchExpression.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !expression.isEmpty else { return }
-        guard let context = currentLiveStopContext(), let backend else {
+        guard let context = currentLiveStopContext(), backend != nil else {
             let session = activeSession
             quickWatchResult = DebugEvaluateResult(
                 sessionID: session?.sessionId ?? 0,
@@ -2502,21 +2500,27 @@ public final class DebugController {
             )
             return
         }
-        let result = backend.evaluateQuickWatch(
-            sessionID: context.sessionID,
-            stopGeneration: context.stopGeneration,
-            frameID: context.frameID,
-            expression: expression
-        )
-        guard isQuickWatchOpen,
-              currentLiveStopContext() == context,
-              result.sessionID == context.sessionID,
-              result.stopGeneration == context.stopGeneration,
-              result.frameID == context.frameID else {
-            if isQuickWatchOpen { quickWatchResult = nil }
-            return
+        perform(.inspection(context.sessionID), {
+            $0.evaluateQuickWatch(
+                sessionID: context.sessionID,
+                stopGeneration: context.stopGeneration,
+                frameID: context.frameID,
+                expression: expression
+            )
+        }) { controller, result in
+            guard controller.isQuickWatchOpen,
+                  controller.quickWatchExpression.trimmingCharacters(in: .whitespacesAndNewlines) == expression else {
+                return
+            }
+            guard controller.currentLiveStopContext() == context,
+                  result.sessionID == context.sessionID,
+                  result.stopGeneration == context.stopGeneration,
+                  result.frameID == context.frameID else {
+                controller.quickWatchResult = nil
+                return
+            }
+            controller.quickWatchResult = result
         }
-        quickWatchResult = result
     }
 
     public func promoteQuickWatchToWatch() {
@@ -2583,81 +2587,43 @@ public final class DebugController {
         filePath: String,
         line: UInt32,
         suppressErrors: Bool = false,
-        onPresented: (() -> Void)? = nil
+        onPresented: (@MainActor () -> Void)? = nil
     ) {
         let trimmed = expression.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let context = currentLiveStopContext(), let backend else {
+        guard !trimmed.isEmpty, let context = currentLiveStopContext(), backend != nil else {
             dismissHoverDataTip()
             return
         }
         hoverDataTipGeneration &+= 1
         let requestGeneration = hoverDataTipGeneration
-        if backend.prefersAsyncBlockingCalls {
-            let attachGen = attachGeneration
-            Task { @MainActor [weak self] in
-                let result = await Task.detached(priority: .userInitiated) {
-                    backend.evaluateHoverDatatip(
-                        sessionID: context.sessionID,
-                        stopGeneration: context.stopGeneration,
-                        frameID: context.frameID,
-                        expression: trimmed
-                    )
-                }.value
-                guard let self,
-                      self.attachGeneration == attachGen,
-                      self.hoverDataTipGeneration == requestGeneration,
-                      self.currentLiveStopContext() == context else {
-                    return
-                }
-                guard let result,
-                      result.sessionID == context.sessionID,
-                      result.stopGeneration == context.stopGeneration,
-                      result.frameID == context.frameID else {
-                    if !suppressErrors {
-                        self.activeHoverDataTip = nil
-                    }
-                    return
-                }
-                if suppressErrors, result.errorMessage != nil {
-                    return
-                }
-                self.hoverDataTipAnchor = (filePath: filePath, line: line)
-                self.activeHoverDataTip = result
-                onPresented?()
+        perform(.inspection(context.sessionID), {
+            $0.evaluateHoverDatatip(
+                sessionID: context.sessionID,
+                stopGeneration: context.stopGeneration,
+                frameID: context.frameID,
+                expression: trimmed
+            )
+        }) { controller, result in
+            guard controller.hoverDataTipGeneration == requestGeneration,
+                  controller.currentLiveStopContext() == context else {
+                return
             }
-            return
-        }
-        if !suppressErrors {
-            hoverDataTipAnchor = (filePath: filePath, line: line)
-            activeHoverDataTip = nil
-        }
-        let result = backend.evaluateHoverDatatip(
-            sessionID: context.sessionID,
-            stopGeneration: context.stopGeneration,
-            frameID: context.frameID,
-            expression: trimmed
-        )
-        guard hoverDataTipGeneration == requestGeneration,
-              currentLiveStopContext() == context else { return }
-        if !suppressErrors {
-            guard hoverDataTipAnchor?.filePath == filePath,
-                  hoverDataTipAnchor?.line == line else { return }
-        }
-        guard let result,
-              result.sessionID == context.sessionID,
-              result.stopGeneration == context.stopGeneration,
-              result.frameID == context.frameID else {
-            if !suppressErrors {
-                activeHoverDataTip = nil
+            guard let result,
+                  result.sessionID == context.sessionID,
+                  result.stopGeneration == context.stopGeneration,
+                  result.frameID == context.frameID else {
+                if !suppressErrors {
+                    controller.activeHoverDataTip = nil
+                }
+                return
             }
-            return
+            if suppressErrors, result.errorMessage != nil {
+                return
+            }
+            controller.hoverDataTipAnchor = (filePath: filePath, line: line)
+            controller.activeHoverDataTip = result
+            onPresented?()
         }
-        if suppressErrors, result.errorMessage != nil {
-            return
-        }
-        hoverDataTipAnchor = (filePath: filePath, line: line)
-        activeHoverDataTip = result
-        onPresented?()
     }
 
     public func dismissHoverDataTip() {
@@ -2674,53 +2640,41 @@ public final class DebugController {
 
     public func pinDataTip(filePath: String, line: UInt32, expression: String) {
         let trimmed = expression.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !isHistoricalMode, let backend else { return }
+        guard !trimmed.isEmpty, !isHistoricalMode else { return }
         let canonical = DiagnosticTargetIdentity.canonicalPath(filePath)
-        pinnedDataTips = backend.pinDatatip(canonicalPath: canonical, line: line, expression: trimmed)
+        mutatePins { $0.pinDatatip(canonicalPath: canonical, line: line, expression: trimmed) }
     }
 
     public func unpinDataTip(id: String) {
-        guard let backend else { return }
-        pinnedDataTips = backend.unpinDatatip(id: id)
+        mutatePins { $0.unpinDatatip(id: id) }
+    }
+
+    private func mutatePins(_ work: @escaping @Sendable (any DebugBackend) -> [PinnedDataTipRecord]) {
+        watchRevision &+= 1
+        perform(.workspace, work) { $0.pinnedDataTips = $1 }
     }
 
     public func clearAllPinnedDataTips() {
-        guard let backend else { return }
-        pinnedDataTips = backend.clearPinnedDatatips()
+        mutatePins { $0.clearPinnedDatatips() }
     }
 
     public func updatePinnedDataTipNote(id: String, note: String) {
-        guard let backend else { return }
-        pinnedDataTips = backend.updatePinnedDatatip(
-            id: id,
-            note: note,
-            offsetX: nil,
-            offsetY: nil,
-            collapsed: nil
-        )
+        mutatePins {
+            $0.updatePinnedDatatip(id: id, note: note, offsetX: nil, offsetY: nil, collapsed: nil)
+        }
     }
 
     public func updatePinnedDataTipPosition(id: String, offsetX: Double, offsetY: Double) {
-        guard let backend else { return }
-        pinnedDataTips = backend.updatePinnedDatatip(
-            id: id,
-            note: nil,
-            offsetX: offsetX,
-            offsetY: offsetY,
-            collapsed: nil
-        )
+        mutatePins {
+            $0.updatePinnedDatatip(id: id, note: nil, offsetX: offsetX, offsetY: offsetY, collapsed: nil)
+        }
     }
 
     public func togglePinnedDataTipCollapsed(id: String) {
-        guard let backend else { return }
         let current = pinnedDataTips.first(where: { $0.id == id })?.collapsed ?? false
-        pinnedDataTips = backend.updatePinnedDatatip(
-            id: id,
-            note: nil,
-            offsetX: nil,
-            offsetY: nil,
-            collapsed: !current
-        )
+        mutatePins {
+            $0.updatePinnedDatatip(id: id, note: nil, offsetX: nil, offsetY: nil, collapsed: !current)
+        }
     }
 
     // MARK: - Debug Console & Immediate
@@ -2756,32 +2710,41 @@ public final class DebugController {
             immediatePromptError = nil
             return
         }
-        guard isImmediatePromptEnabled, let backend, let context = currentLiveStopContext() else {
+        guard isImmediatePromptEnabled, backend != nil, let context = currentLiveStopContext() else {
             immediatePromptError = "Immediate Window requires a paused debug session."
             return
         }
-        let entry = backend.evaluateImmediate(
-            sessionID: context.sessionID,
-            stopGeneration: context.stopGeneration,
-            frameID: context.frameID,
-            expression: trimmed
-        )
-        guard currentLiveStopContext() == context, entry.sessionId == context.sessionID else {
-            immediatePromptError = "The debugger state changed before the expression was evaluated."
-            return
-        }
-        appendConsoleEntry(entry)
-        if entry.category == .replError {
-            immediatePromptError = trimmedOrNil(entry.message) ?? "The expression could not be evaluated."
-            return
-        }
-        immediateInput = ""
+        pendingImmediateSessionIDs.insert(context.sessionID)
         immediatePromptError = nil
-        immediateHistoryIndex = nil
-        if immediateHistory.last != trimmed {
-            immediateHistory.append(trimmed)
+        perform(.inspection(context.sessionID), {
+            $0.evaluateImmediate(
+                sessionID: context.sessionID,
+                stopGeneration: context.stopGeneration,
+                frameID: context.frameID,
+                expression: trimmed
+            )
+        }) { controller, entry in
+            controller.pendingImmediateSessionIDs.remove(context.sessionID)
+            guard controller.currentLiveStopContext() == context, entry.sessionId == context.sessionID else {
+                if controller.activeSessionID == context.sessionID {
+                    controller.immediatePromptError = "The debugger state changed before the expression was evaluated."
+                }
+                return
+            }
+            controller.appendConsoleEntry(entry)
+            if entry.category == .replError {
+                controller.immediatePromptError = controller.trimmedOrNil(entry.message)
+                    ?? "The expression could not be evaluated."
+                return
+            }
+            controller.immediateInput = ""
+            controller.immediatePromptError = nil
+            controller.immediateHistoryIndex = nil
+            if controller.immediateHistory.last != trimmed {
+                controller.immediateHistory.append(trimmed)
+            }
+            controller.immediateHistoryBySession[context.sessionID] = controller.immediateHistory
         }
-        immediateHistoryBySession[context.sessionID] = immediateHistory
     }
 
     public func recallPreviousImmediateCommand() {
@@ -2812,8 +2775,8 @@ public final class DebugController {
     }
 
     public func clearConsole() {
-        if let sessionID = activeSessionID, let backend {
-            backend.clearConsole(sessionID: sessionID)
+        if let sessionID = activeSessionID, backend != nil {
+            perform(.workspace, { $0.clearConsole(sessionID: sessionID) })
             consoleBySession[sessionID] = []
             consoleEntries = []
         } else {
@@ -2825,18 +2788,40 @@ public final class DebugController {
 
     public func focusDiagnosticToolsForPerfTip(sessionID: UInt64? = nil, stopGeneration: UInt64? = nil) {
         activeDiagnosticTab = .events
-        guard let id = sessionID ?? activeSessionID, let backend else {
+        guard let id = sessionID ?? activeSessionID, backend != nil else {
             onRequestDiagnosticTools?(sessionID ?? activeSessionID ?? 0)
             return
         }
         let stop = stopGeneration ?? activeSession?.stopGeneration
-        if activeSessionID != id { selectSession(sessionID: id) }
+        if activeSessionID != id {
+            selectSession(sessionID: id) { [weak self] in self?.showPerfTipInterval(sessionID: id, stopGeneration: stop) }
+        } else {
+            showPerfTipInterval(sessionID: id, stopGeneration: stop)
+        }
+    }
+
+    private func showPerfTipInterval(sessionID id: UInt64, stopGeneration stop: UInt64?) {
         guard activeSessionID == id else { return }
         activeDiagnosticTab = .events
-        defer { onRequestDiagnosticTools?(id) }
-        let retained = backend.queryTimeline(sessionID: id, categories: [], search: nil, rangeStartMs: nil, rangeEndMs: nil)
+        perform(.inspection(id), { backend in
+            (
+                backend.queryTimeline(sessionID: id, categories: [], search: nil, rangeStartMs: nil, rangeEndMs: nil),
+                backend.listHistoricalSnapshots(sessionID: id).first(where: { $0.stopGeneration == stop })
+            )
+        }) { controller, loaded in
+            guard controller.activeSessionID == id else { return }
+            controller.applyPerfTipInterval(sessionID: id, retained: loaded.0, snapshot: loaded.1)
+            controller.onRequestDiagnosticTools?(id)
+        }
+    }
+
+    private func applyPerfTipInterval(
+        sessionID id: UInt64,
+        retained: DebugTimelineQueryResult,
+        snapshot: DebugHistoricalSnapshot?
+    ) {
         timelineBySession[id] = retained.events
-        guard let snapshot = backend.listHistoricalSnapshots(sessionID: id).first(where: { $0.stopGeneration == stop }),
+        guard let snapshot,
               let event = retained.events.first(where: { $0.sessionId == id && $0.snapshotId == snapshot.snapshotID }),
               let elapsed = event.elapsedMs else {
             setSelectedTimeRange(nil)
@@ -2874,32 +2859,57 @@ public final class DebugController {
     }
 
     public func refreshTimeline() {
-        guard let sessionID = activeSessionID, let backend else {
+        guard let sessionID = activeSessionID, backend != nil else {
             timelineEvents = []
             timelineEvictedCount = 0
             timelineRetainedFromMs = nil
             selectedTimelineEventID = nil
             return
         }
-        let result = backend.queryTimeline(
-            sessionID: sessionID,
-            categories: Array(timelineCategoryFilters),
-            search: trimmedOrNil(timelineSearchQuery),
-            rangeStartMs: selectedTimeRangeMs?.lowerBound,
-            rangeEndMs: selectedTimeRangeMs?.upperBound
-        )
-        guard activeSessionID == sessionID else { return }
-        var byID: [UInt64: DiagnosticTimelineEvent] = [:]
-        for event in (timelineBySession[sessionID] ?? []) + result.events {
-            byID[event.id] = event
+        // Show what is already retained right away; the query fills in the rest.
+        applyTimelineFilters(sessionID: sessionID)
+        let categories = Array(timelineCategoryFilters)
+        let range = selectedTimeRangeMs
+        perform(.inspection(sessionID), {
+            $0.queryTimeline(
+                sessionID: sessionID,
+                categories: categories,
+                search: nil,
+                rangeStartMs: range?.lowerBound,
+                rangeEndMs: range?.upperBound
+            )
+        }) { controller, result in
+            guard controller.activeSessionID == sessionID, controller.selectedTimeRangeMs == range else { return }
+            var byID: [UInt64: DiagnosticTimelineEvent] = [:]
+            for event in (controller.timelineBySession[sessionID] ?? []) + result.events {
+                byID[event.id] = event
+            }
+            controller.timelineBySession[sessionID] = byID.values.sorted { ($0.relativeMs, $0.id) < ($1.relativeMs, $1.id) }
+            controller.timelineEvictedCount = result.evictedCount
+            controller.timelineRetainedFromMs = result.retainedFromMs
+            controller.applyTimelineFilters(sessionID: sessionID)
         }
-        let all = byID.values.sorted { ($0.relativeMs, $0.id) < ($1.relativeMs, $1.id) }
-        timelineBySession[sessionID] = all
-        timelineEvictedCount = result.evictedCount
-        timelineRetainedFromMs = result.retainedFromMs
-        timelineEvents = all.filter { matchesTimelineFilters($0) }
+    }
+
+    private func applyTimelineFilters(sessionID: UInt64) {
+        timelineEvents = (timelineBySession[sessionID] ?? []).filter { matchesTimelineFilters($0) }
         if let selected = selectedTimelineEventID, !timelineEvents.contains(where: { $0.id == selected }) {
             selectedTimelineEventID = nil
+        }
+    }
+
+    /// Typing in the timeline search filters retained events without a backend call.
+    private func scheduleTimelineFilter() {
+        timelineFilterTask?.cancel()
+        guard let sessionID = activeSessionID, let delay = backend?.callExecutor.filterDebounce else { return }
+        guard delay > .zero else {
+            applyTimelineFilters(sessionID: sessionID)
+            return
+        }
+        timelineFilterTask = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self, self.activeSessionID == sessionID else { return }
+            self.applyTimelineFilters(sessionID: sessionID)
         }
     }
 
@@ -2921,28 +2931,31 @@ public final class DebugController {
     }
 
     public func refreshTelemetry() {
-        guard let sessionID = activeSessionID, let backend else {
+        guard let sessionID = activeSessionID, backend != nil else {
             telemetrySamples = []
             return
         }
-        let loaded = backend.telemetrySamples(
-            sessionID: sessionID,
-            rangeStartMs: selectedTimeRangeMs?.lowerBound,
-            rangeEndMs: selectedTimeRangeMs?.upperBound
-        )
-        guard activeSessionID == sessionID else { return }
-        let combined = mergeTelemetrySamples((telemetryBySession[sessionID] ?? []) + loaded)
-        telemetryBySession[sessionID] = combined
-        telemetrySamples = combined.filter { sampleInSelectedRange($0) }
+        let range = selectedTimeRangeMs
+        perform(.inspection(sessionID), {
+            $0.telemetrySamples(sessionID: sessionID, rangeStartMs: range?.lowerBound, rangeEndMs: range?.upperBound)
+        }) { controller, loaded in
+            guard controller.activeSessionID == sessionID else { return }
+            let combined = controller.mergeTelemetrySamples((controller.telemetryBySession[sessionID] ?? []) + loaded)
+            controller.telemetryBySession[sessionID] = combined
+            controller.telemetrySamples = combined.filter { controller.sampleInSelectedRange($0) }
+        }
     }
 
     public func toggleTelemetryRecording() {
-        guard let session = activeSession, let backend else { return }
+        guard let session = activeSession else { return }
+        let sessionID = session.sessionId
         let newValue = !isTelemetryRecording
-        backend.setTelemetryRecording(sessionID: session.sessionId, recording: newValue)
-        guard activeSessionID == session.sessionId else { return }
-        isTelemetryRecording = newValue
-        telemetryRecordingBySession[session.sessionId] = newValue
+        perform(.workspace, { $0.setTelemetryRecording(sessionID: sessionID, recording: newValue) }) { controller, _ in
+            controller.telemetryRecordingBySession[sessionID] = newValue
+            if controller.activeSessionID == sessionID {
+                controller.isTelemetryRecording = newValue
+            }
+        }
     }
 
     public func setSelectedTimeRange(_ range: ClosedRange<UInt64>?) {
@@ -2958,17 +2971,14 @@ public final class DebugController {
     // MARK: - Diagnostic Tools: CPU
 
     public func toggleCPUProfiling() {
-        guard let sessionID = activeSessionID, let backend else { return }
+        guard let sessionID = activeSessionID else { return }
         let target = !isCPUProfilingRecording
-        let enabled = backend.setCPUProfiling(sessionID: sessionID, enabled: target)
-        guard activeSessionID == sessionID else { return }
-        if enabled {
-            isCPUProfilingRecording = target
-        } else {
-            isCPUProfilingRecording = false
+        perform(.inspection(sessionID), { $0.setCPUProfiling(sessionID: sessionID, enabled: target) }) { controller, enabled in
+            guard controller.activeSessionID == sessionID else { return }
+            controller.isCPUProfilingRecording = enabled && target
+            controller.cpuRecordingBySession[sessionID] = controller.isCPUProfilingRecording
+            controller.refreshCPUProfile(syncRecording: false)
         }
-        cpuRecordingBySession[sessionID] = isCPUProfilingRecording
-        refreshCPUProfile(syncRecording: false)
     }
 
     public func refreshCPUProfile() {
@@ -2976,25 +2986,32 @@ public final class DebugController {
     }
 
     private func refreshCPUProfile(syncRecording: Bool) {
-        guard let sessionID = activeSessionID, let backend else {
+        guard let sessionID = activeSessionID, backend != nil else {
             cpuProfileSnapshot = nil
             if syncRecording { isCPUProfilingRecording = false }
             return
         }
-        let snapshot = backend.getCPUProfile(
-            sessionID: sessionID,
-            rangeStartMs: selectedTimeRangeMs?.lowerBound,
-            rangeEndMs: selectedTimeRangeMs?.upperBound,
-            justMyCode: justMyCode,
-            showExternalCode: cpuShowExternalCode
-        )
-        guard activeSessionID == sessionID else { return }
-        cpuProfileSnapshot = snapshot
-        if syncRecording {
-            isCPUProfilingRecording = snapshot.isRecording
-            cpuRecordingBySession[sessionID] = snapshot.isRecording
-        } else {
-            cpuRecordingBySession[sessionID] = isCPUProfilingRecording
+        let range = selectedTimeRangeMs
+        let mine = justMyCode
+        let external = cpuShowExternalCode
+        perform(.inspection(sessionID), {
+            $0.getCPUProfile(
+                sessionID: sessionID,
+                rangeStartMs: range?.lowerBound,
+                rangeEndMs: range?.upperBound,
+                justMyCode: mine,
+                showExternalCode: external
+            )
+        }) { controller, snapshot in
+            guard controller.activeSessionID == sessionID, controller.selectedTimeRangeMs == range,
+                  controller.cpuShowExternalCode == external else { return }
+            controller.cpuProfileSnapshot = snapshot
+            if syncRecording {
+                controller.isCPUProfilingRecording = snapshot.isRecording
+                controller.cpuRecordingBySession[sessionID] = snapshot.isRecording
+            } else {
+                controller.cpuRecordingBySession[sessionID] = controller.isCPUProfilingRecording
+            }
         }
     }
 
@@ -3016,21 +3033,11 @@ public final class DebugController {
     }
 
     public func takeMemorySnapshot() {
-        guard let sessionID = activeSessionID, let backend else { return }
-        if backend.prefersAsyncBlockingCalls {
-            let generation = attachGeneration
-            Task { @MainActor [weak self] in
-                let summary = await Task.detached(priority: .userInitiated) {
-                    backend.takeMemorySnapshot(sessionID: sessionID)
-                }.value
-                guard let self, self.attachGeneration == generation, self.activeSessionID == sessionID else { return }
-                self.applyMemorySnapshotSummary(summary)
-            }
-            return
+        guard let sessionID = activeSessionID else { return }
+        perform(.inspection(sessionID), { $0.takeMemorySnapshot(sessionID: sessionID) }) { controller, summary in
+            guard controller.activeSessionID == sessionID else { return }
+            controller.applyMemorySnapshotSummary(summary)
         }
-        let summary = backend.takeMemorySnapshot(sessionID: sessionID)
-        guard activeSessionID == sessionID else { return }
-        applyMemorySnapshotSummary(summary)
     }
 
     private func applyMemorySnapshotSummary(_ summary: MemorySnapshotSummary) {
@@ -3047,37 +3054,47 @@ public final class DebugController {
     }
 
     public func compareMemorySnapshots(snapshotID: UInt64, baselineID: UInt64?) {
-        guard let sessionID = activeSessionID, let backend else {
+        guard let sessionID = activeSessionID, backend != nil else {
             memoryComparison = nil
             return
         }
         selectedMemorySnapshotID = snapshotID
         baselineMemorySnapshotID = baselineID
-        let comparison = backend.compareMemorySnapshots(
-            sessionID: sessionID,
-            snapshotID: snapshotID,
-            baselineSnapshotID: baselineID,
-            search: trimmedOrNil(memorySearchQuery),
-            hideSystemTypes: memoryHideSystemTypes
-        )
-        guard activeSessionID == sessionID else { return }
-        if comparison.sessionID == sessionID {
-            memoryComparison = comparison
-        } else {
-            memoryComparison = nil
+        let search = trimmedOrNil(memorySearchQuery)
+        let hideSystemTypes = memoryHideSystemTypes
+        perform(.inspection(sessionID), {
+            $0.compareMemorySnapshots(
+                sessionID: sessionID,
+                snapshotID: snapshotID,
+                baselineSnapshotID: baselineID,
+                search: search,
+                hideSystemTypes: hideSystemTypes
+            )
+        }) { controller, comparison in
+            guard controller.activeSessionID == sessionID,
+                  controller.selectedMemorySnapshotID == snapshotID,
+                  controller.baselineMemorySnapshotID == baselineID,
+                  controller.trimmedOrNil(controller.memorySearchQuery) == search,
+                  controller.memoryHideSystemTypes == hideSystemTypes else { return }
+            controller.memoryComparison = comparison.sessionID == sessionID ? comparison : nil
         }
     }
 
     public func refreshMemorySnapshots() {
-        guard let sessionID = activeSessionID, let backend else {
+        guard let sessionID = activeSessionID, backend != nil else {
             memorySnapshots = []
             selectedMemorySnapshotID = nil
             baselineMemorySnapshotID = nil
             memoryComparison = nil
             return
         }
-        let loaded = backend.listMemorySnapshots(sessionID: sessionID)
-        guard activeSessionID == sessionID else { return }
+        perform(.inspection(sessionID), { $0.listMemorySnapshots(sessionID: sessionID) }) { controller, loaded in
+            guard controller.activeSessionID == sessionID else { return }
+            controller.applyMemorySnapshotList(loaded)
+        }
+    }
+
+    private func applyMemorySnapshotList(_ loaded: [MemorySnapshotSummary]) {
         memorySnapshots = loaded.filter { snapshot in
             selectedTimeRangeMs.map { $0.contains(snapshot.relativeMs) } ?? true
         }.sorted { $0.snapshotID < $1.snapshotID }
@@ -3093,27 +3110,16 @@ public final class DebugController {
     // MARK: - Hot Reload
 
     public func applyCodeChanges(updatedFiles: [DebugEnvVar]) {
-        guard let session = activeSession, let backend else { return }
+        guard let session = activeSession else { return }
         let sessionID = session.sessionId
-        if backend.prefersAsyncBlockingCalls {
-            let generation = attachGeneration
-            Task { @MainActor [weak self] in
-                let result = await Task.detached(priority: .userInitiated) {
-                    backend.applyHotReload(sessionID: sessionID, updatedFiles: updatedFiles)
-                }.value
-                guard let self, self.attachGeneration == generation else { return }
-                self.hotReloadResultsBySession[sessionID] = result
-                guard self.activeSessionID == sessionID else { return }
-                self.lastHotReloadResult = result
-                self.applyHotReloadPromptState(result)
-            }
-            return
+        perform(.control(sessionID), {
+            $0.applyHotReload(sessionID: sessionID, updatedFiles: updatedFiles)
+        }) { controller, result in
+            controller.hotReloadResultsBySession[sessionID] = result
+            guard controller.activeSessionID == sessionID else { return }
+            controller.lastHotReloadResult = result
+            controller.applyHotReloadPromptState(result)
         }
-        let result = backend.applyHotReload(sessionID: sessionID, updatedFiles: updatedFiles)
-        guard activeSessionID == sessionID else { return }
-        hotReloadResultsBySession[sessionID] = result
-        lastHotReloadResult = result
-        applyHotReloadPromptState(result)
     }
 
     public func handleDocumentSaved(filePath: String, text: String) {
@@ -3158,8 +3164,12 @@ public final class DebugController {
         refreshNavigation: Bool
     ) {
         activeHistoricalSnapshot = snapshot
-        if refreshNavigation, let backend, activeSessionID == snapshot.sessionID {
-            historicalNavigationState = backend.historicalNavigationState(sessionID: snapshot.sessionID)
+        if refreshNavigation, activeSessionID == snapshot.sessionID {
+            let sessionID = snapshot.sessionID
+            perform(.inspection(sessionID), { $0.historicalNavigationState(sessionID: sessionID) }) {
+                guard $0.activeSessionID == sessionID else { return }
+                $0.historicalNavigationState = $1
+            }
         }
         callStack = snapshot.frames
         if let threadID = snapshot.activeThreadID {
@@ -3204,62 +3214,76 @@ public final class DebugController {
         invalidateAIContextPreviewIfContextChanged(previousSignature: aiContextSignature)
     }
 
+    private func navigateHistory(
+        _ move: @escaping @Sendable (any DebugBackend, UInt64) -> DebugHistoricalSnapshot?,
+        then apply: @escaping @MainActor (DebugController, DebugHistoricalSnapshot?) -> Void
+    ) {
+        guard let session = activeSession else { return }
+        let sessionID = session.sessionId
+        let stopGeneration = session.stopGeneration
+        perform(.control(sessionID), { backend in
+            let snapshot = move(backend, sessionID)
+            return (snapshot, backend.historicalNavigationState(sessionID: sessionID))
+        }) { controller, result in
+            guard controller.activeSessionID == sessionID,
+                  controller.activeSession?.stopGeneration == stopGeneration else { return }
+            controller.historicalNavigationState = result.1
+            apply(controller, result.0)
+        }
+    }
+
     public func stepBackward() {
-        guard let session = activeSession, let backend else { return }
-        let snapshot = backend.stepBackward(sessionID: session.sessionId)
-        guard activeSessionID == session.sessionId else { return }
-        historicalNavigationState = backend.historicalNavigationState(sessionID: session.sessionId)
-        guard let snapshot else { return }
-        applyHistoricalSnapshot(snapshot, refreshNavigation: false)
+        navigateHistory({ $0.stepBackward(sessionID: $1) }) { controller, snapshot in
+            guard let snapshot else { return }
+            controller.applyHistoricalSnapshot(snapshot, refreshNavigation: false)
+        }
     }
 
     public func stepForward() {
-        guard let session = activeSession, let backend else { return }
         let wasHistorical = isHistoricalMode
-        let snapshot = backend.stepForward(sessionID: session.sessionId)
-        guard activeSessionID == session.sessionId else { return }
-        historicalNavigationState = backend.historicalNavigationState(sessionID: session.sessionId)
-        if let snapshot {
-            applyHistoricalSnapshot(snapshot, refreshNavigation: false)
-            return
+        navigateHistory({ $0.stepForward(sessionID: $1) }) { controller, snapshot in
+            if let snapshot {
+                controller.applyHistoricalSnapshot(snapshot, refreshNavigation: false)
+                return
+            }
+            guard wasHistorical, let session = controller.activeSession else { return }
+            let previous = controller.historicalNavigationState
+            controller.historicalNavigationState = HistoricalNavigationState(
+                activeSnapshotIndex: nil,
+                totalSnapshots: previous?.totalSnapshots ?? 0,
+                evictedCount: previous?.evictedCount ?? 0,
+                liveReverseExecutionSupported: previous?.liveReverseExecutionSupported ?? false,
+                liveReverseExplanation: previous?.liveReverseExplanation ?? ""
+            )
+            controller.showLiveState(of: session)
         }
-        guard wasHistorical else { return }
-        let previousNavigation = historicalNavigationState
-        historicalNavigationState = HistoricalNavigationState(
-            activeSnapshotIndex: nil,
-            totalSnapshots: previousNavigation?.totalSnapshots ?? 0,
-            evictedCount: previousNavigation?.evictedCount ?? 0,
-            liveReverseExecutionSupported: previousNavigation?.liveReverseExecutionSupported ?? false,
-            liveReverseExplanation: previousNavigation?.liveReverseExplanation ?? ""
-        )
-        activeHistoricalSnapshot = nil
-        activePerfTipElapsedMs = session.stage == .paused ? session.elapsedSinceResumeMs : nil
-        loadedInspectionStop = nil
-        if session.stage == .paused {
-            loadInspectionForActiveSession(preserveSelection: false)
-            navigateToActivePausedLocation(for: session)
-        } else {
-            clearLiveInspectionState()
-        }
-        invalidateAIContextPreviewIfContextChanged(previousSignature: aiContextSignature)
     }
 
     public func activateHistoricalSnapshot(snapshotID: UInt64) {
-        guard let session = activeSession, let backend else { return }
-        let snapshot = backend.selectHistoricalSnapshot(sessionID: session.sessionId, snapshotID: snapshotID)
-        guard activeSessionID == session.sessionId else { return }
-        historicalNavigationState = backend.historicalNavigationState(sessionID: session.sessionId)
-        guard let snapshot else { return }
-        applyHistoricalSnapshot(snapshot, refreshNavigation: false)
+        navigateHistory({ $0.selectHistoricalSnapshot(sessionID: $1, snapshotID: snapshotID) }) { controller, snapshot in
+            guard let snapshot else { return }
+            controller.applyHistoricalSnapshot(snapshot, refreshNavigation: false)
+        }
     }
 
     public func returnToLiveDebugging() {
         guard isHistoricalMode else { return }
-        guard let session = activeSession, let backend else {
+        guard let session = activeSession, backend != nil else {
             activeHistoricalSnapshot = nil
             return
         }
-        historicalNavigationState = backend.returnToLive(sessionID: session.sessionId)
+        returnBackendToLive(sessionID: session.sessionId)
+        showLiveState(of: session)
+    }
+
+    private func returnBackendToLive(sessionID: UInt64) {
+        perform(.control(sessionID), { $0.returnToLive(sessionID: sessionID) }) {
+            guard $0.activeSessionID == sessionID else { return }
+            $0.historicalNavigationState = $1
+        }
+    }
+
+    private func showLiveState(of session: DebugSessionSnapshot) {
         activeHistoricalSnapshot = nil
         activePerfTipElapsedMs = session.stage == .paused ? session.elapsedSinceResumeMs : nil
         loadedInspectionStop = nil
