@@ -2,6 +2,50 @@ import Foundation
 @testable import MinkFeatures
 import Testing
 
+/// Splits a displayed breakpoint into what the backend saves and what a session bound.
+func makeBreakpointEvent(
+    workspacePath: String,
+    sessionId: UInt64?,
+    breakpoints: [SessionBreakpoint],
+    warningMessage: String?
+) -> BreakpointUpdateEvent {
+    BreakpointUpdateEvent(
+        workspacePath: workspacePath,
+        sessionId: sessionId,
+        breakpoints: breakpoints.map(\.definition),
+        bindings: breakpoints.compactMap(\.binding),
+        warningMessage: warningMessage
+    )
+}
+
+extension SessionBreakpoint {
+    var definition: BreakpointRecord {
+        BreakpointRecord(
+            id: id, kind: kind, canonicalPath: canonicalPath, requestedLine: requestedLine,
+            functionName: functionName, enabled: enabled, condition: condition,
+            hitCountOperator: hitCountOperator, hitCountValue: hitCountValue, validationError: nil
+        )
+    }
+
+    var binding: BreakpointBinding? {
+        sessionId.map {
+            BreakpointBinding(
+                breakpointId: id, sessionId: $0, state: verificationState,
+                boundLine: boundLine, message: verificationMessage, sourcePath: nil
+            )
+        }
+    }
+}
+
+private extension BreakpointUpdateEvent {
+    var sessionBreakpoints: [SessionBreakpoint] {
+        breakpoints.map { definition in
+            let binding = bindings.first { $0.breakpointId == definition.id }
+            return SessionBreakpoint(definition: definition, binding: binding, sessionID: binding?.sessionId)
+        }
+    }
+}
+
 // MARK: - Deterministic DebugBackend mock
 
 final class MockDebugBackend: DebugBackend, @unchecked Sendable {
@@ -390,7 +434,7 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
 
     // MARK: Breakpoints
 
-    private var breakpointsStorage: [BreakpointRecord] = []
+    private var breakpointsStorage: [SessionBreakpoint] = []
     private var breakpointUpdateQueue: [BreakpointUpdateEvent] = []
     private var toggleBreakpointCallsStorage: [(String, UInt32)] = []
     private var upsertSourceSpecsStorage: [SourceBreakpointSpec] = []
@@ -410,7 +454,7 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
     var deleteAllBreakpointsCalls: Int { locked { deleteAllBreakpointsCallsStorage } }
     var listBreakpointsCalls: [String?] { locked { listBreakpointsCallsStorage } }
 
-    func setBreakpoints(_ records: [BreakpointRecord]) {
+    func setBreakpoints(_ records: [SessionBreakpoint]) {
         locked { breakpointsStorage = records }
     }
 
@@ -420,11 +464,11 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
 
     private func nextBreakpointEvent(defaultEvent: () -> BreakpointUpdateEvent) -> BreakpointUpdateEvent {
         if let queued = locked({ breakpointUpdateQueue.isEmpty ? nil : breakpointUpdateQueue.removeFirst() }) {
-            locked { breakpointsStorage = queued.breakpoints }
+            locked { breakpointsStorage = queued.sessionBreakpoints }
             return queued
         }
         let event = defaultEvent()
-        locked { breakpointsStorage = event.breakpoints }
+        locked { breakpointsStorage = event.sessionBreakpoints }
         return event
     }
 
@@ -432,12 +476,12 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
         locked {
             listBreakpointsCallsStorage.append(search)
             let trimmed = search?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            guard !trimmed.isEmpty else { return breakpointsStorage }
+            guard !trimmed.isEmpty else { return breakpointsStorage.map(\.definition) }
             return breakpointsStorage.filter {
                 ($0.canonicalPath ?? "").localizedCaseInsensitiveContains(trimmed)
                     || ($0.functionName ?? "").localizedCaseInsensitiveContains(trimmed)
                     || ($0.condition ?? "").localizedCaseInsensitiveContains(trimmed)
-            }
+            }.map(\.definition)
         }
     }
 
@@ -446,7 +490,7 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
             toggleBreakpointCallsStorage.append((path, line))
             if !breakpointUpdateQueue.isEmpty {
                 let event = breakpointUpdateQueue.removeFirst()
-                breakpointsStorage = event.breakpoints
+                breakpointsStorage = event.sessionBreakpoints
                 return event
             }
             if let index = breakpointsStorage.firstIndex(where: {
@@ -457,7 +501,7 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
                 breakpointsStorage.remove(at: index)
             } else {
                 breakpointsStorage.append(
-                    BreakpointRecord(
+                    SessionBreakpoint(
                         id: "bp-\(path):\(line)",
                         kind: .source,
                         canonicalPath: path,
@@ -474,7 +518,7 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
                     )
                 )
             }
-            return BreakpointUpdateEvent(
+            return makeBreakpointEvent(
                 workspacePath: "/work",
                 sessionId: nil,
                 breakpoints: breakpointsStorage,
@@ -488,11 +532,11 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
             upsertSourceSpecsStorage.append(spec)
             if !breakpointUpdateQueue.isEmpty {
                 let event = breakpointUpdateQueue.removeFirst()
-                breakpointsStorage = event.breakpoints
+                breakpointsStorage = event.sessionBreakpoints
                 return event
             }
             let id = spec.id ?? "bp-\(spec.canonicalPath):\(spec.requestedLine)"
-            let record = BreakpointRecord(
+            let record = SessionBreakpoint(
                 id: id,
                 kind: .source,
                 canonicalPath: spec.canonicalPath,
@@ -512,7 +556,7 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
             } else {
                 breakpointsStorage.append(record)
             }
-            return BreakpointUpdateEvent(
+            return makeBreakpointEvent(
                 workspacePath: "/work",
                 sessionId: nil,
                 breakpoints: breakpointsStorage,
@@ -526,11 +570,11 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
             upsertFunctionSpecsStorage.append(spec)
             if !breakpointUpdateQueue.isEmpty {
                 let event = breakpointUpdateQueue.removeFirst()
-                breakpointsStorage = event.breakpoints
+                breakpointsStorage = event.sessionBreakpoints
                 return event
             }
             let id = spec.id ?? "fn-\(spec.functionName)"
-            let record = BreakpointRecord(
+            let record = SessionBreakpoint(
                 id: id,
                 kind: .function,
                 canonicalPath: nil,
@@ -546,7 +590,7 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
                 sessionId: nil
             )
             breakpointsStorage.append(record)
-            return BreakpointUpdateEvent(
+            return makeBreakpointEvent(
                 workspacePath: "/work",
                 sessionId: nil,
                 breakpoints: breakpointsStorage,
@@ -562,7 +606,7 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
                 if let index = breakpointsStorage.firstIndex(where: { $0.id == id }) {
                     breakpointsStorage[index].enabled = enabled
                 }
-                return BreakpointUpdateEvent(
+                return makeBreakpointEvent(
                     workspacePath: "/work",
                     sessionId: nil,
                     breakpoints: breakpointsStorage,
@@ -579,7 +623,7 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
                 for index in breakpointsStorage.indices {
                     breakpointsStorage[index].enabled = enabled
                 }
-                return BreakpointUpdateEvent(
+                return makeBreakpointEvent(
                     workspacePath: "/work",
                     sessionId: nil,
                     breakpoints: breakpointsStorage,
@@ -594,7 +638,7 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
             locked {
                 deleteBreakpointCallsStorage.append(id)
                 breakpointsStorage.removeAll { $0.id == id }
-                return BreakpointUpdateEvent(
+                return makeBreakpointEvent(
                     workspacePath: "/work",
                     sessionId: nil,
                     breakpoints: breakpointsStorage,
@@ -609,7 +653,7 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
             locked {
                 deleteAllBreakpointsCallsStorage += 1
                 breakpointsStorage.removeAll()
-                return BreakpointUpdateEvent(
+                return makeBreakpointEvent(
                     workspacePath: "/work",
                     sessionId: nil,
                     breakpoints: breakpointsStorage,
@@ -1764,8 +1808,8 @@ private func makeBreakpoint(
     verificationState: DebugBreakpointVerificationState = .verified,
     verificationMessage: String? = nil,
     sessionID: UInt64? = nil
-) -> BreakpointRecord {
-    BreakpointRecord(
+) -> SessionBreakpoint {
+    SessionBreakpoint(
         id: id,
         kind: kind,
         canonicalPath: canonicalPath,
@@ -2081,7 +2125,8 @@ struct DebugControllerLifecycleTests {
 
         controller.attachBackend(backend, workspaceRoot: "/work")
         #expect(backend.subscriberCount == 1)
-        #expect(controller.breakpoints == [breakpoint])
+        #expect(controller.breakpoints.map(\.definition) == [breakpoint.definition])
+        #expect(controller.breakpoints.map(\.verificationState) == [.pending])
         #expect(controller.exceptionRules.count == 1)
         #expect(controller.exceptionCapabilities != nil)
         #expect(controller.watches.count == 1)
@@ -2125,7 +2170,7 @@ struct DebugControllerLifecycleTests {
         #expect(controller.activeSessionID == 1)
         #expect(controller.activeSession?.stage == .paused)
 
-        backend.emit(.breakpointsUpdated(BreakpointUpdateEvent(
+        backend.emit(.breakpointsUpdated(makeBreakpointEvent(
             workspacePath: "/work",
             sessionId: nil,
             breakpoints: [makeBreakpoint(id: "bp-live")],
@@ -3079,7 +3124,7 @@ struct DebugControllerInspectionTests {
         #expect(controller.breakpoints.isEmpty)
 
         // Warning messages from updates are surfaced and cleared on the next update.
-        backend.queueBreakpointUpdate(BreakpointUpdateEvent(
+        backend.queueBreakpointUpdate(makeBreakpointEvent(
             workspacePath: "/work",
             sessionId: nil,
             breakpoints: [first],
@@ -3087,7 +3132,7 @@ struct DebugControllerInspectionTests {
         ))
         controller.toggleSourceBreakpoint(filePath: "/work/OrderService.cs", line: 25)
         #expect(controller.breakpointWarningMessage == "Condition could not be parsed.")
-        backend.queueBreakpointUpdate(BreakpointUpdateEvent(
+        backend.queueBreakpointUpdate(makeBreakpointEvent(
             workspacePath: "/work",
             sessionId: nil,
             breakpoints: [first],
@@ -3107,11 +3152,17 @@ struct DebugControllerInspectionTests {
             boundLine: 27,
             condition: "order != null",
             hitCountOperator: .greaterOrEqual,
-            hitCountValue: 3
+            hitCountValue: 3,
+            sessionID: 1
         )
         backend.setBreakpoints([record])
+        backend.setSession(makeSnapshot(sessionID: 1, stage: .running))
         let controller = DebugController()
         controller.attachBackend(backend, workspaceRoot: "/work")
+        controller.selectSession(sessionID: 1)
+        controller.applyBreakpointUpdate(makeBreakpointEvent(
+            workspacePath: "/work", sessionId: 1, breakpoints: [record], warningMessage: nil
+        ))
 
         controller.openBreakpointSettingsPeek(filePath: "/work/./OrderService.cs", line: 25)
         #expect(controller.editingBreakpointID == "bp-1")
@@ -3177,7 +3228,7 @@ struct DebugControllerInspectionTests {
 
         // Deleting the breakpoint being edited dismisses the peek.
         controller.openBreakpointSettingsPeek(breakpointID: "bp-1")
-        backend.queueBreakpointUpdate(BreakpointUpdateEvent(workspacePath: "/work", sessionId: nil, breakpoints: [], warningMessage: nil))
+        backend.queueBreakpointUpdate(makeBreakpointEvent(workspacePath: "/work", sessionId: nil, breakpoints: [], warningMessage: nil))
         controller.deleteBreakpoint(id: "bp-1")
         #expect(controller.editingBreakpointID == nil)
     }
@@ -4983,5 +5034,63 @@ struct DebugControllerRestorationTests {
         backend.emit(.sessionUpdated(running))
         await settleMainActor()
         #expect(controller.activeVisualizerRequest == nil)
+    }
+}
+
+@MainActor
+@Suite("Breakpoint bindings follow the active debug session (#841)")
+struct DebugBreakpointBindingTests {
+    private func record(enabled: Bool = true, validationError: String? = nil) -> BreakpointRecord {
+        BreakpointRecord(
+            id: "bp-1", kind: .source, canonicalPath: "/work/Program.cs", requestedLine: 22,
+            functionName: nil, enabled: enabled, condition: nil, hitCountOperator: nil,
+            hitCountValue: nil, validationError: validationError
+        )
+    }
+
+    private func binding(session: UInt64, state: DebugBreakpointVerificationState, line: UInt32?) -> BreakpointBinding {
+        BreakpointBinding(
+            breakpointId: "bp-1", sessionId: session, state: state,
+            boundLine: line, message: nil, sourcePath: nil
+        )
+    }
+
+    private func event(_ definition: BreakpointRecord, _ bindings: [BreakpointBinding]) -> BreakpointUpdateEvent {
+        BreakpointUpdateEvent(
+            workspacePath: "/work", sessionId: nil, breakpoints: [definition],
+            bindings: bindings, warningMessage: nil
+        )
+    }
+
+    @Test("Switching sessions shows that session's binding, or unbound without one")
+    func switchingSessionsSelectsBinding() {
+        let backend = MockDebugBackend()
+        for id: UInt64 in 1...3 {
+            backend.setSession(makeSnapshot(sessionID: id, stage: .running))
+        }
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        controller.applyBreakpointUpdate(event(record(), [
+            binding(session: 1, state: .verified, line: 22),
+            binding(session: 2, state: .verified, line: 24),
+        ]))
+        #expect(controller.breakpoints.first?.verificationState == .pending)
+
+        controller.selectSession(sessionID: 1)
+        #expect(controller.breakpoints.first?.boundLine == 22)
+        controller.selectSession(sessionID: 2)
+        #expect(controller.breakpoints.first?.boundLine == 24)
+        controller.selectSession(sessionID: 3)
+        #expect(controller.breakpoints.first?.verificationState == .unbound)
+        #expect(controller.breakpoints.first?.boundLine == nil)
+    }
+
+    @Test("Without a binding, disabled and invalid definitions keep their state")
+    func definitionStates() {
+        let disabled = SessionBreakpoint(definition: record(enabled: false), binding: nil, sessionID: 1)
+        #expect(disabled.verificationState == .disabled)
+        let invalid = SessionBreakpoint(definition: record(validationError: "Bad condition"), binding: nil, sessionID: nil)
+        #expect(invalid.verificationState == .rejected)
+        #expect(invalid.verificationMessage == "Bad condition")
     }
 }

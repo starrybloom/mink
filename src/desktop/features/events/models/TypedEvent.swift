@@ -27,6 +27,7 @@ public typealias DiagnosticTimelineEvent = MinkRuntime.DiagnosticTimelineEvent
 public typealias DiagnosticTelemetrySample = MinkRuntime.DiagnosticTelemetrySample
 public typealias HotReloadApplyResult = MinkRuntime.HotReloadApplyResult
 public typealias BreakpointRecord = MinkRuntime.BreakpointRecord
+public typealias BreakpointBinding = MinkRuntime.BreakpointBinding
 public typealias InnerExceptionSummary = MinkRuntime.InnerExceptionSummary
 public typealias HotReloadRudeEdit = MinkRuntime.HotReloadRudeEdit
 public typealias BreakpointKind = MinkRuntime.BreakpointKind

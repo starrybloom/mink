@@ -357,7 +357,7 @@ public struct MinkCommands: Commands {
                 return (path?.isEmpty == false) ? path : activeDoc.id
             }()
             let caretLine = UInt32(max(1, activeDoc?.cursorLine ?? 1))
-            let breakpointAtCaret: BreakpointRecord? = {
+            let breakpointAtCaret: SessionBreakpoint? = {
                 guard let debug, let path = activeDocPath else { return nil }
                 return debug.breakpointsForFile(path).first {
                     $0.requestedLine == caretLine || $0.boundLine == caretLine
