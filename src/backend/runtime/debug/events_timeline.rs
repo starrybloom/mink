@@ -164,6 +164,35 @@ impl EventsTimelineStore {
         snapshot_id: Option<u64>,
         elapsed_ms: Option<u64>,
     ) -> DiagnosticTimelineEvent {
+        self.record_stop_event(
+            session_id,
+            timestamp_ms,
+            category,
+            title,
+            detail,
+            source_file,
+            source_line,
+            snapshot_id,
+            elapsed_ms,
+            None,
+        )
+    }
+
+    /// [`Self::record_event_with_context`] for the event of one debugger stop.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_stop_event(
+        &mut self,
+        session_id: u64,
+        timestamp_ms: u64,
+        category: DiagnosticEventCategory,
+        title: impl Into<String>,
+        detail: impl Into<String>,
+        source_file: Option<String>,
+        source_line: Option<u32>,
+        snapshot_id: Option<u64>,
+        elapsed_ms: Option<u64>,
+        stop_generation: Option<u64>,
+    ) -> DiagnosticTimelineEvent {
         if self.evicted_sessions.contains(&session_id) {
             // Event ID 0 means nothing was recorded.
             return DiagnosticTimelineEvent {
@@ -178,6 +207,7 @@ impl EventsTimelineStore {
                 source_file,
                 source_line,
                 snapshot_id,
+                stop_generation,
             };
         }
         let timeline = self
@@ -199,6 +229,7 @@ impl EventsTimelineStore {
             source_file,
             source_line,
             snapshot_id,
+            stop_generation,
         };
 
         // Events normally arrive in order; binary insertion keeps the buffer
