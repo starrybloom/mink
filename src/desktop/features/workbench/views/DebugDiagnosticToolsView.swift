@@ -133,6 +133,22 @@ public enum DiagnosticFormatting {
         return String(format: "%.2f GB", locale: Locale(identifier: "en_US_POSIX"), gb)
     }
 
+    /// An inclusive size cut short by the traversal limit is a lower bound (#873).
+    public static func formatInclusiveSize(_ bytes: UInt64, isPartial: Bool) -> String {
+        isPartial ? "≥ \(formatBytes(bytes))" : formatBytes(bytes)
+    }
+
+    public static func inclusiveSizeTooltip(_ bytes: UInt64) -> String {
+        "At least \(formatBytes(bytes)). Mink reached its traversal limit before counting everything."
+    }
+
+    public static func partialInclusiveSizeAccessibilityLabel(_ bytes: UInt64) -> String {
+        let parts = formatBytes(bytes).split(separator: " ")
+        let units = ["B": "bytes", "KB": "kilobytes", "MB": "megabytes", "GB": "gigabytes"]
+        let unit = parts.last.flatMap { units[String($0)] } ?? "bytes"
+        return "Inclusive size, at least \(parts.first ?? "0") \(unit), partial"
+    }
+
     public static func formatSignedBytesDiff(_ bytes: Int64) -> String {
         if bytes == 0 { return "0 B" }
         let prefix = bytes > 0 ? "+" : "-"
@@ -1262,6 +1278,15 @@ public struct DebugDiagnosticToolsView: View {
                     }
                 }
                 .accessibilityIdentifier("debug.diagnostics.memory.table")
+                // Keyboard users cannot reach the tooltip.
+                if comparison.rows.contains(where: \.inclusiveIsPartial) {
+                    Text("≥ Lower bound: the traversal limit was reached.")
+                        .font(MinkTypography.font(for: .meta))
+                        .foregroundStyle(MinkPalette.sub.color)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .accessibilityIdentifier("debug.diagnostics.memory.partialCaption")
+                }
             } else {
                 VStack(spacing: 6) {
                     MinkIcon(.layers, size: 20, tint: MinkPalette.muted.color)
@@ -1398,6 +1423,28 @@ public struct DebugDiagnosticToolsView: View {
         .background(MinkPalette.bar.color)
     }
 
+    @ViewBuilder
+    private func inclusiveSizeCell(_ row: MemoryHeapTypeRow) -> some View {
+        let cell = Text(DiagnosticFormatting.formatInclusiveSize(
+            row.inclusiveSizeBytes, isPartial: row.inclusiveIsPartial
+        ))
+        .font(MinkTypography.font(size: 11.5, weight: .regular, family: .monospaced))
+        .foregroundStyle(MinkPalette.sub.color)
+        .lineLimit(1)
+        .padding(.horizontal, 6)
+        .frame(width: 82, alignment: .trailing)
+
+        if row.inclusiveIsPartial {
+            cell
+                .help(DiagnosticFormatting.inclusiveSizeTooltip(row.inclusiveSizeBytes))
+                .accessibilityLabel(
+                    DiagnosticFormatting.partialInclusiveSizeAccessibilityLabel(row.inclusiveSizeBytes)
+                )
+        } else {
+            cell
+        }
+    }
+
     private func memoryHeapRowBlock(_ row: MemoryHeapTypeRow) -> some View {
         let hasRoots = !row.pathsToRoot.isEmpty
         let isExpanded = hasRoots && expandedMemoryRootTypeNames.contains(row.typeName)
@@ -1460,11 +1507,7 @@ public struct DebugDiagnosticToolsView: View {
                     .padding(.horizontal, 6)
                     .frame(width: 82, alignment: .trailing)
 
-                Text(DiagnosticFormatting.formatBytes(row.inclusiveSizeBytes))
-                    .font(MinkTypography.font(size: 11.5, weight: .regular, family: .monospaced))
-                    .foregroundStyle(MinkPalette.sub.color)
-                    .padding(.horizontal, 6)
-                    .frame(width: 82, alignment: .trailing)
+                inclusiveSizeCell(row)
 
                 Text(DiagnosticFormatting.formatSignedCountDiff(row.countDiff))
                     .font(MinkTypography.font(size: 11.5, weight: .medium, family: .monospaced))

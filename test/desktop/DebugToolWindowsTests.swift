@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import MinkDesignSystem
 @testable import MinkFeatures
 import SwiftUI
 import Testing
@@ -547,6 +548,20 @@ struct DebugToolWindowsTests {
         #expect(DebugCallStackSupport.sourceLocationLabel(for: topFrame) == "OrderService.cs:42")
         #expect(DebugCallStackSupport.sourceLocationLabel(for: ext1) == "Source not available")
         #expect(DebugCallStackSupport.formattedCopyLine(for: topFrame) == "ShopApp.dll!OrderService.Submit(Order order) (OrderService.cs:42)")
+    }
+
+    @Test("A partial inclusive size reads as a lower bound and fits its column (#873)")
+    func partialInclusiveSize() {
+        let bytes: UInt64 = 13_002_342
+        #expect(DiagnosticFormatting.formatInclusiveSize(bytes, isPartial: false) == "12.4 MB")
+        #expect(DiagnosticFormatting.formatInclusiveSize(bytes, isPartial: true) == "≥ 12.4 MB")
+        #expect(DiagnosticFormatting.inclusiveSizeTooltip(bytes)
+            == "At least 12.4 MB. Mink reached its traversal limit before counting everything.")
+        #expect(DiagnosticFormatting.partialInclusiveSizeAccessibilityLabel(bytes)
+            == "Inclusive size, at least 12.4 megabytes, partial")
+        // 82 pt column less 6 pt padding on each side.
+        let font = MinkTypography.nsFont(size: 11.5, weight: .regular, family: .monospaced)
+        #expect(MinkTypography.measuredTextWidth("≥ 999.9 MB", font: font) <= 70)
     }
 
     @Test("Selecting caller frame and thread updates DebugController inspection")
