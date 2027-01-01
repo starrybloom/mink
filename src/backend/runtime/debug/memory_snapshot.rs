@@ -4,6 +4,7 @@
 //! diagnostic IPC client. When capture fails or the target is inaccessible
 //! the manager records an honest failed snapshot (never fabricated rows).
 
+use std::path::Path;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::Read;
 use std::sync::Mutex;
@@ -748,6 +749,25 @@ fn parse_static_roots(
     Ok(())
 }
 
+/// Makes the runtime forget which types it has already named, so the next heap
+/// dump sends every `BulkType` name again. While another session keeps this
+/// provider on (live telemetry), ending a dump does not reset that list and
+/// later snapshots arrive without names (#995). Enabling a session without the
+/// type keyword does. Best effort: a failure only costs the names.
+fn reset_logged_types(socket_path: &Path) {
+    let providers = [EventPipeProviderConfig::new(
+        "Microsoft-Windows-DotNETRuntime",
+        GC_KEYWORD,
+        5,
+        "",
+    )];
+    if let Ok((_stream, session_id)) =
+        connect_and_start_eventpipe(socket_path, &providers, 1, false, Duration::from_secs(2))
+    {
+        let _ = send_stop_tracing(socket_path, session_id);
+    }
+}
+
 fn capture_live_heap(pid: u32) -> Result<CapturedHeap, String> {
     let socket_path = find_diagnostic_socket(pid).ok_or_else(|| {
         format!(
@@ -760,6 +780,7 @@ fn capture_live_heap(pid: u32) -> Result<CapturedHeap, String> {
         5,
         "",
     )];
+    reset_logged_types(&socket_path);
     let (mut stream, session_id) = connect_and_start_eventpipe(
         &socket_path,
         &providers,
