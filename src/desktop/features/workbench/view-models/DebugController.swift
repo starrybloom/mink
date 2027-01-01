@@ -1336,6 +1336,8 @@ public final class DebugController {
         refreshDiagnostics: Bool
     ) {
         let sessionID = snapshot.sessionId
+        // Event IDs are per session.
+        if activeSessionID != sessionID { selectedTimelineEventID = nil }
         if timeRangeSessionID != sessionID {
             selectedTimeRangeMs = nil
             perfTipIntervalMessage = nil
@@ -3557,6 +3559,7 @@ public final class DebugController {
             let matchesText = event.title.localizedCaseInsensitiveContains(query)
                 || event.detail.localizedCaseInsensitiveContains(query)
                 || event.category.displayName.localizedCaseInsensitiveContains(query)
+                || event.sourceFile?.localizedCaseInsensitiveContains(query) == true
             if !matchesText { return false }
         }
         if let range = selectedTimeRangeMs {
@@ -3633,6 +3636,11 @@ public final class DebugController {
             guard !Task.isCancelled, let self, self.activeSessionID == sessionID else { return }
             self.applyTimelineFilters(sessionID: sessionID)
         }
+    }
+
+    /// Read from the shown rows, so a filtered or evicted event leaves the pane empty.
+    public var selectedTimelineEvent: DiagnosticTimelineEvent? {
+        timelineEvents.first { $0.id == selectedTimelineEventID }
     }
 
     public func selectTimelineEvent(id: UInt64) {

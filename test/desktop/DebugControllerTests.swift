@@ -4724,6 +4724,32 @@ struct DebugControllerAdvancedTests {
         #expect(controller.cpuProfilingError == nil)
     }
 
+    @Test("Events search matches the file, and the selected event follows filters and sessions (#849)")
+    func selectedTimelineEvent() {
+        let backend = MockDebugBackend()
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.setSession(makeSnapshot(sessionID: 1))
+        backend.setSession(makeSnapshot(sessionID: 2))
+        var event = makeTimelineEvent(id: 7, relativeMs: 100)
+        event.sourceFile = "/work/Invoice.cs"
+        backend.setTimelineEvents([event], for: 1)
+        backend.setTimelineEvents([makeTimelineEvent(id: 7, relativeMs: 5)], for: 2)
+        controller.selectSession(sessionID: 1)
+
+        controller.timelineSearchQuery = "invoice.cs"
+        #expect(controller.timelineEvents.map(\.id) == [7])
+        controller.selectTimelineEvent(id: 7)
+        #expect(controller.selectedTimelineEvent?.id == 7)
+
+        controller.timelineSearchQuery = "no such text"
+        #expect(controller.selectedTimelineEvent == nil)
+        controller.timelineSearchQuery = ""
+        controller.selectTimelineEvent(id: 7)
+        controller.selectSession(sessionID: 2)
+        #expect(controller.selectedTimelineEvent == nil)
+    }
+
     @Test("List arrows move one row and stop at the ends (#882)")
     func diagnosticListArrows() {
         #expect(diagnosticListSelection(from: nil, in: [1, 2, 3], step: 1) == 1)

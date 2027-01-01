@@ -190,6 +190,17 @@ public enum DiagnosticFormatting {
         return String(format: "%.2f s", locale: Locale(identifier: "en_US_POSIX"), seconds)
     }
 
+    private static let wallClockFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "HH:mm:ss.SSS"
+        return formatter
+    }()
+
+    public static func formatWallClock(_ timestampMs: UInt64) -> String {
+        wallClockFormatter.string(from: Date(timeIntervalSince1970: Double(timestampMs) / 1_000))
+    }
+
     public static func formatTimelineTime(_ ms: UInt64) -> String {
         String(format: "%02llu:%02llu.%03llu", ms / 60_000, (ms / 1_000) % 60, ms % 1_000)
     }
@@ -1029,6 +1040,18 @@ public struct DebugDiagnosticToolsView: View {
                         .font(MinkTypography.font(for: .meta))
                         .foregroundStyle(MinkPalette.ink.color)
                         .accessibilityIdentifier("debug.diagnostics.events.search")
+                    if !controller.timelineSearchQuery.isEmpty {
+                        Button {
+                            controller.timelineSearchQuery = ""
+                        } label: {
+                            MinkIcon(.x, size: 10, tint: MinkPalette.sub.color)
+                                .frame(width: 14, height: 14)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Clear search")
+                        .accessibilityIdentifier("debug.diagnostics.events.search.clear")
+                    }
                 }
                 .padding(.horizontal, 7)
                 .frame(height: 22)
@@ -1044,30 +1067,19 @@ public struct DebugDiagnosticToolsView: View {
 
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 4) {
+                        eventFilterChip("All", active: controller.timelineCategoryFilters.isEmpty) {
+                            controller.timelineCategoryFilters = []
+                        }
+                        .accessibilityIdentifier("debug.diagnostics.events.filter.all")
                         ForEach(DiagnosticFormatting.allEventCategories, id: \.self) { category in
                             let active = controller.timelineCategoryFilters.contains(category)
-                            Button {
+                            eventFilterChip(category.displayName, active: active) {
                                 if active {
                                     controller.timelineCategoryFilters.remove(category)
                                 } else {
                                     controller.timelineCategoryFilters.insert(category)
                                 }
-                            } label: {
-                                Text(category.displayName)
-                                    .font(MinkTypography.font(for: .badge))
-                                    .foregroundStyle(active ? MinkPalette.accent.color : MinkPalette.sub.color)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(
-                                        Capsule()
-                                            .fill(active ? MinkPalette.accent.color.opacity(0.15) : MinkPalette.controlFace.color)
-                                    )
-                                    .overlay(
-                                        Capsule()
-                                            .stroke(active ? MinkPalette.accent.color.opacity(0.5) : MinkPalette.controlBorder.color, lineWidth: 1)
-                                    )
                             }
-                            .buttonStyle(.plain)
                         }
                     }
                 }
@@ -1104,31 +1116,144 @@ public struct DebugDiagnosticToolsView: View {
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("debug.diagnostics.events.empty")
             } else {
-                ScrollViewReader { proxy in
-                    ScrollView(.vertical) {
-                        LazyVStack(alignment: .leading, spacing: 0) {
-                            ForEach(controller.timelineEvents, id: \.id) { event in
-                                timelineEventRow(event)
+                // A narrow panel drops the pane before it truncates the Event column.
+                GeometryReader { geometry in
+                    HStack(spacing: 0) {
+                        VStack(alignment: .leading, spacing: 0) {
+                            eventColumnHeader
+                            MinkHairlineDivider()
+                        ScrollViewReader { proxy in
+                            ScrollView(.vertical) {
+                                LazyVStack(alignment: .leading, spacing: 0) {
+                                    ForEach(controller.timelineEvents, id: \.id) { event in
+                                        timelineEventRow(event)
+                                    }
+                                }
                             }
+                            .diagnosticKeyboardList(
+                                ids: controller.timelineEvents.map(\.id),
+                                selected: controller.selectedTimelineEventID,
+                                select: { id in
+                                    controller.selectTimelineEvent(id: id)
+                                    proxy.scrollTo(id)
+                                },
+                                activate: { id in
+                                    if let event = controller.timelineEvents.first(where: { $0.id == id }) {
+                                        activateTimelineEvent(event)
+                                    }
+                                }
+                            )
+                            .accessibilityIdentifier("debug.diagnostics.events.list")
+                        }
+                        }
+                        if geometry.size.width >= Self.selectedEventPaneMinimumWidth {
+                            Rectangle()
+                                .fill(MinkPalette.line.color)
+                                .frame(width: 1)
+                            selectedEventPane
+                                .frame(width: 300)
                         }
                     }
-                    .diagnosticKeyboardList(
-                        ids: controller.timelineEvents.map(\.id),
-                        selected: controller.selectedTimelineEventID,
-                        select: { id in
-                            controller.selectTimelineEvent(id: id)
-                            proxy.scrollTo(id)
-                        },
-                        activate: { id in
-                            if let event = controller.timelineEvents.first(where: { $0.id == id }) {
-                                activateTimelineEvent(event)
-                            }
-                        }
-                    )
-                    .accessibilityIdentifier("debug.diagnostics.events.list")
                 }
             }
         }
+    }
+
+    static let selectedEventPaneMinimumWidth: CGFloat = 900
+
+    private func eventFilterChip(_ title: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(MinkTypography.font(for: .badge))
+                .foregroundStyle(active ? MinkPalette.accent.color : MinkPalette.sub.color)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(
+                    Capsule()
+                        .fill(active ? MinkPalette.accent.color.opacity(0.15) : MinkPalette.controlFace.color)
+                )
+                .overlay(
+                    Capsule()
+                        .stroke(active ? MinkPalette.accent.color.opacity(0.5) : MinkPalette.controlBorder.color, lineWidth: 1)
+                )
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+
+    private var eventColumnHeader: some View {
+        HStack(spacing: 8) {
+            Text("Time").frame(width: 68, alignment: .leading)
+            Text("Elapsed").frame(width: 72, alignment: .leading)
+            Text("Category").frame(width: 78, alignment: .leading)
+            Text("Event").frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .font(MinkTypography.font(for: .sectionHeader))
+        .foregroundStyle(MinkPalette.sub.color)
+        .padding(.horizontal, 10)
+        .frame(height: 22)
+        .background(MinkPalette.bar.color)
+    }
+
+    private var selectedEventPane: some View {
+        ScrollView(.vertical) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("SELECTED EVENT")
+                    .font(MinkTypography.font(for: .sectionHeader))
+                    .foregroundStyle(MinkPalette.sub.color)
+                if let event = controller.selectedTimelineEvent {
+                    Text(event.title)
+                        .font(MinkTypography.font(for: .label))
+                        .foregroundStyle(MinkPalette.ink.color)
+                        .fixedSize(horizontal: false, vertical: true)
+                    selectedEventField(
+                        "Timestamp",
+                        "\(DiagnosticFormatting.formatTimelineTime(event.relativeMs)) (\(DiagnosticFormatting.formatWallClock(event.timestampMs)))"
+                    )
+                    if let elapsed = event.elapsedMs {
+                        selectedEventField("Elapsed", "≤ \(elapsed) ms wall-clock")
+                    }
+                    selectedEventField("Category", event.category.displayName)
+                    if let file = event.sourceFile {
+                        let name = (file as NSString).lastPathComponent
+                        selectedEventField("Location", event.sourceLine.map { "\(name):\($0)" } ?? name)
+                    }
+                    if !event.detail.isEmpty {
+                        Text(event.detail)
+                            .font(MinkTypography.font(size: 11, weight: .regular, family: .monospaced))
+                            .foregroundStyle(MinkPalette.sub.color)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                } else {
+                    Text("Select an event to see its details.")
+                        .font(MinkTypography.font(for: .meta))
+                        .foregroundStyle(MinkPalette.sub.color)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(10)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Selected Event")
+        .accessibilityIdentifier("debug.diagnostics.events.selectedEvent")
+    }
+
+    private func selectedEventField(_ label: String, _ value: String) -> some View {
+        VStack(spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(label)
+                    .font(MinkTypography.font(for: .meta))
+                    .foregroundStyle(MinkPalette.sub.color)
+                Spacer(minLength: 8)
+                Text(value)
+                    .font(MinkTypography.font(size: 11, weight: .regular, family: .monospaced))
+                    .foregroundStyle(MinkPalette.ink.color)
+                    .multilineTextAlignment(.trailing)
+            }
+            MinkHairlineDivider()
+        }
+        .accessibilityElement(children: .combine)
     }
 
     private func timelineEventRow(_ event: DiagnosticTimelineEvent) -> some View {
@@ -1139,7 +1264,13 @@ public struct DebugDiagnosticToolsView: View {
             Text(DiagnosticFormatting.formatTimelineTime(event.relativeMs))
                 .font(MinkTypography.font(size: 11, weight: .regular, family: .monospaced))
                 .foregroundStyle(isSelected ? MinkPalette.onSelectedSecondary.color : MinkPalette.gutter.color)
-                .frame(width: 68, alignment: .trailing)
+                .frame(width: 68, alignment: .leading)
+
+            Text(event.elapsedMs.map { "≤ \($0) ms" } ?? "—")
+                .font(MinkTypography.font(size: 11, weight: .medium, family: .monospaced))
+                .foregroundStyle(isSelected ? MinkPalette.onSelected.color : MinkPalette.pausedBadge.color)
+                .lineLimit(1)
+                .frame(width: 72, alignment: .leading)
 
             Text(event.category.displayName)
                 .font(MinkTypography.font(for: .badge))
@@ -1174,18 +1305,6 @@ public struct DebugDiagnosticToolsView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-
-            if let elapsed = event.elapsedMs {
-                Text("≤ \(elapsed) ms")
-                    .font(MinkTypography.font(size: 11, weight: .medium, family: .monospaced))
-                    .foregroundStyle(MinkPalette.pausedBadge.color)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1)
-                    .background(
-                        RoundedRectangle(cornerRadius: 3)
-                            .fill(MinkPalette.paused.color.opacity(0.15))
-                    )
-            }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 4)
