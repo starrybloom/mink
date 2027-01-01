@@ -66,6 +66,8 @@ public struct DebugExceptionHelperCardView: View {
     @State private var isSettingsExpanded = false
     @State private var didCopyDetails = false
     @State private var stackTraceContentHeight: CGFloat = 0
+    /// Height of everything but the stack trace, measured once the card is laid out.
+    @State private var chromeHeight = Self.nonStackChromeHeight
 
     public static let preferredWidth: CGFloat = 460
     private static let nonStackChromeHeight: CGFloat = 240
@@ -107,6 +109,21 @@ public struct DebugExceptionHelperCardView: View {
         return idx + 1 < helper.innerExceptions.count
     }
 
+    /// The stack trace takes what the other sections leave of `maxHeight`.
+    private var stackViewportHeight: CGFloat? {
+        maxHeight.map { max(44, $0 - chromeHeight) }
+    }
+
+    private var stackHeight: CGFloat? {
+        stackViewportHeight.map {
+            min(stackTraceContentHeight > 0 ? stackTraceContentHeight : min($0, 120), $0)
+        }
+    }
+
+    private var hasDetail: Bool {
+        !(displayed.detail?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+    }
+
     public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             headerSection
@@ -128,7 +145,17 @@ public struct DebugExceptionHelperCardView: View {
             exceptionSettingsSection
         }
         .frame(width: Self.preferredWidth, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+            guard hasDetail, let stackHeight else { return }
+            let chrome = height - stackHeight
+            if chrome > 0, abs(chrome - chromeHeight) > 0.5 {
+                chromeHeight = chrome
+            }
+        }
+        // As tall as its content up to maxHeight (#868).
         .frame(maxHeight: maxHeight, alignment: .top)
+        .fixedSize(horizontal: false, vertical: true)
         .clipped()
         .background(MinkPalette.popoverSurface.color)
         .overlay {
@@ -216,10 +243,6 @@ public struct DebugExceptionHelperCardView: View {
 
             if let detail = displayed.detail?.trimmingCharacters(in: .whitespacesAndNewlines),
                !detail.isEmpty {
-                let maxStackHeight = maxHeight.map { max(44, $0 - Self.nonStackChromeHeight) }
-                let naturalStackHeight = stackTraceContentHeight > 0
-                    ? stackTraceContentHeight
-                    : (maxStackHeight.map { min($0, 120) } ?? 0)
                 ScrollView(.vertical) {
                     Text(detail)
                         .font(MinkTypography.font(size: 11.5, weight: .regular, family: .monospaced))
@@ -238,7 +261,7 @@ public struct DebugExceptionHelperCardView: View {
                     maxWidth: .infinity,
                     alignment: .leading
                 )
-                .frame(height: maxStackHeight.map { min(naturalStackHeight, $0) })
+                .frame(height: stackHeight)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 6)
                 .background(
