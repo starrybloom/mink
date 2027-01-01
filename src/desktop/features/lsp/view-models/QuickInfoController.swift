@@ -13,7 +13,8 @@ public final class QuickInfoController {
 
     @ObservationIgnored private var service: any LspService
     @ObservationIgnored private let hoverDebounce: Duration
-    @ObservationIgnored private var requestTask: Task<Void, Never>?
+    /// Readable so tests await the request itself instead of racing a deadline (#1037).
+    @ObservationIgnored private(set) var requestTask: Task<Void, Never>?
     @ObservationIgnored private var generation = 0
 
     private var currentAnchor: SymbolAnchor?
