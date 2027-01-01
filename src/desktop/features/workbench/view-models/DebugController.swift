@@ -3484,6 +3484,39 @@ public final class DebugController {
         }
     }
 
+    // MARK: - Status bar
+
+    /// The status bar line for a state the user has to act on or know about.
+    public var statusNotice: String? {
+        guard hasLiveSession, !isHistoricalMode, let session = activeSession else { return nil }
+        let isPaused = session.stage == .paused
+        let stage = isPaused ? "Paused" : "Running"
+        let process = session.pid.map { "PID \($0)" }
+        if isHotReloadOff {
+            return "Hot Reload disabled for \(process ?? session.processName) · Rebuild and Restart required"
+        }
+        if lastHotReloadResult?.outcome == .rejected, lastHotReloadResult?.modules.isEmpty == false {
+            return "Hot Reload · Validation failed · Zero changes applied"
+        }
+        if showsPausedHotReloadNotice {
+            return "Paused · Changes saved · Resume, then choose Apply Code Changes"
+        }
+        if let failure = memorySnapshotFailure {
+            if failure.requiresRunningApp {
+                return "\(stage) · Heap capture unavailable until the app runs"
+            }
+            if failure.message.hasPrefix("Timed out") {
+                return "\(stage) · Snapshot timed out · Previous snapshots preserved"
+            }
+        }
+        let name = [session.processName, process].compactMap { $0 }.joined(separator: " · ")
+        switch applicationInputStatus?.state {
+        case .available where !isPaused: return "\(name) · Running · Application Input available"
+        case .closed: return "\(name) · Application input is closed"
+        default: return nil
+        }
+    }
+
     // MARK: - Web launch
 
     /// Catches up on a state announced before the session was known here.

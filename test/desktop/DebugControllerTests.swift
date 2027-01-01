@@ -4495,6 +4495,7 @@ struct DebugControllerAdvancedTests {
         controller.takeMemorySnapshot()
         #expect(controller.memorySnapshotFailure?.requiresRunningApp == true)
         #expect(controller.memorySnapshotFailure?.title == "Heap capture requires a running app")
+        #expect(controller.statusNotice == "Paused · Heap capture unavailable until the app runs")
 
         // The guidance goes once the app runs again.
         backend.emit(.sessionUpdated(makeSnapshot(
@@ -4560,6 +4561,7 @@ struct DebugControllerAdvancedTests {
         backend.emit(.sessionUpdated(running))
         await settleMainActor()
 
+        #expect(controller.statusNotice?.hasSuffix("Running · Application Input available") == true)
         controller.applicationInputDraft = "Zoë"
         controller.sendApplicationInput()
         controller.sendApplicationInput()
@@ -4637,6 +4639,7 @@ struct DebugControllerAdvancedTests {
         backend.queueHotReloadResult(partial)
         controller.applyCodeChanges(updatedFiles: [])
         #expect(controller.isHotReloadOff)
+        #expect(controller.statusNotice?.hasPrefix("Hot Reload disabled for PID") == true)
         #expect(!controller.canApplyHotReload)
         #expect(controller.pendingRudeEditResult?.outcome == .partiallyApplied)
 
