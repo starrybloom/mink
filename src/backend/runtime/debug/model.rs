@@ -45,6 +45,16 @@ pub struct DebugLaunchRequest {
     pub diagnostic_tools_enabled: bool,
     pub bundled_debugger_dir: Option<String>,
     pub bundled_hot_reload_dir: Option<String>,
+    /// Give the target a standard input that `debug_send_input` writes to (#542).
+    #[uniffi(default = false)]
+    pub application_input: bool,
+    /// Immutable launch profile metadata used for web debugging (#825).
+    #[uniffi(default = None)]
+    pub application_url: Option<String>,
+    #[uniffi(default = false)]
+    pub launch_browser: bool,
+    #[uniffi(default = None)]
+    pub launch_url: Option<String>,
 }
 
 /// Request to attach the debugger to an already running local .NET process.
@@ -65,6 +75,31 @@ pub struct DebugStartResult {
     pub session_id: Option<u64>,
     pub error_state: Option<String>,
     pub message: String,
+}
+
+/// Phase of browser launch and HTTPS certificate recovery for a web debug
+/// session (#825).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum DebugWebLaunchPhase {
+    Waiting,
+    Opened,
+    Disabled,
+    Failed,
+    UntrustedCertificate,
+    MissingCertificate,
+}
+
+/// One session-scoped web debugging readiness/HTTPS recovery snapshot (#825).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DebugWebLaunchSnapshot {
+    pub session_id: u64,
+    pub phase: DebugWebLaunchPhase,
+    /// Resolved, validated HTTP(S) URL when one is selected.
+    pub url: Option<String>,
+    /// Clear non-blocking status/recovery text for inline display.
+    pub message: String,
+    /// Manual recovery command for missing/untrusted certificates.
+    pub recovery_command: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -519,6 +554,10 @@ pub struct DiagnosticTimelineEvent {
     pub source_file: Option<String>,
     pub source_line: Option<u32>,
     pub snapshot_id: Option<u64>,
+    /// Memory snapshot this event reports; set only for a completed capture.
+    /// `snapshot_id` is the historical (stop) snapshot and is unrelated.
+    #[uniffi(default = None)]
+    pub memory_snapshot_id: Option<u64>,
 }
 
 /// Payload for [`crate::events::Event::DebugTimelineBatchAppended`] (#858).
@@ -560,6 +599,53 @@ pub struct DiagnosticTelemetrySample {
     pub gc_generation: Option<u32>,
 }
 
+/// Identity retained from EventPipe method/module metadata for resolving a
+/// CPU profile frame to its verified source definition (#833).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
+pub struct CpuFrameSourceIdentity {
+    pub module_id: u64,
+    pub method_token: u32,
+    pub method_signature: String,
+    pub module_load_generation: u64,
+}
+
+/// Explicit reason a CPU frame could not be resolved to a source location.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum CpuFrameSourceUnavailableReason {
+    ExternalCode,
+    UnresolvedFrame,
+    MissingIdentity,
+    SessionUnavailable,
+    ModuleUnavailable,
+    ModuleReloaded,
+    ModuleIdentityMismatch,
+    PdbUnavailable,
+    PdbMismatch,
+    MethodUnavailable,
+    AmbiguousSource,
+    SourceFileUnavailable,
+}
+
+/// Verified source definition for one CPU profile frame.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct CpuFrameSourceLocation {
+    pub file_path: String,
+    pub line: u32,
+    pub column: Option<u32>,
+    pub module_mvid: String,
+    pub is_async_state_machine: bool,
+}
+
+/// Result of resolving one CPU profile frame source off the UI thread.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct CpuFrameSourceResolution {
+    pub session_id: u64,
+    pub resolved: bool,
+    pub location: Option<CpuFrameSourceLocation>,
+    pub unavailable_reason: Option<CpuFrameSourceUnavailableReason>,
+    pub message: String,
+}
+
 /// One node in the CPU profiler call tree.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct CpuProfileNode {
@@ -574,6 +660,7 @@ pub struct CpuProfileNode {
     pub is_unresolved: bool,
     pub source_file: Option<String>,
     pub source_line: Option<u32>,
+    pub source_identity: Option<CpuFrameSourceIdentity>,
     pub children: Vec<CpuProfileNode>,
 }
 
@@ -648,14 +735,48 @@ pub struct HotReloadRudeEdit {
     pub line: Option<u32>,
 }
 
+/// Outcome classification for one Hot Reload attempt (#836).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum HotReloadApplyOutcome {
+    Applied,
+    NoChanges,
+    Rejected,
+    RunningRequired,
+    Uncertain,
+    /// Some modules were updated and others were not; updates cannot roll back.
+    PartiallyApplied,
+}
+
+/// What happened to one modified module in a Hot Reload batch (#837).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum HotReloadModuleStatus {
+    Acknowledged,
+    Failed,
+    Unknown,
+    Unattempted,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct HotReloadModuleResult {
+    pub assembly_name: String,
+    pub status: HotReloadModuleStatus,
+    pub reason: Option<String>,
+}
+
 /// Payload for [`crate::events::Event::DebugHotReloadUpdated`] (#259).
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct HotReloadApplyResult {
     pub session_id: u64,
     pub applied: bool,
     pub applied_file_count: u32,
+    pub outcome: HotReloadApplyOutcome,
     pub summary: String,
     pub rude_edits: Vec<HotReloadRudeEdit>,
     pub requires_rebuild_and_restart: bool,
     pub error_message: Option<String>,
+    #[uniffi(default = 0)]
+    pub batch_id: u64,
+    /// One entry per modified module; empty when none got as far as validation.
+    #[uniffi(default = [])]
+    pub modules: Vec<HotReloadModuleResult>,
 }

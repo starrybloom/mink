@@ -366,6 +366,7 @@ public struct DebugVariablesTreeView: View {
     public let onAddWatch: ((String) -> Void)?
     public let onInspectVisualizer: ((DebugVariableNode) -> Void)?
     public let onToggleHexadecimalDisplay: (() -> Void)?
+    public let objectIDLimitation: String
     public let onCopy: (String) -> Void
     public let onClearSetError: (() -> Void)?
 
@@ -396,6 +397,7 @@ public struct DebugVariablesTreeView: View {
         onAddWatch: ((String) -> Void)? = nil,
         onInspectVisualizer: ((DebugVariableNode) -> Void)? = nil,
         onToggleHexadecimalDisplay: (() -> Void)? = nil,
+        objectIDLimitation: String = "",
         onCopy: @escaping (String) -> Void = DebugVariableTreeSupport.copyToPasteboard,
         onClearSetError: (() -> Void)? = nil
     ) {
@@ -416,6 +418,7 @@ public struct DebugVariablesTreeView: View {
         self.onAddWatch = onAddWatch
         self.onInspectVisualizer = onInspectVisualizer
         self.onToggleHexadecimalDisplay = onToggleHexadecimalDisplay
+        self.objectIDLimitation = objectIDLimitation
         self.onCopy = onCopy
         self.onClearSetError = onClearSetError
     }
@@ -735,6 +738,10 @@ public struct DebugVariablesTreeView: View {
                 onToggleHexadecimalDisplay()
             }
         }
+        DebugObjectIDMenuItems(
+            limitation: objectIDLimitation,
+            variablesReference: row.node.variablesReference
+        )
         if canEdit {
             Divider()
             Button("Set Value…") {

@@ -666,6 +666,7 @@ extension DesktopAppKitTestSuite {
                 sessionId: 1,
                 applied: false,
                 appliedFileCount: 0,
+                outcome: .rejected,
                 summary: "2 edits require a rebuild and restart.",
                 rudeEdits: [
                     HotReloadRudeEdit(
@@ -898,6 +899,7 @@ extension DesktopAppKitTestSuite {
                 sessionId: 1,
                 applied: false,
                 appliedFileCount: 0,
+                outcome: .rejected,
                 summary: "Hot Reload delta apply failed.",
                 rudeEdits: [],
                 requiresRebuildAndRestart: true,

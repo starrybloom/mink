@@ -96,8 +96,24 @@ public struct DebugConsoleImmediateView: View {
             MinkHairlineDivider()
             categoryFilterBar
             MinkHairlineDivider()
+            if controller.webLaunch != nil {
+                // Scrolls on a short panel so the toolbar and input stay in view.
+                ViewThatFits(in: .vertical) {
+                    DebugWebLaunchView(controller: controller)
+                    ScrollView { DebugWebLaunchView(controller: controller) }
+                        .frame(minHeight: 60)
+                }
+                MinkHairlineDivider()
+            }
             outputStream
+                // Gives up its height first when the panel is short.
+                .frame(minHeight: 0, maxHeight: .infinity)
+                .clipped()
             MinkHairlineDivider()
+            if controller.applicationInputStatus != nil {
+                DebugApplicationInputView(controller: controller)
+                MinkHairlineDivider()
+            }
             immediatePromptSection
         }
         .background(MinkPalette.console.color)

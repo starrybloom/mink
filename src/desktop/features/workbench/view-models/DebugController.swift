@@ -391,6 +391,41 @@ public final class DebugController {
 
     public private(set) var isCPUProfilingRecording: Bool = false
     public private(set) var cpuProfileSnapshot: CpuProfileSnapshot?
+    public private(set) var cpuFrameNotice: CpuFrameNotice?
+    public private(set) var applicationInputStatus: ApplicationInputStatus?
+    public private(set) var objectIDLimitation = ""
+    private var webLaunchStates: [UInt64: DebugWebLaunchSnapshot] = [:]
+    private var webLaunchRequests: [UInt64: DebugLaunchRequest] = [:]
+    public private(set) var isRecheckingWebCertificate = false
+
+    /// The viewed session's browser launch, absent for non-web launches.
+    public var webLaunch: DebugWebLaunchSnapshot? {
+        activeSessionID.flatMap { webLaunchStates[$0] }
+    }
+
+    /// The launch profile values the viewed session started with.
+    public var webLaunchRequest: DebugLaunchRequest? {
+        activeSessionID.flatMap { webLaunchRequests[$0] }
+    }
+    public private(set) var applicationInputError: String?
+    private var applicationInputDrafts: [UInt64: String] = [:]
+    private var sendingInputSessionIDs: Set<UInt64> = []
+    @ObservationIgnored private var applicationInputRevision: UInt64 = 0
+
+    /// The unsent line, kept per session.
+    public var applicationInputDraft: String {
+        get { activeSessionID.flatMap { applicationInputDrafts[$0] } ?? "" }
+        set {
+            guard let activeSessionID else { return }
+            applicationInputDrafts[activeSessionID] = newValue
+        }
+    }
+
+    public var canSendApplicationInput: Bool {
+        guard let sessionID = activeSessionID, !sendingInputSessionIDs.contains(sessionID) else { return false }
+        return applicationInputStatus?.sessionId == sessionID && applicationInputStatus?.state == .available
+    }
+    @ObservationIgnored private var cpuFrameRevision: UInt64 = 0
     public var cpuShowExternalCode: Bool = false {
         didSet {
             guard oldValue != cpuShowExternalCode, !suppressCPUProfileRefresh, backend != nil, activeSessionID != nil else { return }
@@ -403,6 +438,8 @@ public final class DebugController {
     public var baselineMemorySnapshotID: UInt64?
     /// Named in the Memory tab until the next capture or a session change.
     public private(set) var removedMemorySnapshotID: UInt64?
+    /// The viewed session's latest capture request, when it produced no snapshot.
+    public private(set) var memorySnapshotFailure: MemorySnapshotFailure?
     public private(set) var memoryComparison: MemorySnapshotComparison?
     public var memorySearchQuery: String = "" {
         didSet {
@@ -421,6 +458,31 @@ public final class DebugController {
 
     public private(set) var lastHotReloadResult: HotReloadApplyResult?
     public private(set) var pendingRudeEditResult: HotReloadApplyResult?
+    /// A partial or unconfirmed update turns Hot Reload off until the process restarts.
+    private var hotReloadOffSessionIDs: Set<UInt64> = []
+
+    public var isHotReloadOff: Bool {
+        activeSessionID.map(hotReloadOffSessionIDs.contains) ?? false
+    }
+
+    /// Updates apply only to a running process.
+    public var canApplyHotReload: Bool {
+        guard let session = activeSession, !isHistoricalMode, !isHotReloadOff else { return false }
+        return session.hotReloadSupported && session.stage == .running
+    }
+
+    public var hotReloadBlockedReason: String? {
+        if isHotReloadOff { return "Hot Reload is off for this process. Rebuild and restart." }
+        if activeSession?.stage == .paused {
+            return "Hot Reload requires a running app. Continue debugging, then choose Apply Code Changes."
+        }
+        return nil
+    }
+
+    /// Set after a save while paused: nothing was applied or queued.
+    public var showsPausedHotReloadNotice: Bool {
+        activeSession?.stage == .paused && lastHotReloadResult?.outcome == .runningRequired && !isHotReloadOff
+    }
 
     // MARK: - Historical snapshots (#490)
 
@@ -470,6 +532,7 @@ public final class DebugController {
         var isRecordingTelemetry = false
         var isRecordingCPU = false
         var hotReload: HotReloadApplyResult?
+        var memoryFailure: MemorySnapshotFailure?
         var exceptionHelper: ExceptionHelperInfo?
         var immediateHistory: [String] = []
     }
@@ -624,6 +687,7 @@ public final class DebugController {
         }
         self.breakpointWarningMessage = nil
         let budget = UInt32(Self.clampHistoricalSnapshotLimit(historicalSnapshotLimit))
+        perform(.immediate, { $0.objectIDLimitation() }) { $0.objectIDLimitation = $1 }
         perform(.workspace, { backend in
             backend.setHistoricalBudget(limit: budget)
             return (
@@ -686,10 +750,19 @@ public final class DebugController {
         selectedTimeRangeMs = nil
         isCPUProfilingRecording = false
         cpuProfileSnapshot = nil
+        cpuFrameNotice = nil
+        applicationInputStatus = nil
+        applicationInputError = nil
+        applicationInputDrafts = [:]
+        sendingInputSessionIDs = []
+        webLaunchStates = [:]
+        webLaunchRequests = [:]
+        isRecheckingWebCertificate = false
         memorySnapshots = []
         selectedMemorySnapshotID = nil
         baselineMemorySnapshotID = nil
         removedMemorySnapshotID = nil
+        memorySnapshotFailure = nil
         memoryComparison = nil
         lastHotReloadResult = nil
         pendingRudeEditResult = nil
@@ -799,6 +872,9 @@ public final class DebugController {
             handleTelemetrySampled(sample)
         case .hotReloadUpdated(let result):
             handleHotReloadUpdated(result)
+        case .webLaunchUpdated(let state):
+            guard !evictedSessionIDs.contains(state.sessionId) else { return }
+            webLaunchStates[state.sessionId] = state
         }
     }
 
@@ -819,6 +895,10 @@ public final class DebugController {
     private func handleSessionEvicted(_ sessionID: UInt64) {
         evictedSessionIDs.insert(sessionID)
         sessionCaches.removeValue(forKey: sessionID)
+        hotReloadOffSessionIDs.remove(sessionID)
+        applicationInputDrafts[sessionID] = nil
+        webLaunchStates[sessionID] = nil
+        webLaunchRequests[sessionID] = nil
         let evicted = sessions.first { $0.sessionId == sessionID }
         sessions.removeAll { $0.sessionId == sessionID }
         guard activeSessionID == sessionID else { return }
@@ -929,7 +1009,10 @@ public final class DebugController {
         }
         // Background session updates only touch `sessions`; all active views stay untouched.
 
+        // Unsent text never reaches another run.
+        if snapshot.stage.isTerminal { applicationInputDrafts[snapshot.sessionId] = nil }
         if snapshot.sessionId == activeSessionID {
+            refreshApplicationInput()
             invalidateAIContextPreviewIfContextChanged(previousSignature: previousSignature)
         }
         notifyRunStateIfChanged()
@@ -996,6 +1079,10 @@ public final class DebugController {
             if snapshot.stage.isTerminal { expandedRoots = nil } else { rememberExpandedRoots() }
             clearLiveInspectionState()
             loadedInspectionStop = nil
+            if snapshot.stage == .running {
+                clearRunningAppRequirement(for: snapshot.sessionId)
+                clearRunningRequiredResult(for: snapshot.sessionId)
+            }
         }
     }
 
@@ -1073,14 +1160,16 @@ public final class DebugController {
     }
 
     private func handleHotReloadUpdated(_ result: HotReloadApplyResult) {
-        updateCache(result.sessionId) { $0.hotReload = result }
+        recordHotReload(result, for: result.sessionId)
         guard result.sessionId == activeSessionID else { return }
         lastHotReloadResult = result
         applyHotReloadPromptState(result)
     }
 
     private func applyHotReloadPromptState(_ result: HotReloadApplyResult) {
-        if result.requiresRebuildAndRestart || !result.rudeEdits.isEmpty {
+        if result.requiresRebuildAndRestart || !result.rudeEdits.isEmpty
+            || (result.outcome == .rejected && !result.modules.isEmpty)
+            || result.outcome.turnsHotReloadOff {
             pendingRudeEditResult = result
         } else {
             pendingRudeEditResult = nil
@@ -1130,6 +1219,17 @@ public final class DebugController {
 
         restoreConsoleAndHistory(for: sessionID, queryConsoleFromBackend: queryConsoleFromBackend)
         restoreHotReloadState(for: sessionID)
+        memorySnapshotFailure = sessionCaches[sessionID]?.memoryFailure
+        cpuFrameNotice = nil
+        cpuFrameRevision &+= 1
+        applicationInputStatus = nil
+        applicationInputError = nil
+        refreshApplicationInput()
+        loadWebLaunchState(sessionID: sessionID)
+        if snapshot.stage == .running {
+            clearRunningAppRequirement(for: sessionID)
+            clearRunningRequiredResult(for: sessionID)
+        }
         isTelemetryRecording = (sessionCaches[sessionID]?.isRecordingTelemetry ?? false)
         isCPUProfilingRecording = (sessionCaches[sessionID]?.isRecordingCPU ?? false)
         memoryComparison = nil
@@ -1395,6 +1495,8 @@ public final class DebugController {
     }
 
     private func activateStartedSession(sessionID: UInt64) {
+        webLaunchRequests[sessionID] = lastLaunchRequest
+        loadWebLaunchState(sessionID: sessionID)
         activeSessionID = sessionID
         let progress = CallProgress()
         perform(.workspace, { backend in
@@ -1469,6 +1571,7 @@ public final class DebugController {
         activeVisualizerRequest = nil
         activePerfTipElapsedMs = nil
         if let newID = result.sessionID {
+            webLaunchRequests[newID] = webLaunchRequests[previousSessionID]
             if newID == previousSessionID {
                 perform(.workspace, { $0.selectSession(sessionID: newID) }) { controller, snapshot in
                     guard let snapshot, controller.activeSessionID == newID else { return }
@@ -3254,19 +3357,35 @@ public final class DebugController {
 
     public func takeMemorySnapshot() {
         guard let sessionID = activeSessionID else { return }
+        setMemorySnapshotFailure(nil, for: sessionID)
         perform(.inspection(sessionID), { $0.takeMemorySnapshot(sessionID: sessionID) }) { controller, summary in
+            controller.setMemorySnapshotFailure(summary.failure, for: sessionID)
             guard controller.activeSessionID == sessionID else { return }
             controller.applyMemorySnapshotSummary(summary)
         }
     }
 
+    private func setMemorySnapshotFailure(_ failure: MemorySnapshotFailure?, for sessionID: UInt64) {
+        updateCache(sessionID) { $0.memoryFailure = failure }
+        guard activeSessionID == sessionID else { return }
+        memorySnapshotFailure = failure
+    }
+
+    /// "Continue first" guidance is stale once the app runs.
+    private func clearRunningAppRequirement(for sessionID: UInt64) {
+        guard sessionCaches[sessionID]?.memoryFailure?.requiresRunningApp == true else { return }
+        setMemorySnapshotFailure(nil, for: sessionID)
+    }
+
     private func applyMemorySnapshotSummary(_ summary: MemorySnapshotSummary) {
+        // A refused request stored nothing, so it cannot have removed anything.
         guard summary.snapshotID != 0 else { return }
         removedMemorySnapshotID = summary.removedSnapshotID
         if let removed = summary.removedSnapshotID {
             memorySnapshots.removeAll { $0.snapshotID == removed }
             if baselineMemorySnapshotID == removed { baselineMemorySnapshotID = nil }
         }
+        guard summary.failure == nil else { return }
         if let range = selectedTimeRangeMs, !range.contains(summary.relativeMs) { return }
         if let index = memorySnapshots.firstIndex(where: { $0.snapshotID == summary.snapshotID }) {
             memorySnapshots[index] = summary
@@ -3322,7 +3441,8 @@ public final class DebugController {
 
     private func applyMemorySnapshotList(_ loaded: [MemorySnapshotSummary]) {
         memorySnapshots = loaded.filter { snapshot in
-            selectedTimeRangeMs.map { $0.contains(snapshot.relativeMs) } ?? true
+            guard snapshot.failure == nil else { return false }
+            return selectedTimeRangeMs.map { $0.contains(snapshot.relativeMs) } ?? true
         }.sorted { $0.snapshotID < $1.snapshotID }
         if let selected = selectedMemorySnapshotID, !memorySnapshots.contains(where: { $0.snapshotID == selected }) {
             selectedMemorySnapshotID = nil
@@ -3333,19 +3453,161 @@ public final class DebugController {
         }
     }
 
+    /// Opens a CPU frame's definition, or says beside the row why it cannot.
+    public func openCPUFrame(_ node: CpuProfileNode, rowID: String) {
+        cpuFrameNotice = nil
+        cpuFrameRevision &+= 1
+        if let file = node.sourceFile, let line = node.sourceLine {
+            onOpenLocation?(file, line, nil)
+            return
+        }
+        guard let sessionID = activeSessionID else { return }
+        let revision = cpuFrameRevision
+        let identity = node.sourceIdentity
+        let isExternalCode = node.isExternalCode
+        let isUnresolved = node.isUnresolved
+        perform(.inspection(sessionID), {
+            $0.resolveCPUFrameSource(
+                sessionID: sessionID,
+                identity: identity,
+                isExternalCode: isExternalCode,
+                isUnresolved: isUnresolved
+            )
+        }) { controller, resolution in
+            // A later activation or another session makes this answer stale.
+            guard controller.activeSessionID == sessionID, controller.cpuFrameRevision == revision else { return }
+            if resolution.resolved, let location = resolution.location {
+                controller.onOpenLocation?(location.filePath, location.line, location.column)
+            } else {
+                controller.cpuFrameNotice = CpuFrameNotice(rowID: rowID, message: resolution.message)
+            }
+        }
+    }
+
+    // MARK: - Status bar
+
+    /// The status bar line for a state the user has to act on or know about.
+    public var statusNotice: String? {
+        guard hasLiveSession, !isHistoricalMode, let session = activeSession else { return nil }
+        let isPaused = session.stage == .paused
+        let stage = isPaused ? "Paused" : "Running"
+        let process = session.pid.map { "PID \($0)" }
+        if isHotReloadOff {
+            return "Hot Reload disabled for \(process ?? session.processName) · Rebuild and Restart required"
+        }
+        if lastHotReloadResult?.outcome == .rejected, lastHotReloadResult?.modules.isEmpty == false {
+            return "Hot Reload · Validation failed · Zero changes applied"
+        }
+        if showsPausedHotReloadNotice {
+            return "Paused · Changes saved · Resume, then choose Apply Code Changes"
+        }
+        if let failure = memorySnapshotFailure {
+            if failure.requiresRunningApp {
+                return "\(stage) · Heap capture unavailable until the app runs"
+            }
+            if failure.message.hasPrefix("Timed out") {
+                return "\(stage) · Snapshot timed out · Previous snapshots preserved"
+            }
+        }
+        let name = [session.processName, process].compactMap { $0 }.joined(separator: " · ")
+        switch applicationInputStatus?.state {
+        case .available where !isPaused: return "\(name) · Running · Application Input available"
+        case .closed: return "\(name) · Application input is closed"
+        default: return nil
+        }
+    }
+
+    // MARK: - Web launch
+
+    /// Catches up on a state announced before the session was known here.
+    private func loadWebLaunchState(sessionID: UInt64) {
+        perform(.immediate, { $0.webLaunchState(sessionID: sessionID) }) { controller, state in
+            guard let state, controller.webLaunchStates[sessionID] == nil,
+                  !controller.evictedSessionIDs.contains(sessionID) else { return }
+            controller.webLaunchStates[sessionID] = state
+        }
+    }
+
+    public func recheckWebLaunchCertificate() {
+        guard let sessionID = activeSessionID, !isRecheckingWebCertificate else { return }
+        isRecheckingWebCertificate = true
+        perform(.immediate, { $0.recheckWebLaunchCertificate(sessionID: sessionID) }) { controller, state in
+            controller.isRecheckingWebCertificate = false
+            guard let state, !controller.evictedSessionIDs.contains(sessionID) else { return }
+            controller.webLaunchStates[sessionID] = state
+        }
+    }
+
+    // MARK: - Application input
+
+    public func refreshApplicationInput() {
+        guard let sessionID = activeSessionID else { return }
+        applicationInputRevision &+= 1
+        let revision = applicationInputRevision
+        perform(.immediate, { $0.applicationInput(sessionID: sessionID) }) { controller, status in
+            guard controller.activeSessionID == sessionID,
+                  controller.applicationInputRevision == revision else { return }
+            controller.applicationInputStatus = status
+            if status.state != .available { controller.applicationInputDrafts[sessionID] = nil }
+        }
+    }
+
+    /// Sends the draft as one line, blank included, to the viewed process only.
+    public func sendApplicationInput() {
+        guard canSendApplicationInput, let sessionID = activeSessionID,
+              let generation = applicationInputStatus?.processGeneration else { return }
+        let line = applicationInputDraft
+        guard line.utf8.count <= 1_000 else {
+            applicationInputError = "One line can be up to 1,000 bytes."
+            return
+        }
+        applicationInputError = nil
+        sendingInputSessionIDs.insert(sessionID)
+        perform(.immediate, {
+            $0.sendApplicationInput(sessionID: sessionID, processGeneration: generation, line: line)
+        }) { controller, result in
+            controller.sendingInputSessionIDs.remove(sessionID)
+            if result.accepted, controller.applicationInputDrafts[sessionID] == line {
+                controller.applicationInputDrafts[sessionID] = nil
+            }
+            guard controller.activeSessionID == sessionID else { return }
+            if !result.accepted { controller.applicationInputError = result.message }
+            controller.refreshApplicationInput()
+        }
+    }
+
     // MARK: - Hot Reload
 
     public func applyCodeChanges(updatedFiles: [DebugEnvVar]) {
-        guard let session = activeSession else { return }
+        guard let session = activeSession, !isHotReloadOff else { return }
         let sessionID = session.sessionId
         perform(.control(sessionID), {
             $0.applyHotReload(sessionID: sessionID, updatedFiles: updatedFiles)
         }) { controller, result in
-            controller.updateCache(sessionID) { $0.hotReload = result }
+            controller.recordHotReload(result, for: sessionID)
             guard controller.activeSessionID == sessionID else { return }
             controller.lastHotReloadResult = result
             controller.applyHotReloadPromptState(result)
         }
+    }
+
+    private func recordHotReload(_ result: HotReloadApplyResult, for sessionID: UInt64) {
+        updateCache(sessionID) { cache in
+            cache.hotReload = result
+            if result.outcome.turnsHotReloadOff { hotReloadOffSessionIDs.insert(sessionID) }
+        }
+    }
+
+    public func dismissPausedHotReloadNotice() {
+        guard let sessionID = activeSessionID else { return }
+        clearRunningRequiredResult(for: sessionID)
+    }
+
+    /// "Resume first" guidance is stale once the app runs.
+    private func clearRunningRequiredResult(for sessionID: UInt64) {
+        guard sessionCaches[sessionID]?.hotReload?.outcome == .runningRequired else { return }
+        updateCache(sessionID) { $0.hotReload = nil }
+        if activeSessionID == sessionID { lastHotReloadResult = nil }
     }
 
     public func handleDocumentSaved(filePath: String, text: String) {

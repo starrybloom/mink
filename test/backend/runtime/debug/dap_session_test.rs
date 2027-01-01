@@ -1823,6 +1823,10 @@ fn sample_launch_request(workspace: &Path) -> DebugLaunchRequest {
         diagnostic_tools_enabled: false,
         bundled_debugger_dir: None,
         bundled_hot_reload_dir: None,
+        application_input: false,
+        application_url: None,
+        launch_browser: false,
+        launch_url: None,
     }
 }
 
@@ -3280,6 +3284,10 @@ Console.WriteLine("done");
         diagnostic_tools_enabled: false,
         bundled_debugger_dir: bundled_dir.map(|dir| dir.to_string_lossy().into_owned()),
         bundled_hot_reload_dir: None,
+        application_input: false,
+        application_url: None,
+        launch_browser: false,
+        launch_url: None,
     };
     let result = manager.launch_session(launch_request.clone());
     assert!(result.started, "launch failed: {}", result.message);
@@ -3855,4 +3863,401 @@ fn pending_pause_keeps_a_stop_that_would_auto_resume() {
     assert_eq!(paused.stop_reason, Some(DebugStopReason::Breakpoint));
     assert_eq!(session.endpoint.count("continue"), 0);
     session.finish();
+}
+
+// ---------------------------------------------------------------------------
+// Application standard input against the real adapter (#542)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn netcoredbg_real_e2e_two_targets_receive_only_their_own_input() {
+    let (Some(major), Some(netcoredbg)) = (dotnet_major_version(), find_bundled_netcoredbg()) else {
+        eprintln!("skipping input E2E: dotnet or netcoredbg is not available");
+        return;
+    };
+    let temp = TempDir::new("netcoredbg-input");
+    let workspace = temp.path().join("workspace");
+    let app_dir = workspace.join("app");
+    std::fs::create_dir_all(&app_dir).unwrap();
+    let framework = format!("net{major}.0");
+    std::fs::write(
+        app_dir.join("app.csproj"),
+        format!(
+            r#"<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>{framework}</TargetFramework></PropertyGroup>
+</Project>
+"#
+        ),
+    )
+    .unwrap();
+    let source = r#"using System;
+Console.InputEncoding = System.Text.Encoding.UTF8;
+var first = Console.ReadLine();
+var blank = Console.ReadLine();
+System.IO.File.WriteAllText($"{args[0]}.txt", $"got[{first}] blank[{blank}]");
+var last = Console.ReadLine();
+System.IO.File.AppendAllText($"{args[0]}.txt", $" last[{last}]");
+"#;
+    let source_file = app_dir.join("Program.cs");
+    std::fs::write(&source_file, source).unwrap();
+    let build = Command::new("dotnet")
+        .args(["build", "-c", "Debug", "--nologo", "-v:q"])
+        .current_dir(&app_dir)
+        .output()
+        .expect("run dotnet build");
+    assert!(build.status.success());
+    let program = app_dir.join("bin/Debug").join(&framework).join("app.dll");
+
+    let manager = Arc::new(DebugSessionManager::new(
+        workspace.to_string_lossy().into_owned(),
+        temp.path().join("storage"),
+    ));
+    let capture = EventCapture::new(manager.workspace_path());
+    let mut spec = sample_source_spec(&source_file, 6);
+    spec.condition = None;
+    manager.upsert_source_breakpoint(spec);
+
+    let launch = |argument: &str| {
+        let result = manager.launch_session(DebugLaunchRequest {
+            project_path: String::new(),
+            target_path: String::new(),
+            program_path: program.to_string_lossy().into_owned(),
+            working_dir: app_dir.to_string_lossy().into_owned(),
+            args: vec![argument.to_string()],
+            env: Vec::new(),
+            configuration: "Debug".to_string(),
+            framework: Some(framework.clone()),
+            profile_name: None,
+            stop_at_entry: false,
+            just_my_code: true,
+            step_over_properties_and_operators: true,
+            hot_reload_enabled: false,
+            diagnostic_tools_enabled: false,
+            bundled_debugger_dir: netcoredbg
+                .parent()
+                .map(|dir| dir.to_string_lossy().into_owned()),
+            bundled_hot_reload_dir: None,
+            application_input: true,
+            application_url: None,
+            launch_browser: false,
+            launch_url: None,
+        });
+        assert!(result.started, "launch failed: {}", result.message);
+        manager
+            .get_session(result.session_id.expect("session id"))
+            .expect("session")
+    };
+    let one = launch("one two");
+    let two = launch("$HOME");
+    let (one_input, two_input) = (one.application_input(), two.application_input());
+    use mink_runtime::debug::ApplicationInputState;
+    assert_eq!(one_input.state, ApplicationInputState::Available);
+    assert_ne!(one_input.process_generation, two_input.process_generation);
+
+    // A line meant for another run, or more than one line, is never written.
+    assert!(!one.send_input(two_input.process_generation, "stray").accepted);
+    assert!(!one.send_input(one_input.process_generation, "a\nb").accepted);
+    assert!(one.send_input(one_input.process_generation, "héllo 🌍").accepted);
+    assert!(two.send_input(two_input.process_generation, "second").accepted);
+    for (session, input) in [(&one, &one_input), (&two, &two_input)] {
+        assert!(session.send_input(input.process_generation, "").accepted);
+        let paused = wait_for_session(
+            &manager,
+            input.session_id,
+            |snapshot| snapshot.stage == DebugSessionStage::Paused,
+            Duration::from_secs(20),
+        );
+        assert_eq!(
+            paused.current_line,
+            Some(6),
+            "{paused:?} {:?}",
+            capture.snapshots_for(input.session_id)
+        );
+    }
+
+    manager.stop_session(one_input.session_id).expect("stop");
+    let late = one.send_input(one_input.process_generation, "late");
+    assert_eq!(late.state, ApplicationInputState::Exited);
+    assert_eq!(
+        two.application_input().state,
+        ApplicationInputState::Available
+    );
+
+    manager
+        .continue_session(two_input.session_id)
+        .expect("continue");
+    assert!(two.send_input(two_input.process_generation, "done").accepted);
+    wait_for_session(
+        &manager,
+        two_input.session_id,
+        |snapshot| snapshot.stage == DebugSessionStage::Exited,
+        Duration::from_secs(20),
+    );
+    let read = |name: &str| {
+        std::fs::read_to_string(app_dir.join(name)).expect(name)
+    };
+    // The names also prove the shell neither splits nor expands arguments.
+    assert_eq!(read("$HOME.txt"), "got[second] blank[] last[done]");
+    assert_eq!(read("one two.txt"), "got[héllo 🌍] blank[]");
+}
+
+#[test]
+fn an_attached_session_has_no_application_input() {
+    use mink_runtime::debug::ApplicationInputState;
+    let temp = TempDir::new("input-attached");
+    let manager = Arc::new(DebugSessionManager::new(
+        temp.path().to_string_lossy().into_owned(),
+        temp.path().join("storage"),
+    ));
+    let (client, _endpoint, _behavior) = spawn_mock_bundle();
+    set_attach_queue(&manager, vec![client]);
+    // This test process is a live PID that detaching leaves alone.
+    let result = manager.attach_session(DebugAttachRequest {
+        pid: std::process::id(),
+        process_name: Some("Worker".to_string()),
+        just_my_code: true,
+        step_over_properties_and_operators: true,
+        diagnostic_tools_enabled: false,
+        bundled_debugger_dir: None,
+    });
+    let session = manager
+        .get_session(result.session_id.expect("session id"))
+        .expect("session");
+    let status = session.application_input();
+    assert_eq!(status.state, ApplicationInputState::Attached);
+    assert_eq!(status.process_generation, 0);
+    assert!(!session.send_input(0, "hello").accepted);
+    manager
+        .detach_session(status.session_id)
+        .expect("detach");
+}
+
+// ---------------------------------------------------------------------------
+// Format specifiers against the real adapter (#826)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn netcoredbg_real_e2e_format_specifiers() {
+    use mink_runtime::debug::SessionDapInspector;
+    use mink_runtime::debug::inspection::{
+        VariableChangeTracker, VirtualVariableStore, enrich_evaluate_result, evaluate_quick_watch,
+        expand_variable_children_enriched,
+    };
+
+    let (Some(major), Some(netcoredbg)) = (dotnet_major_version(), find_bundled_netcoredbg()) else {
+        eprintln!("skipping format E2E: dotnet or netcoredbg is not available");
+        return;
+    };
+    let temp = TempDir::new("netcoredbg-format");
+    let workspace = temp.path().join("workspace");
+    let app_dir = workspace.join("app");
+    std::fs::create_dir_all(&app_dir).unwrap();
+    let framework = format!("net{major}.0");
+    std::fs::write(
+        app_dir.join("app.csproj"),
+        format!(
+            r#"<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>{framework}</TargetFramework></PropertyGroup>
+</Project>
+"#
+        ),
+    )
+    .unwrap();
+    let source = r#"using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+var number = -42;
+var wide = ulong.MaxValue;
+var text = "a\"b";
+var list = new List<int> { 10, -1 };
+var box = new Box();
+Console.WriteLine($"{number}{wide}{text}{list.Count}{box.Hidden}");
+[DebuggerTypeProxy(typeof(BoxProxy))]
+class Box { public int Hidden = 17; }
+class BoxProxy { public BoxProxy(Box box) { } public int Projected => 99; }
+"#;
+    let source_file = app_dir.join("Program.cs");
+    std::fs::write(&source_file, source).unwrap();
+    let build = Command::new("dotnet")
+        .args(["build", "-c", "Debug", "--nologo", "-v:q"])
+        .current_dir(&app_dir)
+        .output()
+        .expect("run dotnet build");
+    assert!(build.status.success());
+
+    let manager = Arc::new(DebugSessionManager::new(
+        workspace.to_string_lossy().into_owned(),
+        temp.path().join("storage"),
+    ));
+    let mut spec = sample_source_spec(&source_file, 9);
+    spec.condition = None;
+    manager.upsert_source_breakpoint(spec);
+    let result = manager.launch_session(DebugLaunchRequest {
+        project_path: String::new(),
+        target_path: String::new(),
+        program_path: app_dir
+            .join("bin/Debug")
+            .join(&framework)
+            .join("app.dll")
+            .to_string_lossy()
+            .into_owned(),
+        working_dir: app_dir.to_string_lossy().into_owned(),
+        args: Vec::new(),
+        env: Vec::new(),
+        configuration: "Debug".to_string(),
+        framework: Some(framework.clone()),
+        profile_name: None,
+        stop_at_entry: false,
+        just_my_code: true,
+        step_over_properties_and_operators: true,
+        hot_reload_enabled: false,
+        diagnostic_tools_enabled: false,
+        bundled_debugger_dir: netcoredbg
+            .parent()
+            .map(|dir| dir.to_string_lossy().into_owned()),
+        bundled_hot_reload_dir: None,
+        application_input: false,
+        application_url: None,
+        launch_browser: false,
+        launch_url: None,
+    });
+    assert!(result.started, "launch failed: {}", result.message);
+    let session_id = result.session_id.expect("session id");
+    let paused = wait_for_session(
+        &manager,
+        session_id,
+        |snapshot| snapshot.stage == DebugSessionStage::Paused,
+        Duration::from_secs(20),
+    );
+    let inspector = SessionDapInspector::new(manager.get_session(session_id).expect("session"));
+    let (stop, frame) = (paused.stop_generation, paused.active_frame_id.expect("frame"));
+    let store = VirtualVariableStore::new();
+    let watch = |expression: &str| {
+        let mut result = evaluate_quick_watch(session_id, stop, frame, expression, &inspector)
+            .expect("current stop");
+        enrich_evaluate_result(session_id, stop, &mut result, &store, &inspector);
+        result
+    };
+    let expand = |reference: u64| {
+        expand_variable_children_enriched(
+            session_id,
+            stop,
+            reference,
+            &[],
+            &VariableChangeTracker::new(),
+            &store,
+            &inspector,
+        )
+        .expect("expand")
+    };
+    let names = |nodes: &[mink_runtime::debug::model::DebugVariableNode]| -> Vec<String> {
+        nodes.iter().map(|node| node.name.clone()).collect()
+    };
+
+    assert_eq!(watch("number,h").value, "0xffffffd6");
+    assert_eq!(watch("number,d").value, "-42");
+    assert_eq!(watch("number,ac").value, "-42");
+    assert_eq!(watch("wide,h").value, "0xffffffffffffffff");
+    assert_eq!(watch("text,nq").value, watch("text").value.trim_matches('"'));
+    assert!(watch("number,zz").error_message.unwrap().contains("',zz'"));
+    assert!(watch("$1").error_message.unwrap().contains("netcoredbg"));
+    assert_eq!(watch("number").value, "-42", "formatting changes nothing");
+
+    let hex = expand(watch("list,h").variables_reference);
+    assert!(
+        hex.iter().any(|node| node.value == "0xffffffff"),
+        "{hex:?}"
+    );
+    let raw = watch("list,raw");
+    let members = names(&expand(raw.variables_reference));
+    assert!(
+        members.iter().any(|name| name == "_items"),
+        "raw members: {} {members:?}",
+        raw.value
+    );
+    let members = names(&expand(watch("box,raw").variables_reference));
+    assert!(
+        members.iter().any(|name| name == "Hidden"),
+        "raw members: {members:?}"
+    );
+    manager.stop_session(session_id).expect("stop");
+}
+
+#[test]
+fn launch_arguments_apply_profile_application_url_as_aspnetcore_urls_unless_explicit() {
+    let temp = TempDir::new("web-application-url");
+    let workspace = temp.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let source_file = workspace.join("Program.cs");
+    std::fs::write(&source_file, "class Program {}\n").unwrap();
+
+    let manager = Arc::new(DebugSessionManager::new(
+        workspace.to_string_lossy().into_owned(),
+        temp.path().join("storage"),
+    ));
+    let (client, endpoint, behavior) = spawn_mock_bundle();
+    behavior.lock().unwrap().stack_file = source_file.to_string_lossy().into_owned();
+    set_launch_queue(&manager, vec![client]);
+    let mut request = sample_launch_request(&workspace);
+    request.application_url = Some("http://localhost:5080;https://localhost:7080".to_string());
+    request.launch_browser = true;
+    request.launch_url = Some("swagger".to_string());
+    let result = manager.launch_session(request);
+    assert!(result.started, "launch failed: {}", result.message);
+    let session_id = result.session_id.unwrap();
+    wait_for_session(
+        &manager,
+        session_id,
+        |snapshot| snapshot.stage == DebugSessionStage::Running,
+        Duration::from_secs(3),
+    );
+    let requests = endpoint.requests();
+    let launch_args = &find_request(&requests, "launch")["arguments"];
+    assert_eq!(
+        launch_args["env"]["ASPNETCORE_URLS"],
+        "http://localhost:5080;https://localhost:7080"
+    );
+    assert_eq!(launch_args["env"]["FOO"], "bar");
+    let _ = manager.stop_session(session_id);
+    wait_for_session(
+        &manager,
+        session_id,
+        |snapshot| {
+            matches!(
+                snapshot.stage,
+                DebugSessionStage::Exited | DebugSessionStage::Failed
+            )
+        },
+        Duration::from_secs(3),
+    );
+
+    let second_manager = Arc::new(DebugSessionManager::new(
+        workspace.to_string_lossy().into_owned(),
+        temp.path().join("storage-2"),
+    ));
+    let (second_client, second_endpoint, second_behavior) = spawn_mock_bundle();
+    second_behavior.lock().unwrap().stack_file = source_file.to_string_lossy().into_owned();
+    set_launch_queue(&second_manager, vec![second_client]);
+    let mut request = sample_launch_request(&workspace);
+    request.application_url = Some("http://localhost:5080".to_string());
+    request.env.push(DebugEnvVar {
+        key: "ASPNETCORE_URLS".to_string(),
+        value: "http://localhost:9999".to_string(),
+    });
+    let result = second_manager.launch_session(request);
+    assert!(result.started, "launch failed: {}", result.message);
+    let second_id = result.session_id.unwrap();
+    wait_for_session(
+        &second_manager,
+        second_id,
+        |snapshot| snapshot.stage == DebugSessionStage::Running,
+        Duration::from_secs(3),
+    );
+    let second_requests = second_endpoint.requests();
+    let second_launch_args = &find_request(&second_requests, "launch")["arguments"];
+    assert_eq!(
+        second_launch_args["env"]["ASPNETCORE_URLS"],
+        "http://localhost:9999"
+    );
+    let _ = second_manager.stop_session(second_id);
 }

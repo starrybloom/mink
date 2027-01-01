@@ -45,6 +45,7 @@ use crate::nuget::mutations::{
 use crate::nuget::{NugetOperationTag, NugetState};
 use crate::testing::*;
 use crate::debug::model::*;
+use crate::debug::{ApplicationInputResult, ApplicationInputStatus};
 
 mod trust;
 pub use trust::{TrustedWorkspace, revoke_workspace_trust, trusted_workspaces};
@@ -1178,6 +1179,23 @@ impl WorkspaceTools {
         state.stop(session_id);
     }
 
+    /// Whether the session's target can be sent standard input (#542).
+    pub fn debug_application_input(&self, session_id: u64) -> ApplicationInputStatus {
+        let state = lock(&self.inner).debug.clone();
+        state.application_input(session_id)
+    }
+
+    /// Sends one line to one target's standard input. Call off the main thread.
+    pub fn debug_send_input(
+        &self,
+        session_id: u64,
+        process_generation: u64,
+        line: String,
+    ) -> ApplicationInputResult {
+        let state = lock(&self.inner).debug.clone();
+        state.send_input(session_id, process_generation, &line)
+    }
+
     /// Detaches from an attached debug session without killing its process.
     pub fn debug_detach(&self, session_id: u64) {
         let state = lock(&self.inner).debug.clone();
@@ -1651,6 +1669,11 @@ impl WorkspaceTools {
         debug_active_watch_rows(&state)
     }
 
+    /// Why Make Object ID and Delete Object ID are unavailable (#826).
+    pub fn debug_object_id_limitation(&self) -> String {
+        crate::debug::format::OBJECT_ID_UNSUPPORTED.to_string()
+    }
+
     /// Evaluates a QuickWatch expression in the active frame.
     pub fn debug_evaluate_quick_watch(
         &self,
@@ -1759,6 +1782,14 @@ impl WorkspaceTools {
                 &inspector,
             );
             state.stop_cache.invalidate_stop(session_id, stop_generation);
+            for record in &records {
+                state.virtual_variables.remember_format(
+                    session_id,
+                    stop_generation,
+                    &record.expression,
+                    record.variables_reference,
+                );
+            }
             records
         } else if let Some(file) = current_file.as_deref().filter(|file| !file.trim().is_empty()) {
             state.pinned_datatips.list_for_file(file)
@@ -1902,6 +1933,12 @@ impl WorkspaceTools {
         match outcome {
             Ok(entry) => {
                 drop(store);
+                state.virtual_variables.remember_format(
+                    session_id,
+                    stop_generation,
+                    &expression,
+                    entry.variables_reference,
+                );
                 state
                     .output_batcher
                     .dispatch_appended_console_entries(session_id, appended);
@@ -2092,6 +2129,50 @@ impl WorkspaceTools {
         )
     }
 
+    /// Resolves one CPU profile frame to a verified source definition (#833).
+    /// Performs synchronous file/symbol I/O, so callers must invoke it off the
+    /// UI/Main thread.
+    pub fn debug_resolve_cpu_frame_source(
+        &self,
+        session_id: u64,
+        identity: Option<CpuFrameSourceIdentity>,
+        is_external_code: bool,
+        is_unresolved: bool,
+    ) -> CpuFrameSourceResolution {
+        let state = lock(&self.inner).debug.clone();
+        state.resolve_cpu_frame_source(
+            session_id,
+            identity,
+            is_external_code,
+            is_unresolved,
+        )
+    }
+
+    /// Returns the current web-debugging browser/HTTPS readiness snapshot for
+    /// a session (#825).
+    pub fn debug_get_web_launch_state(
+        &self,
+        session_id: u64,
+    ) -> Option<DebugWebLaunchSnapshot> {
+        let state = lock(&self.inner).debug.clone();
+        state.web_launch_snapshot(session_id)
+    }
+
+    /// Re-runs the bounded HTTPS development-certificate check for a session
+    /// after manual recovery without modifying trust settings (#825).
+    pub fn debug_recheck_web_launch_certificate(
+        &self,
+        session_id: u64,
+    ) -> Option<DebugWebLaunchSnapshot> {
+        match self.trusted_debug_state("HTTPS certificate check") {
+            Ok(state) => state.recheck_web_launch_certificate(session_id),
+            Err(_) => {
+                let state = lock(&self.inner).debug.clone();
+                state.web_launch_snapshot(session_id)
+            }
+        }
+    }
+
     /// Captures an on-demand managed heap snapshot for a debug session.
     pub fn debug_take_memory_snapshot(&self, session_id: u64) -> MemorySnapshotSummary {
         match self.trusted_debug_state("memory snapshot") {
@@ -2155,6 +2236,9 @@ impl WorkspaceTools {
                 session_id,
                 applied: false,
                 applied_file_count: 0,
+                outcome: HotReloadApplyOutcome::Rejected,
+                batch_id: 0,
+                modules: Vec::new(),
                 summary: message.clone(),
                 rude_edits: Vec::new(),
                 requires_rebuild_and_restart: false,
@@ -2227,6 +2311,12 @@ fn debug_watch_rows(
         );
         for row in rows.iter_mut().take(24) {
             if row.error_message.is_none() && !row.is_stale
+                && !state.virtual_variables.remember_format(
+                    session_id,
+                    stop_generation,
+                    &row.expression,
+                    row.variables_reference,
+                )
                 && let Some(summary) = crate::debug::inspection::compute_summary(
                     session_id,
                     stop_generation,

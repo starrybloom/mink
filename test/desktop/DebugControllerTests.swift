@@ -1495,6 +1495,61 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
     private var takeMemorySnapshotHandlerStorage: ((UInt64) -> MemorySnapshotSummary)?
     private var compareMemoryHandlerStorage: ((UInt64, UInt64, UInt64?, String?, Bool) -> MemorySnapshotComparison)?
     private var memoryCompareCallsStorage: [MemoryCompareCall] = []
+    private var applicationInputStorage: [UInt64: ApplicationInputStatus] = [:]
+    private var sentInputStorage: [String] = []
+    var sentInput: [String] { locked { sentInputStorage } }
+    func setApplicationInput(_ status: ApplicationInputStatus) {
+        locked { applicationInputStorage[status.sessionId] = status }
+    }
+    func applicationInput(sessionID: UInt64) -> ApplicationInputStatus {
+        locked {
+            applicationInputStorage[sessionID] ?? ApplicationInputStatus(
+                sessionId: sessionID, state: .unsupported, processGeneration: 0,
+                processId: nil, message: "Application input is not available."
+            )
+        }
+    }
+    func sendApplicationInput(
+        sessionID: UInt64, processGeneration: UInt64, line: String
+    ) -> ApplicationInputResult {
+        locked {
+            sentInputStorage.append("\(sessionID):\(processGeneration):\(line)")
+            return ApplicationInputResult(accepted: true, state: .available, message: "Sent.")
+        }
+    }
+    private var webLaunchStorage: [UInt64: DebugWebLaunchSnapshot] = [:]
+    private var webRechecksStorage: [UInt64] = []
+    var webRechecks: [UInt64] { locked { webRechecksStorage } }
+    func setWebLaunch(_ state: DebugWebLaunchSnapshot) {
+        locked { webLaunchStorage[state.sessionId] = state }
+    }
+    func webLaunchState(sessionID: UInt64) -> DebugWebLaunchSnapshot? {
+        locked { webLaunchStorage[sessionID] }
+    }
+    func recheckWebLaunchCertificate(sessionID: UInt64) -> DebugWebLaunchSnapshot? {
+        locked {
+            webRechecksStorage.append(sessionID)
+            return webLaunchStorage[sessionID]
+        }
+    }
+    func objectIDLimitation() -> String { "Object IDs are not supported by this debugger." }
+    private var cpuFrameResolutionStorage: CpuFrameSourceResolution?
+    func setCPUFrameResolution(_ resolution: CpuFrameSourceResolution) {
+        locked { cpuFrameResolutionStorage = resolution }
+    }
+    func resolveCPUFrameSource(
+        sessionID: UInt64,
+        identity: CpuFrameSourceIdentity?,
+        isExternalCode: Bool,
+        isUnresolved: Bool
+    ) -> CpuFrameSourceResolution {
+        locked {
+            cpuFrameResolutionStorage ?? CpuFrameSourceResolution(
+                sessionId: sessionID, resolved: false, location: nil,
+                unavailableReason: .externalCode, message: "This frame is external code."
+            )
+        }
+    }
     private var nextMemorySnapshotID: UInt64 = 1
 
     var timelineQueryCalls: [TimelineQueryCall] { locked { timelineQueryCallsStorage } }
@@ -1736,6 +1791,7 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
                 sessionId: sessionID,
                 applied: true,
                 appliedFileCount: UInt32(updatedFiles.count),
+                outcome: .applied,
                 summary: "Applied \(updatedFiles.count) file(s).",
                 rudeEdits: [],
                 requiresRebuildAndRestart: false,
@@ -2033,6 +2089,7 @@ private func makeHotReloadResult(
         sessionId: sessionID,
         applied: applied,
         appliedFileCount: appliedFileCount,
+        outcome: applied ? .applied : .rejected,
         summary: summary,
         rudeEdits: rudeEdits,
         requiresRebuildAndRestart: requiresRebuildAndRestart,
@@ -4427,6 +4484,187 @@ struct DebugControllerAdvancedTests {
         }
         controller.takeMemorySnapshot()
         #expect(controller.removedMemorySnapshotID == nil)
+    }
+
+    @Test("failed memory captures stay out of the history and keep the selection (#834, #835)")
+    func memoryCaptureFailures() async {
+        let backend = MockDebugBackend()
+        let paused = makeSnapshot(stage: .paused, stopGeneration: 1)
+        backend.setSession(paused)
+        let stored = MemorySnapshotSummary(
+            snapshotID: 2, sessionID: 1, status: "failed",
+            errorMessage: "Timed out after 30s waiting for managed heap snapshot events."
+        )
+        backend.setMemorySnapshots([makeMemorySnapshot(snapshotID: 1), stored], for: 1)
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.emit(.sessionUpdated(paused))
+        await settleMainActor()
+
+        controller.refreshMemorySnapshots()
+        #expect(controller.memorySnapshots.map(\.snapshotID) == [1])
+        controller.selectedMemorySnapshotID = 1
+        controller.baselineMemorySnapshotID = 1
+
+        let guidance = "Heap snapshots need a running app. Continue, then choose Take Snapshot."
+        backend.setTakeMemorySnapshotHandler { session in
+            MemorySnapshotSummary(snapshotID: 0, sessionID: session, status: "blocked", errorMessage: guidance)
+        }
+        controller.takeMemorySnapshot()
+        #expect(controller.memorySnapshotFailure?.requiresRunningApp == true)
+        #expect(controller.memorySnapshotFailure?.title == "Heap capture requires a running app")
+        #expect(controller.statusNotice == "Paused · Heap capture unavailable until the app runs")
+
+        // The guidance goes once the app runs again.
+        backend.emit(.sessionUpdated(makeSnapshot(
+            stage: .running, stopGeneration: 1, activeThreadID: nil, activeFrameID: nil
+        )))
+        await settleMainActor()
+        #expect(controller.memorySnapshotFailure == nil)
+
+        backend.setTakeMemorySnapshotHandler { _ in stored }
+        controller.takeMemorySnapshot()
+        #expect(controller.memorySnapshotFailure?.title == "Snapshot timed out · no snapshot created")
+        #expect(controller.memorySnapshots.map(\.snapshotID) == [1])
+        #expect(controller.selectedMemorySnapshotID == 1)
+        #expect(controller.baselineMemorySnapshotID == 1)
+
+        backend.setTakeMemorySnapshotHandler { session in
+            MemorySnapshotSummary(snapshotID: 3, sessionID: session, status: "complete")
+        }
+        controller.takeMemorySnapshot()
+        #expect(controller.memorySnapshotFailure == nil)
+        #expect(controller.memorySnapshots.map(\.snapshotID) == [1, 3])
+    }
+
+    @Test("web launch state follows its session and Check Again rechecks it (#825)")
+    func webLaunchState() async {
+        let backend = MockDebugBackend()
+        let running = makeSnapshot(stage: .running, stopGeneration: 1, activeThreadID: nil, activeFrameID: nil)
+        backend.setSession(running)
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.emit(.sessionUpdated(running))
+        await settleMainActor()
+        #expect(controller.webLaunch == nil)
+
+        let untrusted = DebugWebLaunchSnapshot(
+            sessionId: 1, phase: .untrustedCertificate, url: "https://localhost:7281",
+            message: "Trust it.", recoveryCommand: "dotnet dev-certs https --trust"
+        )
+        backend.emit(.webLaunchUpdated(untrusted))
+        await settleMainActor()
+        #expect(controller.webLaunch == untrusted)
+
+        var opened = untrusted
+        opened.phase = .opened
+        opened.recoveryCommand = nil
+        backend.setWebLaunch(opened)
+        controller.recheckWebLaunchCertificate()
+        #expect(backend.webRechecks == [1])
+        #expect(controller.webLaunch == opened)
+        #expect(!controller.isRecheckingWebCertificate)
+    }
+
+    @Test("application input goes to the viewed process only and is dropped on exit (#542)")
+    func applicationInput() async {
+        let backend = MockDebugBackend()
+        let running = makeSnapshot(stage: .running, stopGeneration: 1, activeThreadID: nil, activeFrameID: nil)
+        backend.setSession(running)
+        backend.setApplicationInput(ApplicationInputStatus(
+            sessionId: 1, state: .available, processGeneration: 3, processId: 1234, message: ""
+        ))
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.emit(.sessionUpdated(running))
+        await settleMainActor()
+
+        #expect(controller.statusNotice?.hasSuffix("Running · Application Input available") == true)
+        controller.applicationInputDraft = "Zoë"
+        controller.sendApplicationInput()
+        controller.sendApplicationInput()
+        #expect(backend.sentInput == ["1:3:Zoë", "1:3:"])
+        #expect(controller.applicationInputDraft.isEmpty)
+
+        controller.applicationInputDraft = "unsent"
+        backend.setApplicationInput(ApplicationInputStatus(
+            sessionId: 1, state: .exited, processGeneration: 3, processId: 1234, message: "The process exited."
+        ))
+        controller.refreshApplicationInput()
+        #expect(controller.applicationInputDraft.isEmpty)
+        #expect(!controller.canSendApplicationInput)
+        controller.sendApplicationInput()
+        #expect(backend.sentInput.count == 2)
+    }
+
+    @Test("opening a CPU frame navigates or explains beside the row (#833)")
+    func cpuFrameNavigation() async {
+        let backend = MockDebugBackend()
+        let running = makeSnapshot(stage: .running, stopGeneration: 1, activeThreadID: nil, activeFrameID: nil)
+        backend.setSession(running)
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.emit(.sessionUpdated(running))
+        await settleMainActor()
+        var opened: [String] = []
+        controller.onOpenLocation = { file, line, column in opened.append("\(file):\(line):\(column ?? 0)") }
+        let node = CpuProfileNode(id: "a", functionName: "App.Run")
+
+        controller.openCPUFrame(node, rowID: "tree-a")
+        #expect(controller.cpuFrameNotice == CpuFrameNotice(rowID: "tree-a", message: "This frame is external code."))
+        #expect(opened.isEmpty)
+
+        backend.setCPUFrameResolution(CpuFrameSourceResolution(
+            sessionId: 1, resolved: true,
+            location: CpuFrameSourceLocation(
+                filePath: "/work/App.cs", line: 7, column: 5, moduleMvid: "m", isAsyncStateMachine: false
+            ),
+            unavailableReason: nil, message: ""
+        ))
+        controller.openCPUFrame(node, rowID: "tree-a")
+        #expect(opened == ["/work/App.cs:7:5"])
+        #expect(controller.cpuFrameNotice == nil)
+    }
+
+    @Test("Hot Reload waits for a running app and turns off after a partial update (#836, #837)")
+    func hotReloadRunningRequiredAndPartial() async {
+        let backend = MockDebugBackend()
+        let paused = makeSnapshot(stage: .paused, stopGeneration: 1)
+        let running = makeSnapshot(stage: .running, stopGeneration: 1, activeThreadID: nil, activeFrameID: nil)
+        backend.setSession(paused)
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.emit(.sessionUpdated(paused))
+        await settleMainActor()
+        controller.hotReloadOnFileSave = true
+        #expect(!controller.canApplyHotReload)
+        #expect(controller.hotReloadBlockedReason?.contains("running app") == true)
+
+        var refused = makeHotReloadResult(sessionID: 1, applied: false)
+        refused.outcome = .runningRequired
+        backend.queueHotReloadResult(refused)
+        controller.handleDocumentSaved(filePath: "/work/OrderService.cs", text: "class C {}")
+        #expect(controller.showsPausedHotReloadNotice)
+        #expect(controller.pendingRudeEditResult == nil)
+
+        backend.emit(.sessionUpdated(running))
+        await settleMainActor()
+        #expect(controller.canApplyHotReload)
+        #expect(controller.lastHotReloadResult == nil)
+
+        var partial = makeHotReloadResult(sessionID: 1, applied: false)
+        partial.outcome = .partiallyApplied
+        backend.queueHotReloadResult(partial)
+        controller.applyCodeChanges(updatedFiles: [])
+        #expect(controller.isHotReloadOff)
+        #expect(controller.statusNotice?.hasPrefix("Hot Reload disabled for PID") == true)
+        #expect(!controller.canApplyHotReload)
+        #expect(controller.pendingRudeEditResult?.outcome == .partiallyApplied)
+
+        controller.continueEditingAfterRudeEdit()
+        let calls = backend.hotReloadCalls.count
+        controller.handleDocumentSaved(filePath: "/work/OrderService.cs", text: "class C { }")
+        #expect(backend.hotReloadCalls.count == calls)
     }
 
     @Test("Hot Reload save handling, rude edit prompts and rebuild-and-restart")

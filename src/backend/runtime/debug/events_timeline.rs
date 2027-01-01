@@ -178,6 +178,7 @@ impl EventsTimelineStore {
                 source_file,
                 source_line,
                 snapshot_id,
+                memory_snapshot_id: None,
             };
         }
         let timeline = self
@@ -199,6 +200,7 @@ impl EventsTimelineStore {
             source_file,
             source_line,
             snapshot_id,
+            memory_snapshot_id: None,
         };
 
         // Events normally arrive in order; binary insertion keeps the buffer
@@ -280,6 +282,17 @@ impl EventsTimelineStore {
         };
         event.snapshot_id = Some(snapshot_id);
         true
+    }
+
+    /// Links a completed memory snapshot to the event that reports it.
+    pub fn link_memory_snapshot(&mut self, session_id: u64, event_id: u64, snapshot_id: u64) {
+        let event = self
+            .sessions
+            .get_mut(&session_id)
+            .and_then(|timeline| timeline.events.iter_mut().rfind(|event| event.id == event_id));
+        if let Some(event) = event {
+            event.memory_snapshot_id = Some(snapshot_id);
+        }
     }
 
     /// Clears all timeline event links to an evicted snapshot; returns the

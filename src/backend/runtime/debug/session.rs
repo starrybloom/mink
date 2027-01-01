@@ -11,6 +11,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
 
+use crate::debug::app_input::{
+    AppInput, ApplicationInputResult, ApplicationInputState, ApplicationInputStatus,
+};
 use crate::debug::breakpoints::{
     BreakpointStore, BreakpointToggleResult, ExceptionSettingsStore, canonicalize_or_normalize,
     hit_count_matches,
@@ -37,6 +40,7 @@ type AttachLauncher =
     Arc<dyn Fn(&DebugAttachRequest, Option<&Path>) -> Result<DapClient, String> + Send + Sync>;
 type LaunchPreparer =
     Arc<dyn Fn(&DebugLaunchRequest, u64) -> Option<Vec<DebugEnvVar>> + Send + Sync>;
+type LaunchObserver = Arc<dyn Fn(&DebugLaunchRequest, u64) + Send + Sync>;
 
 /// Lifecycle notifications emitted by a session for runtime side effects.
 pub type SessionLifecycleCallback =
@@ -129,6 +133,8 @@ pub struct DebugSession {
     client: Arc<DapClient>,
     launch_request: Option<DebugLaunchRequest>,
     attach_request: Option<DebugAttachRequest>,
+    /// Present from launch until the session ends; never carried over a restart.
+    input: Mutex<Option<AppInput>>,
     active_session_id: Arc<AtomicU64>,
     breakpoints: Arc<Mutex<BreakpointStore>>,
     exceptions: Arc<Mutex<ExceptionSettingsStore>>,
@@ -169,6 +175,7 @@ impl DebugSession {
             client,
             launch_request,
             attach_request,
+            input: Mutex::new(None),
             active_session_id,
             breakpoints,
             exceptions,
@@ -477,6 +484,76 @@ impl DebugSession {
         store.clear_transient_stop(self.session_id)
     }
 
+    pub fn application_input(&self) -> ApplicationInputStatus {
+        let input = lock(&self.input);
+        self.input_status(input.as_ref())
+    }
+
+    /// Writes `line` to the target if it still owns the input the caller saw.
+    pub fn send_input(&self, process_generation: u64, line: &str) -> ApplicationInputResult {
+        let mut input = lock(&self.input);
+        let status = self.input_status(input.as_ref());
+        let refuse = |state, message: String| ApplicationInputResult {
+            accepted: false,
+            state,
+            message,
+        };
+        let Some(input) = input
+            .as_mut()
+            .filter(|_| status.state == ApplicationInputState::Available)
+        else {
+            return refuse(status.state, status.message);
+        };
+        if input.generation() != process_generation {
+            return refuse(
+                status.state,
+                "That line was meant for an earlier run and was not sent.".to_string(),
+            );
+        }
+        match input.send_line(line) {
+            Ok(()) => ApplicationInputResult {
+                accepted: true,
+                state: ApplicationInputState::Available,
+                message: "Sent.".to_string(),
+            },
+            Err(message) if input.is_broken() => refuse(ApplicationInputState::Closed, message),
+            Err(message) => refuse(ApplicationInputState::Available, message),
+        }
+    }
+
+    fn input_status(&self, input: Option<&AppInput>) -> ApplicationInputStatus {
+        let (state, message) = if self.ownership == DebugSessionOwnership::Attached {
+            (
+                ApplicationInputState::Attached,
+                "Input is unavailable for a process Mink attached to.",
+            )
+        } else if self.is_stopping_or_terminal() {
+            (
+                ApplicationInputState::Exited,
+                "The app has exited. Nothing more can be sent.",
+            )
+        } else {
+            match input {
+                None => (
+                    ApplicationInputState::Unsupported,
+                    "This launch has no standard input.",
+                ),
+                Some(input) if input.is_broken() => (
+                    ApplicationInputState::Closed,
+                    "Application input is closed.",
+                ),
+                Some(_) => (ApplicationInputState::Available, "Ready for input."),
+            }
+        };
+        ApplicationInputStatus {
+            session_id: self.session_id,
+            state,
+            process_generation: input.map_or(0, AppInput::generation),
+            process_id: self.read(|state| state.pid),
+            message: message.to_string(),
+        }
+    }
+
     fn finalize_terminal(
         &self,
         stage: DebugSessionStage,
@@ -491,6 +568,8 @@ impl DebugSession {
         {
             return None;
         }
+        // Closing the terminal discards unread input and ends the stream.
+        lock(&self.input).take();
         let had_bindings = lock(&self.breakpoints).end_session(self.session_id);
         let active = self.active_session_id.load(Ordering::SeqCst);
         if active == self.session_id {
@@ -1391,6 +1470,7 @@ pub struct DebugSessionManager {
     launch_launcher: Mutex<Option<LaunchLauncher>>,
     attach_launcher: Mutex<Option<AttachLauncher>>,
     launch_preparer: Mutex<Option<LaunchPreparer>>,
+    launch_observer: Mutex<Option<LaunchObserver>>,
     lifecycle: Mutex<Option<SessionLifecycleCallback>>,
 }
 
@@ -1411,6 +1491,7 @@ impl DebugSessionManager {
             launch_launcher: Mutex::new(None),
             attach_launcher: Mutex::new(None),
             launch_preparer: Mutex::new(None),
+            launch_observer: Mutex::new(None),
             lifecycle: Mutex::new(None),
         }
     }
@@ -1461,6 +1542,13 @@ impl DebugSessionManager {
         + 'static,
     ) {
         *lock(&self.launch_preparer) = Some(Arc::new(preparer));
+    }
+
+    pub fn set_launch_observer(
+        &self,
+        observer: impl Fn(&DebugLaunchRequest, u64) + Send + Sync + 'static,
+    ) {
+        *lock(&self.launch_observer) = Some(Arc::new(observer));
     }
 
     pub fn set_lifecycle_listener(
@@ -1859,7 +1947,17 @@ impl DebugSessionManager {
         } else {
             None
         };
-        let launch_args = build_launch_arguments(&request, default_hot_reload_dir);
+        let mut launch_args = build_launch_arguments(&request, default_hot_reload_dir);
+        // A failed terminal leaves the launch as it was, with input unsupported.
+        let input = request
+            .application_input
+            .then(AppInput::open)
+            .and_then(Result::ok);
+        if let Some(input) = &input {
+            let (program, args) = input.wrap(&request.program_path, &request.args);
+            launch_args["program"] = json!(program);
+            launch_args["args"] = json!(args);
+        }
         let session = Arc::new(DebugSession::new(
             session_id,
             self.workspace_path.clone(),
@@ -1868,7 +1966,7 @@ impl DebugSessionManager {
             None,
             DebugSessionOwnership::Launched,
             Arc::new(client),
-            Some(request),
+            Some(request.clone()),
             None,
             hot_reload_supported,
             "Starting debug session...".to_string(),
@@ -1876,7 +1974,11 @@ impl DebugSessionManager {
             self.breakpoints.clone(),
             self.exceptions.clone(),
         ));
+        *lock(&session.input) = input;
         self.insert_session(session.clone());
+        if let Some(observer) = lock(&self.launch_observer).clone() {
+            observer(&request, session_id);
+        }
 
         let init_result = session.client.initialize("coreclr");
         let capabilities = match init_result {
@@ -2696,6 +2798,20 @@ fn build_launch_arguments(request: &DebugLaunchRequest, hot_reload_dir: Option<&
         env.insert(
             "MINK_HOT_RELOAD_DIR".to_string(),
             json!(dir.to_string_lossy()),
+        );
+    }
+    if !env
+        .keys()
+        .any(|key| key.eq_ignore_ascii_case("ASPNETCORE_URLS"))
+        && let Some(application_url) = request
+            .application_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    {
+        env.insert(
+            "ASPNETCORE_URLS".to_string(),
+            json!(application_url),
         );
     }
     let mut arguments = Map::new();

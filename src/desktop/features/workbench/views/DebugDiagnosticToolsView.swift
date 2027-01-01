@@ -252,6 +252,46 @@ public enum DiagnosticFormatting {
 /// and Events / CPU Usage / Memory Usage tabs (`Z8Rvpp` / `Jui8b`, `V2FW4x` / `MzZww`,
 /// `i7uxoJ` / `fj8Kb`, #248, #250, #251, #252).
 @MainActor
+/// Selects a CPU frame row and opens it on double-click or Return (#833).
+private struct CpuFrameActivation: ViewModifier {
+    let rowID: String
+    let isSelected: Bool
+    let notice: String?
+    let focus: FocusState<String?>.Binding
+    let select: () -> Void
+    let open: () -> Void
+
+    func body(content: Content) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            content
+                .background(isSelected ? MinkPalette.activeToolTabFill.color : Color.clear)
+                .focusable()
+                .focused(focus, equals: rowID)
+                .onKeyPress(.return) {
+                    open()
+                    return .handled
+                }
+                .onTapGesture(count: 2, perform: open)
+                .simultaneousGesture(TapGesture().onEnded {
+                    focus.wrappedValue = rowID
+                    select()
+                })
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+                .accessibilityAction(named: "Open Source", open)
+            if let notice {
+                Text(notice)
+                    .font(MinkTypography.font(for: .meta))
+                    .foregroundStyle(MinkPalette.warn.color)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 28)
+                    .padding(.vertical, 3)
+                    .accessibilityIdentifier("debug.diagnostics.cpu.notice")
+                    .onAppear { AccessibilityNotification.Announcement(notice).post() }
+            }
+        }
+    }
+}
+
 /// A housekeeping notice under a tab's filter bar. Wraps rather than truncates.
 struct DebugNoticeStrip: View {
     let text: String
@@ -279,6 +319,8 @@ public struct DebugDiagnosticToolsView: View {
     @State private var expandedCpuNodeIDs: Set<String> = []
     @State private var expandedMemoryRootTypeNames: Set<String> = []
     @State private var hoveredRowID: String?
+    @State private var selectedCpuRowID: String?
+    @FocusState private var focusedCpuRowID: String?
 
     public init(controller: DebugController) {
         self.controller = controller
@@ -648,7 +690,8 @@ public struct DebugDiagnosticToolsView: View {
 
         return Canvas { context, size in
             let midY = size.height / 2
-            for event in events {
+            // A failed capture is logged in Events but marks no snapshot.
+            for event in events where event.category != .memorySnapshot || event.memorySnapshotId != nil {
                 let x = xPosition(for: event.relativeMs, domain: domain, width: size.width)
                 switch event.category {
                 case .breakpoint:
@@ -1057,9 +1100,7 @@ public struct DebugDiagnosticToolsView: View {
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 3)
                                     .contentShape(Rectangle())
-                                    .onTapGesture(count: 2) {
-                                        openCpuNodeSource(node)
-                                    }
+                                    .modifier(cpuFrameActivation(node, rowID: "hot-\(node.id)"))
                                 }
                             }
                             .padding(.top, 8)
@@ -1196,18 +1237,82 @@ public struct DebugDiagnosticToolsView: View {
         .onHover { hovering in
             hoveredRowID = hovering ? "cpu-\(row.id)" : (hoveredRowID == "cpu-\(row.id)" ? nil : hoveredRowID)
         }
-        .onTapGesture(count: 2) {
-            openCpuNodeSource(row.node)
-        }
+        .modifier(cpuFrameActivation(row.node, rowID: "tree-\(row.id)"))
         .accessibilityIdentifier("debug.diagnostics.cpu.row.\(row.id)")
     }
 
-    private func openCpuNodeSource(_ node: CpuProfileNode) {
-        guard let file = node.sourceFile, let line = node.sourceLine else { return }
-        controller.onOpenLocation?(file, line, nil)
+    private func cpuFrameActivation(_ node: CpuProfileNode, rowID: String) -> CpuFrameActivation {
+        CpuFrameActivation(
+            rowID: rowID,
+            isSelected: selectedCpuRowID == rowID,
+            notice: controller.cpuFrameNotice?.rowID == rowID ? controller.cpuFrameNotice?.message : nil,
+            focus: $focusedCpuRowID,
+            select: { selectedCpuRowID = rowID },
+            open: {
+                selectedCpuRowID = rowID
+                controller.openCPUFrame(node, rowID: rowID)
+            }
+        )
     }
 
     // MARK: - Memory Usage Tab (#252)
+
+    /// The failed request sits beside the history, or above it when there is no room.
+    @ViewBuilder
+    private var memorySnapshotRow: some View {
+        if let failure = controller.memorySnapshotFailure {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .top, spacing: 8) {
+                    ForEach(controller.memorySnapshots) { snapshot in
+                        memorySnapshotCard(snapshot).fixedSize(horizontal: true, vertical: false)
+                    }
+                    memoryFailureCard(failure)
+                        .frame(minWidth: 260, idealWidth: 300, maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                VStack(alignment: .leading, spacing: 0) {
+                    memoryFailureCard(failure)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 10)
+                        .padding(.top, 8)
+                    memorySnapshotCards
+                }
+            }
+        } else {
+            memorySnapshotCards
+        }
+    }
+
+    private var memorySnapshotCards: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(controller.memorySnapshots) { memorySnapshotCard($0) }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+        }
+        .accessibilityIdentifier("debug.diagnostics.memory.snapshots")
+    }
+
+    private func memoryFailureCard(_ failure: MemorySnapshotFailure) -> some View {
+        let tint = failure.requiresRunningApp ? MinkPalette.warn.color : MinkPalette.fail.color
+        return VStack(alignment: .leading, spacing: 3) {
+            Text(failure.title)
+                .font(MinkTypography.font(for: .label))
+                .foregroundStyle(tint)
+            Text(failure.detail)
+                .font(MinkTypography.font(for: .meta))
+                .foregroundStyle(MinkPalette.sub.color)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 6).fill(tint.opacity(0.08)))
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(tint, lineWidth: 1))
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("debug.diagnostics.memory.captureFailure")
+    }
 
     private var memoryUsageTabView: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -1268,6 +1373,10 @@ public struct DebugDiagnosticToolsView: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
             .background(MinkPalette.rail.color)
+            .onChange(of: controller.memorySnapshotFailure) { _, failure in
+                guard let failure else { return }
+                AccessibilityNotification.Announcement("\(failure.title). \(failure.detail)").post()
+            }
             .onChange(of: controller.removedMemorySnapshotID) { _, removed in
                 guard let removed else { return }
                 AccessibilityNotification.Announcement(DiagnosticFormatting.removedSnapshotNotice(removed)).post()
@@ -1298,19 +1407,10 @@ public struct DebugDiagnosticToolsView: View {
                     .accessibilityIdentifier("debug.diagnostics.memory.removedNotice")
             }
 
-            if !controller.memorySnapshots.isEmpty {
+            if !controller.memorySnapshots.isEmpty || controller.memorySnapshotFailure != nil {
                 MinkHairlineDivider()
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(controller.memorySnapshots) { snapshot in
-                            memorySnapshotCard(snapshot)
-                        }
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
-                }
-                .background(MinkPalette.console.color)
-                .accessibilityIdentifier("debug.diagnostics.memory.snapshots")
+                memorySnapshotRow
+                    .background(MinkPalette.console.color)
             }
 
             MinkHairlineDivider()

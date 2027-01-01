@@ -14,12 +14,16 @@ use std::thread;
 
 use crate::tools::Inner;
 
+pub mod app_input;
 pub mod breakpoints;
+mod cpu_source;
 pub mod dap;
 pub mod diagnostics_ipc;
 pub mod events_timeline;
+pub mod format;
 pub mod history;
 pub mod hot_reload;
+pub mod hot_reload_project;
 pub mod inspection;
 pub mod memory_snapshot;
 pub mod model;
@@ -28,7 +32,9 @@ pub mod processes;
 pub mod profiler;
 pub mod resolver;
 pub mod session;
+mod web_launch;
 
+pub use app_input::{ApplicationInputResult, ApplicationInputState, ApplicationInputStatus};
 pub use model::*;
 
 use breakpoints::{ExceptionSettingsStore, canonicalize_or_normalize};
@@ -36,7 +42,9 @@ use dap::{DapExceptionInfo, DapModuleEvent, DapOutputEvent, DapStackFrame};
 use diagnostics_ipc::TelemetryCollector;
 use events_timeline::EventsTimelineStore;
 use history::{HistoricalSnapshotStore, PerfTipTracker, now_ms};
-use hot_reload::{HotReloadSession, HotReloadSourceFile};
+use hot_reload::{
+    HotReloadSession, HotReloadSourceFile, not_prepared_result, running_required_result,
+};
 use inspection::{
     DebugConsoleStore, DapInspector, PinnedDataTipStore, RawDapEvaluateResult, RawDapExceptionInfo,
     RawDapScope, RawDapSetVariableResult, RawDapStackFrame, RawDapThread, RawDapVariable,
@@ -46,6 +54,7 @@ use memory_snapshot::MemorySnapshotManager;
 use output::DebugOutputBatcher;
 use profiler::CpuProfiler;
 use session::{DebugSession, DebugSessionManager, SessionLifecycleEvent};
+use web_launch::WebLaunchManager;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
@@ -331,6 +340,7 @@ pub(crate) struct DebugState {
     pub(crate) exception_settings: Arc<Mutex<ExceptionSettingsStore>>,
     pub(crate) stop_cache: Arc<StopInspectionCache>,
     pub(crate) output_batcher: DebugOutputBatcher,
+    web_launch: Arc<WebLaunchManager>,
     /// Ended sessions still kept for review, oldest first.
     ended_sessions: Arc<Mutex<VecDeque<u64>>>,
     finish_lock: Arc<Mutex<()>>,
@@ -339,6 +349,30 @@ pub(crate) struct DebugState {
 
 impl DebugState {
     pub(crate) fn new(workspace_path: String, storage_dir: PathBuf) -> Self {
+        let web_launch = Arc::new(WebLaunchManager::new_native(PathBuf::from(
+            &workspace_path,
+        )));
+        Self::new_with_web_launch(workspace_path, storage_dir, web_launch)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_with_web_host(
+        workspace_path: String,
+        storage_dir: PathBuf,
+        host: Arc<dyn web_launch::WebLaunchHost>,
+    ) -> Self {
+        let web_launch = Arc::new(WebLaunchManager::new(
+            PathBuf::from(&workspace_path),
+            host,
+        ));
+        Self::new_with_web_launch(workspace_path, storage_dir, web_launch)
+    }
+
+    fn new_with_web_launch(
+        workspace_path: String,
+        storage_dir: PathBuf,
+        web_launch: Arc<WebLaunchManager>,
+    ) -> Self {
         let sessions = Arc::new(DebugSessionManager::new(&workspace_path, &storage_dir));
         let exception_settings = sessions.exception_settings();
         let console_store = new_shared(DebugConsoleStore::new());
@@ -364,6 +398,7 @@ impl DebugState {
             exception_settings,
             stop_cache: Arc::new(StopInspectionCache::new()),
             output_batcher,
+            web_launch,
             ended_sessions: new_shared(VecDeque::new()),
             finish_lock: new_shared(()),
             telemetry_pids: new_shared(HashMap::new()),
@@ -377,6 +412,12 @@ impl DebugState {
             .sessions
             .set_launch_preparer(move |request, session_id| {
                 prepare_hot_reload_launch(&hot_reload, request, session_id)
+            });
+        let web_launch_observer = Arc::clone(&state.web_launch);
+        state
+            .sessions
+            .set_launch_observer(move |request, session_id| {
+                web_launch_observer.begin(session_id, request);
             });
         state
     }
@@ -396,6 +437,7 @@ impl DebugState {
             exception_settings: Arc::clone(&self.exception_settings),
             stop_cache: Arc::clone(&self.stop_cache),
             output_batcher: self.output_batcher.clone(),
+            web_launch: Arc::clone(&self.web_launch),
             sessions: Arc::downgrade(&self.sessions),
             memory_snapshots: Arc::clone(&self.memory_snapshots),
             ended_sessions: Arc::clone(&self.ended_sessions),
@@ -465,6 +507,35 @@ impl DebugState {
         }
     }
 
+    pub(crate) fn application_input(&self, session_id: u64) -> ApplicationInputStatus {
+        match self.sessions.get_session(session_id) {
+            Some(session) => session.application_input(),
+            None => ApplicationInputStatus {
+                session_id,
+                state: ApplicationInputState::Exited,
+                process_generation: 0,
+                process_id: None,
+                message: "That debug session has ended.".to_string(),
+            },
+        }
+    }
+
+    pub(crate) fn send_input(
+        &self,
+        session_id: u64,
+        process_generation: u64,
+        line: &str,
+    ) -> ApplicationInputResult {
+        match self.sessions.get_session(session_id) {
+            Some(session) => session.send_input(process_generation, line),
+            None => ApplicationInputResult {
+                accepted: false,
+                state: ApplicationInputState::Exited,
+                message: "That debug session has ended.".to_string(),
+            },
+        }
+    }
+
     pub(crate) fn detach(&self, session_id: u64) {
         let _ = self.sessions.detach_session(session_id);
         if let Some(session) = self.sessions.get_session(session_id) {
@@ -477,15 +548,16 @@ impl DebugState {
         session_id: u64,
         updated_files: Vec<DebugEnvVar>,
     ) -> HotReloadApplyResult {
-        let updated_sources: Vec<HotReloadSourceFile> = updated_files
-            .into_iter()
-            .map(|file| HotReloadSourceFile::new(canonicalize_updated_path(&file.key), file.value))
-            .collect();
-        let result = self
-            .hot_reload
-            .apply_code_changes(session_id, updated_sources, None);
-        // Hot Reload can change live values; drop cached stop reads.
-        self.stop_cache.invalidate_session(session_id);
+        let result = self.apply_hot_reload_checked(session_id, updated_files);
+        if result.applied
+            || matches!(
+                result.outcome,
+                HotReloadApplyOutcome::Uncertain | HotReloadApplyOutcome::PartiallyApplied
+            )
+        {
+            // Hot Reload can change live values; drop cached stop reads.
+            self.stop_cache.invalidate_session(session_id);
+        }
         crate::events::dispatch(result.clone());
         let sink = self.sink();
         let origin_ms = self
@@ -493,12 +565,37 @@ impl DebugState {
             .get_session(session_id)
             .map(|session| session.origin_ms())
             .unwrap_or_else(now_ms);
-        let title = if result.applied {
-            "Hot Reload applied"
-        } else if result.requires_rebuild_and_restart {
-            "Hot Reload requires rebuild"
-        } else {
-            "Hot Reload update"
+        for module in &result.modules {
+            let (name, reason) = (&module.assembly_name, module.reason.as_deref().unwrap_or(""));
+            let line = match module.status {
+                HotReloadModuleStatus::Acknowledged if result.applied => continue,
+                HotReloadModuleStatus::Acknowledged => format!("{name}: updated"),
+                HotReloadModuleStatus::Failed => format!("{name}: failed. {reason}"),
+                HotReloadModuleStatus::Unknown => format!("{name}: update not confirmed. {reason}"),
+                HotReloadModuleStatus::Unattempted => format!("{name}: not applied"),
+            };
+            sink.append_console(
+                session_id,
+                DebugConsoleCategory::HotReload,
+                format!("Hot Reload {line}"),
+                0,
+                false,
+                None,
+            );
+        }
+        let title = match result.outcome {
+            HotReloadApplyOutcome::Applied => "Hot Reload applied",
+            HotReloadApplyOutcome::RunningRequired => "Hot Reload requires running",
+            HotReloadApplyOutcome::Uncertain => "Hot Reload uncertain",
+            HotReloadApplyOutcome::NoChanges => "Hot Reload update",
+            HotReloadApplyOutcome::PartiallyApplied => "Hot Reload partially applied",
+            HotReloadApplyOutcome::Rejected => {
+                if result.requires_rebuild_and_restart {
+                    "Hot Reload requires rebuild"
+                } else {
+                    "Hot Reload update"
+                }
+            }
         };
         sink.record_timeline(
             session_id,
@@ -514,6 +611,35 @@ impl DebugState {
         result
     }
 
+    fn apply_hot_reload_checked(
+        &self,
+        session_id: u64,
+        updated_files: Vec<DebugEnvVar>,
+    ) -> HotReloadApplyResult {
+        let Some(session) = self.sessions.get_session(session_id) else {
+            return not_prepared_result(session_id);
+        };
+        let snapshot = session.snapshot();
+        let process_closed = session.client().is_closed();
+        if snapshot.stage != DebugSessionStage::Running || process_closed {
+            return running_required_result(session_id, Some(snapshot.stage), process_closed);
+        }
+        // Only touch updated file paths after the running-state gate.
+        let updated_sources: Vec<HotReloadSourceFile> = updated_files
+            .into_iter()
+            .map(|file| HotReloadSourceFile::new(canonicalize_updated_path(&file.key), file.value))
+            .collect();
+        let sessions = Arc::clone(&self.sessions);
+        let is_running = move || {
+            sessions.get_session(session_id).is_some_and(|session| {
+                session.snapshot().stage == DebugSessionStage::Running
+                    && !session.client().is_closed()
+            })
+        };
+        self.hot_reload
+            .apply_code_changes_checked(session_id, updated_sources, None, &is_running)
+    }
+
     pub(crate) fn take_memory_snapshot(&self, session_id: u64) -> MemorySnapshotSummary {
         let Some(session) = self.sessions.get_session(session_id) else {
             return blocked_memory_summary(
@@ -522,6 +648,20 @@ impl DebugState {
             );
         };
         let snapshot = session.snapshot();
+        // A heap dump induces a GC, which cannot run while the debugger holds
+        // the threads suspended; asking anyway only times out (#834).
+        if snapshot.stage == DebugSessionStage::Paused {
+            return blocked_memory_summary(
+                session_id,
+                "Heap snapshots need a running app. Continue, then choose Take Snapshot.",
+            );
+        }
+        if snapshot.stage != DebugSessionStage::Running {
+            return blocked_memory_summary(
+                session_id,
+                "Heap snapshots need a running app, and this session is not running.",
+            );
+        }
         let Some(pid) = snapshot.pid else {
             return blocked_memory_summary(
                 session_id,
@@ -549,18 +689,34 @@ impl DebugState {
         if let Some(removed) = summary.removed_snapshot_id {
             detail.push_str(&format!(" Removed snapshot #{removed} to keep the limit."));
         }
-        sink.record_timeline(
+        lock(&sink.timeline_store).start_session(session_id, origin_ms);
+        sink.output_batcher.record_memory_snapshot_event(
             session_id,
-            origin_ms,
-            DiagnosticEventCategory::MemorySnapshot,
             format!("Memory snapshot #{snapshot_id}"),
             detail,
-            None,
-            None,
-            None,
-            None,
+            (summary.status == "complete").then_some(snapshot_id),
         );
         summary
+    }
+
+    pub(crate) fn web_launch_snapshot(&self, session_id: u64) -> Option<DebugWebLaunchSnapshot> {
+        self.web_launch.snapshot(session_id)
+    }
+
+    pub(crate) fn recheck_web_launch_certificate(
+        &self,
+        session_id: u64,
+    ) -> Option<DebugWebLaunchSnapshot> {
+        let current = self.sessions.get_session(session_id).is_some_and(|session| {
+            !matches!(
+                session.stage(),
+                DebugSessionStage::Exited | DebugSessionStage::Failed
+            )
+        });
+        if !current {
+            return self.web_launch.snapshot(session_id);
+        }
+        self.web_launch.recheck_certificate(session_id)
     }
 
     pub(crate) fn set_cpu_profiling(&self, session_id: u64, enabled: bool) -> bool {
@@ -582,6 +738,46 @@ impl DebugState {
             return false;
         }
         self.profiler.is_recording(session_id)
+    }
+
+    pub(crate) fn resolve_cpu_frame_source(
+        &self,
+        session_id: u64,
+        identity: Option<CpuFrameSourceIdentity>,
+        is_external_code: bool,
+        is_unresolved: bool,
+    ) -> CpuFrameSourceResolution {
+        let session_current = || {
+            if lock(&self.ended_sessions).contains(&session_id) {
+                return false;
+            }
+            self.sessions.get_session(session_id).is_some_and(|session| {
+                !matches!(
+                    session.stage(),
+                    DebugSessionStage::Exited | DebugSessionStage::Failed
+                )
+            })
+        };
+        let unavailable = || CpuFrameSourceResolution {
+            session_id,
+            resolved: false,
+            location: None,
+            unavailable_reason: Some(CpuFrameSourceUnavailableReason::SessionUnavailable),
+            message: "The debug session changed before the CPU frame source resolved. Select the frame again from the current session.".to_string(),
+        };
+        if !session_current() {
+            return unavailable();
+        }
+        let result = self.profiler.resolve_cpu_frame_source(
+            session_id,
+            identity,
+            is_external_code,
+            is_unresolved,
+        );
+        if !session_current() {
+            return unavailable();
+        }
+        result
     }
 
 }
@@ -634,11 +830,31 @@ fn prepare_hot_reload_launch(
     if !assembly.is_file() {
         return None;
     }
-    let baseline_sources = collect_baseline_sources(request);
-    if baseline_sources.is_empty() {
-        return None;
-    }
-    match hot_reload.prepare_launch_environment(session_id, &dir, assembly, baseline_sources) {
+    // Taken now, before the user can edit anything, in case the project cannot
+    // be evaluated.
+    let fallback_sources = collect_baseline_sources(request);
+    let request = request.clone();
+    let load = move || {
+        let assembly = PathBuf::from(&request.program_path);
+        let project = Path::new(&request.project_path);
+        if project.extension().is_some_and(|extension| extension == "csproj") && project.is_file() {
+            return hot_reload_project::load_project_modules(
+                project,
+                &assembly,
+                &request.configuration,
+                request.framework.as_deref(),
+            );
+        }
+        if fallback_sources.is_empty() {
+            return Err("no editable project sources were found".to_string());
+        }
+        Ok(vec![hot_reload::HotReloadModule {
+            project_dir: Path::new(&request.working_dir).to_path_buf(),
+            assembly_path: std::fs::canonicalize(&assembly).unwrap_or(assembly),
+            sources: fallback_sources,
+        }])
+    };
+    match hot_reload.prepare_launch_modules(session_id, &dir, load) {
         Ok(env) => Some(env),
         Err(_) => {
             hot_reload.cleanup_session(session_id);
@@ -735,6 +951,7 @@ struct DebugEventSink {
     exception_settings: Arc<Mutex<ExceptionSettingsStore>>,
     stop_cache: Arc<StopInspectionCache>,
     output_batcher: DebugOutputBatcher,
+    web_launch: Arc<WebLaunchManager>,
     /// Ended sessions still kept for review, oldest first.
     ended_sessions: Arc<Mutex<VecDeque<u64>>>,
     finish_lock: Arc<Mutex<()>>,
@@ -1023,13 +1240,6 @@ impl DebugEventSink {
 
     fn on_output(&self, session: &DebugSession, output: DapOutputEvent) {
         let session_id = session.session_id();
-        let message = output
-            .output
-            .trim_end_matches(['\r', '\n'])
-            .to_string();
-        if message.is_empty() {
-            return;
-        }
         let category = match output
             .category
             .as_deref()
@@ -1042,6 +1252,23 @@ impl DebugEventSink {
             Some("module") => DebugConsoleCategory::Module,
             _ => DebugConsoleCategory::Stdout,
         };
+        if matches!(
+            category,
+            DebugConsoleCategory::Stdout | DebugConsoleCategory::Stderr
+        ) {
+            self.web_launch.feed_output(
+                session_id,
+                category == DebugConsoleCategory::Stderr,
+                &output.output,
+            );
+        }
+        let message = output
+            .output
+            .trim_end_matches(['\r', '\n'])
+            .to_string();
+        if message.is_empty() {
+            return;
+        }
         self.append_console(session_id, category, message.clone(), 0, false, None);
         let is_debug_write = category == DebugConsoleCategory::DebugWrite
             || message.to_ascii_lowercase().contains("debug.writeline");
@@ -1138,6 +1365,7 @@ impl DebugEventSink {
             return;
         }
         self.stop_session_services(session_id);
+        self.web_launch.finish_session(session_id);
         let snapshot = session.snapshot();
         let detail = snapshot
             .error_message
@@ -1174,6 +1402,7 @@ impl DebugEventSink {
 
     fn evict_session(&self, session_id: u64) {
         self.output_batcher.evict_session(session_id);
+        self.web_launch.evict_session(session_id);
         lock(&self.console_store).evict_session(session_id);
         lock(&self.timeline_store).evict_session(session_id);
         lock(&self.history_store).evict_session(session_id);
@@ -1189,6 +1418,7 @@ impl DebugEventSink {
     fn stop_session_services(&self, session_id: u64) {
         self.telemetry.stop_collector(session_id);
         self.profiler.stop_recording(session_id);
+        self.profiler.clear_source_state(session_id);
         self.hot_reload.cleanup_session(session_id);
         lock(&self.perftip_tracker).end_session(session_id);
         self.virtual_variables.clear_session(session_id);
@@ -1561,6 +1791,18 @@ mod stop_inspection_tests {
             panic!("timed out waiting for held variables request");
         }
 
+        fn emit_output(&self, category: &str, output: &str) {
+            write_frame(
+                &self.writer,
+                &json!({
+                    "seq": 900002,
+                    "type": "event",
+                    "event": "output",
+                    "body": {"category": category, "output": output},
+                }),
+            );
+        }
+
         fn count(&self, command: &str) -> usize {
             self.requests
                 .lock()
@@ -1601,6 +1843,10 @@ mod stop_inspection_tests {
             diagnostic_tools_enabled: false,
             bundled_debugger_dir: None,
             bundled_hot_reload_dir: None,
+            application_input: false,
+            application_url: None,
+            launch_browser: false,
+            launch_url: None,
         }
     }
 
@@ -1932,6 +2178,42 @@ mod stop_inspection_tests {
         (state, workspace, servers)
     }
 
+    #[test]
+    fn memory_snapshot_is_refused_while_paused_and_linked_events_name_it() {
+        let _lock = test_lock();
+        let (server, client) = MockDapServer::spawn("Program.cs");
+        let (state, session_id) = start_state(&server, client);
+        server.emit_stopped(1);
+        let session = state.sessions.get_session(session_id).unwrap();
+        assert!(session.wait_for_snapshot(
+            |snapshot| snapshot.stage == DebugSessionStage::Paused,
+            Duration::from_secs(3)
+        )
+        .is_some());
+
+        let refused = state.take_memory_snapshot(session_id);
+        assert_eq!((refused.snapshot_id, refused.status.as_str()), (0, "blocked"));
+        assert_eq!(
+            refused.error_message.as_deref(),
+            Some("Heap snapshots need a running app. Continue, then choose Take Snapshot.")
+        );
+        assert!(state.memory_snapshots.list_snapshots(session_id).is_empty());
+
+        let sink = state.sink();
+        sink.output_batcher.record_memory_snapshot_event(
+            session_id,
+            "Memory snapshot #4".to_string(),
+            String::new(),
+            Some(4),
+        );
+        let events = lock(&state.timeline_store)
+            .query(session_id, None, None, None)
+            .events;
+        let linked = events.last().unwrap();
+        assert_eq!(linked.memory_snapshot_id, Some(4));
+        assert_eq!(linked.snapshot_id, None);
+    }
+
     fn launch_running(state: &DebugState, workspace: &Path) -> u64 {
         let result = state.launch(launch_request(workspace));
         assert!(result.started, "launch failed: {}", result.message);
@@ -2025,5 +2307,411 @@ mod stop_inspection_tests {
             state.sessions.get_session(third).unwrap().snapshot().stage,
             DebugSessionStage::Running
         );
+    }
+    #[test]
+    fn hot_reload_refuses_paused_session_before_hook_io() {
+        let _guard = test_lock();
+        let (server, client) = MockDapServer::spawn("");
+        let (state, session_id) = start_state(&server, client);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let root = std::env::temp_dir().join(format!(
+            "mink-hr-paused-{}-{nanos}",
+            std::process::id()
+        ));
+        let hot_reload_dir = root.join("hot-reload");
+        fs::create_dir_all(&hot_reload_dir).unwrap();
+        fs::write(hot_reload_dir.join("MinkHotReloadHook.dll"), b"hook").unwrap();
+        fs::write(hot_reload_dir.join("MinkHotReloadDelta.dll"), b"delta").unwrap();
+        let baseline = root.join("App.dll");
+        fs::write(&baseline, b"dll").unwrap();
+        let source = root.join("Program.cs");
+        fs::write(&source, "class Program {}\n").unwrap();
+        let source_string = source.to_string_lossy().into_owned();
+        let env = state
+            .hot_reload
+            .prepare_launch_environment(
+                session_id,
+                &hot_reload_dir,
+                &baseline,
+                vec![HotReloadSourceFile::new(
+                    source_string.clone(),
+                    "class Program {}\n",
+                )],
+            )
+            .expect("prepare hot reload session");
+        let socket_path = PathBuf::from(
+            env.iter()
+                .find(|variable| variable.key == "MINK_HOT_RELOAD_SOCKET")
+                .expect("hot reload socket env")
+                .value
+                .clone(),
+        );
+        let events = Arc::new(Mutex::new(Vec::<Event>::new()));
+        let captured = Arc::clone(&events);
+        let subscription = subscribe(move |event| {
+            if let Event::DebugHotReloadUpdated(result) = event
+                && result.session_id == session_id
+            {
+                captured
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .push(event.clone());
+            }
+        });
+
+        server.emit_stopped(1);
+        let session = state.sessions.get_session(session_id).unwrap();
+        assert!(
+            session
+                .wait_for_snapshot(
+                    |snapshot| snapshot.stage == DebugSessionStage::Paused,
+                    Duration::from_secs(3)
+                )
+                .is_some(),
+            "session did not pause"
+        );
+        for _ in 0..3 {
+            let started = Instant::now();
+            let result = state.apply_hot_reload(
+                session_id,
+                vec![DebugEnvVar {
+                    key: source_string.clone(),
+                    value: "class Program { static void Main() {} }\n".to_string(),
+                }],
+            );
+            assert!(
+                started.elapsed() < Duration::from_millis(100),
+                "paused Hot Reload waited for hook IO: {:?}",
+                started.elapsed()
+            );
+            assert_eq!(result.outcome, HotReloadApplyOutcome::RunningRequired);
+            assert!(!result.applied);
+            assert_eq!(result.applied_file_count, 0);
+            assert!(!result.requires_rebuild_and_restart);
+            assert!(result.error_message.is_none());
+            assert!(result.summary.to_lowercase().contains("paused"));
+            assert!(result.summary.contains("resume"));
+            assert!(result
+                .summary
+                .to_lowercase()
+                .contains("no update was applied or queued"));
+        }
+        wait_until(Duration::from_secs(2), || {
+            events.lock().unwrap().len() >= 3
+        });
+        let timeline = lock(&state.timeline_store).query(
+            session_id,
+            Some(&[DiagnosticEventCategory::HotReload]),
+            None,
+            None,
+        );
+        assert_eq!(timeline.events.len(), 3);
+        assert!(timeline
+            .events
+            .iter()
+            .all(|event| event.title == "Hot Reload requires running"));
+
+        // Explicit retry after resume passes the running gate; with the
+        // prepared entry removed, it reports not-prepared rather than blocked.
+        assert!(state.sessions.continue_session(session_id).unwrap());
+        assert!(
+            session
+                .wait_for_snapshot(
+                    |snapshot| snapshot.stage == DebugSessionStage::Running,
+                    Duration::from_secs(2)
+                )
+                .is_some(),
+            "session did not resume"
+        );
+        state.hot_reload.cleanup_session(session_id);
+        let retry = state.apply_hot_reload(
+            session_id,
+            vec![DebugEnvVar {
+                key: source_string.clone(),
+                value: "class Program { static void Main() {} }\n".to_string(),
+            }],
+        );
+        assert_eq!(retry.outcome, HotReloadApplyOutcome::Rejected);
+        assert_ne!(retry.outcome, HotReloadApplyOutcome::RunningRequired);
+
+        // Re-pause refuses again with the running-required outcome.
+        server.emit_stopped(1);
+        assert!(
+            session
+                .wait_for_snapshot(
+                    |snapshot| snapshot.stage == DebugSessionStage::Paused,
+                    Duration::from_secs(3)
+                )
+                .is_some(),
+            "session did not re-pause"
+        );
+        let re_paused = state.apply_hot_reload(
+            session_id,
+            vec![DebugEnvVar {
+                key: source_string,
+                value: "class Program { static void Main() {} }\n".to_string(),
+            }],
+        );
+        assert_eq!(re_paused.outcome, HotReloadApplyOutcome::RunningRequired);
+        assert!(!re_paused.applied);
+        unsubscribe(subscription);
+        let _ = socket_path;
+        drop(state);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    struct TestWebHost {
+        statuses: Mutex<VecDeque<crate::debug::web_launch::DevCertStatus>>,
+        default_status: crate::debug::web_launch::DevCertStatus,
+        opened: Mutex<Vec<String>>,
+        checks: std::sync::atomic::AtomicUsize,
+    }
+
+    impl TestWebHost {
+        fn new(default_status: crate::debug::web_launch::DevCertStatus) -> Arc<Self> {
+            Arc::new(Self {
+                statuses: Mutex::new(VecDeque::new()),
+                default_status,
+                opened: Mutex::new(Vec::new()),
+                checks: std::sync::atomic::AtomicUsize::new(0),
+            })
+        }
+
+        fn opened_urls(&self) -> Vec<String> {
+            self.opened.lock().unwrap().clone()
+        }
+
+        fn checks(&self) -> usize {
+            self.checks.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    impl crate::debug::web_launch::WebLaunchHost for TestWebHost {
+        fn open_browser(&self, url: &str) -> Result<(), String> {
+            self.opened.lock().unwrap().push(url.to_string());
+            Ok(())
+        }
+
+        fn check_https_cert(&self, _workspace: &Path) -> crate::debug::web_launch::DevCertStatus {
+            self.checks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.statuses
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or(self.default_status)
+        }
+    }
+
+    fn web_launch_request(
+        workspace: &Path,
+        application_url: Option<&str>,
+        launch_browser: bool,
+        launch_url: Option<&str>,
+    ) -> DebugLaunchRequest {
+        let mut request = launch_request(workspace);
+        request.application_url = application_url.map(str::to_string);
+        request.launch_browser = launch_browser;
+        request.launch_url = launch_url.map(str::to_string);
+        request
+    }
+
+    fn start_web_state(
+        server: &MockDapServer,
+        client: DapClient,
+        host: Arc<TestWebHost>,
+        application_url: Option<&str>,
+        launch_browser: bool,
+        launch_url: Option<&str>,
+    ) -> (DebugState, u64) {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let root = std::env::temp_dir().join(format!(
+            "mink-web-launch-test-{}-{nanos}",
+            std::process::id()
+        ));
+        let workspace = root.join("workspace");
+        let storage = root.join("storage");
+        fs::create_dir_all(&workspace).unwrap();
+        let source = workspace.join("Program.cs");
+        fs::write(&source, "class Program {}\n").unwrap();
+        server.model.lock().unwrap().source_file = source.to_string_lossy().into_owned();
+        let state = DebugState::new_with_web_host(
+            workspace.to_string_lossy().into_owned(),
+            storage,
+            host,
+        );
+        let queue = Mutex::new(vec![client]);
+        state.sessions.set_launch_launcher(move |_request, _cwd| {
+            queue
+                .lock()
+                .unwrap()
+                .pop()
+                .ok_or_else(|| "mock client unavailable".to_string())
+        });
+        let request = web_launch_request(
+            &workspace,
+            application_url,
+            launch_browser,
+            launch_url,
+        );
+        let result = state.launch(request);
+        assert!(result.started, "launch failed: {}", result.message);
+        let session_id = result.session_id.expect("session id");
+        let session = state.sessions.get_session(session_id).unwrap();
+        assert!(
+            session
+                .wait_for_snapshot(
+                    |snapshot| snapshot.stage == DebugSessionStage::Running,
+                    Duration::from_secs(3)
+                )
+                .is_some(),
+            "session did not reach Running"
+        );
+        (state, session_id)
+    }
+
+    #[test]
+    fn web_launch_readiness_event_opens_once_and_ignores_disabled_and_stopped_sessions() {
+        let _guard = test_lock();
+        // HTTP readiness across output chunks opens the resolved relative URL once.
+        let (server, client) = MockDapServer::spawn("");
+        let host = TestWebHost::new(crate::debug::web_launch::DevCertStatus::Trusted);
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let capture = Arc::clone(&events);
+        let subscription = subscribe(move |event| {
+            if let Event::DebugWebLaunchUpdated(snapshot) = event {
+                capture.lock().unwrap().push(snapshot.clone());
+            }
+        });
+        let (state, session_id) = start_web_state(
+            &server,
+            client,
+            Arc::clone(&host),
+            Some("http://localhost:5080"),
+            true,
+            Some("swagger"),
+        );
+        assert_eq!(
+            state.web_launch_snapshot(session_id).unwrap().phase,
+            DebugWebLaunchPhase::Waiting
+        );
+        server.emit_output("stdout", "Now lis");
+        server.emit_output("stdout", "tening on: http://localhost:5080\n");
+        wait_until(Duration::from_secs(3), || {
+            state
+                .web_launch_snapshot(session_id)
+                .is_some_and(|snapshot| snapshot.phase == DebugWebLaunchPhase::Opened)
+        });
+        assert_eq!(host.opened_urls(), vec!["http://localhost:5080/swagger"]);
+        server.emit_output("stdout", "Now listening on: http://localhost:5080\n");
+        thread::sleep(Duration::from_millis(40));
+        assert_eq!(host.opened_urls().len(), 1);
+        assert_eq!(host.checks(), 0);
+        assert!(events.lock().unwrap().iter().any(|snapshot| {
+            snapshot.session_id == session_id && snapshot.phase == DebugWebLaunchPhase::Opened
+        }));
+        unsubscribe(subscription);
+
+        // launchBrowser:false reports Disabled and never opens/checks.
+        let (server_disabled, client_disabled) = MockDapServer::spawn("");
+        let disabled_host = TestWebHost::new(crate::debug::web_launch::DevCertStatus::Trusted);
+        let (disabled_state, disabled_id) = start_web_state(
+            &server_disabled,
+            client_disabled,
+            Arc::clone(&disabled_host),
+            Some("http://localhost:5080"),
+            false,
+            None,
+        );
+        assert_eq!(
+            disabled_state.web_launch_snapshot(disabled_id).unwrap().phase,
+            DebugWebLaunchPhase::Disabled
+        );
+        server_disabled.emit_output("stdout", "Now listening on: http://localhost:5080\n");
+        thread::sleep(Duration::from_millis(40));
+        assert!(disabled_host.opened_urls().is_empty());
+        assert_eq!(disabled_host.checks(), 0);
+
+        // Stop before readiness transitions to Failed and ignores late output.
+        let (server_stopped, client_stopped) = MockDapServer::spawn("");
+        let stopped_host = TestWebHost::new(crate::debug::web_launch::DevCertStatus::Trusted);
+        let (stopped_state, stopped_id) = start_web_state(
+            &server_stopped,
+            client_stopped,
+            Arc::clone(&stopped_host),
+            Some("http://localhost:5080"),
+            true,
+            None,
+        );
+        stopped_state.stop(stopped_id);
+        wait_until(Duration::from_secs(3), || {
+            stopped_state
+                .web_launch_snapshot(stopped_id)
+                .is_some_and(|snapshot| snapshot.phase == DebugWebLaunchPhase::Failed)
+        });
+        let stopped_snapshot = stopped_state.web_launch_snapshot(stopped_id).unwrap();
+        assert!(stopped_snapshot.message.contains("ended before"));
+        server_stopped.emit_output("stdout", "Now listening on: http://localhost:5080\n");
+        thread::sleep(Duration::from_millis(40));
+        assert!(stopped_host.opened_urls().is_empty());
+    }
+
+    #[test]
+    fn web_launch_https_untrusted_and_missing_cert_surfaces_recovery_and_rechecks() {
+        let _guard = test_lock();
+        let (server, client) = MockDapServer::spawn("");
+        let host = TestWebHost::new(crate::debug::web_launch::DevCertStatus::Untrusted);
+        let (state, session_id) = start_web_state(
+            &server,
+            client,
+            Arc::clone(&host),
+            Some("https://localhost:7080;http://localhost:5080"),
+            true,
+            Some("/status"),
+        );
+        server.emit_output(
+            "stdout",
+            "Now listening on: http://localhost:5080\nNow listening on: https://localhost:7080\n",
+        );
+        wait_until(Duration::from_secs(3), || {
+            state
+                .web_launch_snapshot(session_id)
+                .is_some_and(|snapshot| {
+                    snapshot.phase == DebugWebLaunchPhase::UntrustedCertificate
+                        && snapshot.url.as_deref() == Some("https://localhost:7080/status")
+                })
+        });
+        let untrusted = state.web_launch_snapshot(session_id).unwrap();
+        assert_eq!(
+            untrusted.recovery_command.as_deref(),
+            Some(crate::debug::web_launch::HTTPS_TRUST_RECOVERY_COMMAND)
+        );
+        assert!(host.opened_urls().is_empty());
+
+        host.statuses.lock().unwrap().push_back(crate::debug::web_launch::DevCertStatus::Missing);
+        state.recheck_web_launch_certificate(session_id);
+        wait_until(Duration::from_secs(3), || {
+            state
+                .web_launch_snapshot(session_id)
+                .is_some_and(|snapshot| snapshot.phase == DebugWebLaunchPhase::MissingCertificate)
+        });
+        assert!(host.opened_urls().is_empty());
+        host.statuses
+            .lock()
+            .unwrap()
+            .push_back(crate::debug::web_launch::DevCertStatus::Trusted);
+        state.recheck_web_launch_certificate(session_id);
+        wait_until(Duration::from_secs(3), || {
+            state
+                .web_launch_snapshot(session_id)
+                .is_some_and(|snapshot| snapshot.phase == DebugWebLaunchPhase::Opened)
+        });
+        assert_eq!(host.opened_urls(), vec!["https://localhost:7080/status"]);
+        assert_eq!(host.checks(), 3);
     }
 }

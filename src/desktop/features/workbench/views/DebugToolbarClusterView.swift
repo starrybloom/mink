@@ -106,8 +106,7 @@ public struct DebugToolbarClusterView: View {
 
     private var canApplyHotReload: Bool {
         guard !isTransitionInFlight, !controller.isHistoricalMode else { return false }
-        guard let session = activeSession, !session.stage.isTerminal else { return false }
-        return session.hotReloadSupported && (session.stage == .running || session.stage == .paused)
+        return controller.canApplyHotReload
     }
 
     // MARK: - Action helpers (invoked by controls & tests)

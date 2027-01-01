@@ -147,6 +147,22 @@ public protocol DebugBackend: AnyObject, Sendable {
     ) -> [DiagnosticTelemetrySample]
     func setTelemetryRecording(sessionID: UInt64, recording: Bool)
     func setCPUProfiling(sessionID: UInt64, enabled: Bool) -> Bool
+    /// Why Make and Delete Object ID cannot be offered.
+    func objectIDLimitation() -> String
+    /// Nil for launches that are not web launches.
+    func webLaunchState(sessionID: UInt64) -> DebugWebLaunchSnapshot?
+    /// Runs the dev-certificate checks again; never call on the main thread.
+    func recheckWebLaunchCertificate(sessionID: UInt64) -> DebugWebLaunchSnapshot?
+    func applicationInput(sessionID: UInt64) -> ApplicationInputStatus
+    /// Can wait on a full pipe; never call on the main thread.
+    func sendApplicationInput(sessionID: UInt64, processGeneration: UInt64, line: String) -> ApplicationInputResult
+    /// Reads the module and its PDB; never call on the main thread.
+    func resolveCPUFrameSource(
+        sessionID: UInt64,
+        identity: CpuFrameSourceIdentity?,
+        isExternalCode: Bool,
+        isUnresolved: Bool
+    ) -> CpuFrameSourceResolution
     func getCPUProfile(
         sessionID: UInt64,
         rangeStartMs: UInt64?,
@@ -842,6 +858,44 @@ public final class LiveDebugBackend: DebugBackend, @unchecked Sendable {
         tools.debugSetCpuProfiling(sessionId: sessionID, enabled: enabled)
     }
 
+    public func resolveCPUFrameSource(
+        sessionID: UInt64,
+        identity: CpuFrameSourceIdentity?,
+        isExternalCode: Bool,
+        isUnresolved: Bool
+    ) -> CpuFrameSourceResolution {
+        tools.debugResolveCpuFrameSource(
+            sessionId: sessionID,
+            identity: identity,
+            isExternalCode: isExternalCode,
+            isUnresolved: isUnresolved
+        )
+    }
+
+    public func applicationInput(sessionID: UInt64) -> ApplicationInputStatus {
+        tools.debugApplicationInput(sessionId: sessionID)
+    }
+
+    public func sendApplicationInput(
+        sessionID: UInt64,
+        processGeneration: UInt64,
+        line: String
+    ) -> ApplicationInputResult {
+        tools.debugSendInput(sessionId: sessionID, processGeneration: processGeneration, line: line)
+    }
+
+    public func webLaunchState(sessionID: UInt64) -> DebugWebLaunchSnapshot? {
+        tools.debugGetWebLaunchState(sessionId: sessionID)
+    }
+
+    public func recheckWebLaunchCertificate(sessionID: UInt64) -> DebugWebLaunchSnapshot? {
+        tools.debugRecheckWebLaunchCertificate(sessionId: sessionID)
+    }
+
+    public func objectIDLimitation() -> String {
+        tools.debugObjectIdLimitation()
+    }
+
     public func getCPUProfile(
         sessionID: UInt64,
         rangeStartMs: UInt64?,
@@ -962,6 +1016,9 @@ public final class LiveDebugBackend: DebugBackend, @unchecked Sendable {
         case let .debugHotReloadUpdated(payload):
             guard ownsSession(payload.sessionId) else { return }
             deliver(.hotReloadUpdated(payload))
+        case let .debugWebLaunchUpdated(payload):
+            guard ownsSession(payload.sessionId) else { return }
+            deliver(.webLaunchUpdated(payload))
         default:
             break
         }
@@ -999,7 +1056,11 @@ public final class LiveDebugBackend: DebugBackend, @unchecked Sendable {
             hotReloadEnabled: request.hotReloadEnabled,
             diagnosticToolsEnabled: request.diagnosticToolsEnabled,
             bundledDebuggerDir: request.bundledDebuggerDir ?? bundledNetcoredbgDirectory,
-            bundledHotReloadDir: request.bundledHotReloadDir ?? bundledHotReloadDirectory
+            bundledHotReloadDir: request.bundledHotReloadDir ?? bundledHotReloadDirectory,
+            applicationInput: request.applicationInput,
+            applicationUrl: request.applicationUrl,
+            launchBrowser: request.launchBrowser,
+            launchUrl: request.launchUrl
         )
     }
 
@@ -1246,6 +1307,7 @@ public final class LiveDebugBackend: DebugBackend, @unchecked Sendable {
             isUnresolved: node.isUnresolved,
             sourceFile: node.sourceFile,
             sourceLine: node.sourceLine,
+            sourceIdentity: node.sourceIdentity,
             children: node.children.map(convert(node:))
         )
     }

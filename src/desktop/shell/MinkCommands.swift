@@ -379,10 +379,7 @@ public struct MinkCommands: Commands {
                 return true
             }()
             let canStepForward = debug?.isHistoricalMode == true && !isTransitioning
-            let canHotReload = hasActiveSession
-                && activeSession?.hotReloadSupported == true
-                && (isPaused || isRunning)
-                && debug?.isHistoricalMode != true
+            let canHotReload = debug?.canApplyHotReload == true
             let canShowNextStatement = isPaused || debug?.isHistoricalMode == true
             let canQuickWatch = isPaused
             let workbenchActive = shellState?.surface == .workbench

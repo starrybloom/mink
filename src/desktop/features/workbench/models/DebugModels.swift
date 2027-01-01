@@ -360,6 +360,12 @@ public enum DebugExpressionExtractor {
 }
 
 public struct DebugLaunchRequest: Sendable, Equatable, Hashable {
+    /// Gives a console target a standard input the IDE can write to (#542).
+    public var applicationInput: Bool
+    /// Web launch profile values; Rust waits for the server and opens the browser (#825).
+    public var applicationUrl: String?
+    public var launchBrowser: Bool
+    public var launchUrl: String?
     public var projectPath: String
     public var targetPath: String
     public var programPath: String
@@ -393,8 +399,16 @@ public struct DebugLaunchRequest: Sendable, Equatable, Hashable {
         hotReloadEnabled: Bool = false,
         diagnosticToolsEnabled: Bool = false,
         bundledDebuggerDir: String? = nil,
-        bundledHotReloadDir: String? = nil
+        bundledHotReloadDir: String? = nil,
+        applicationInput: Bool = false,
+        applicationUrl: String? = nil,
+        launchBrowser: Bool = false,
+        launchUrl: String? = nil
     ) {
+        self.applicationUrl = applicationUrl
+        self.launchBrowser = launchBrowser
+        self.launchUrl = launchUrl
+        self.applicationInput = applicationInput
         self.projectPath = projectPath
         self.targetPath = targetPath
         self.programPath = programPath
@@ -1034,6 +1048,8 @@ public struct CpuProfileNode: Identifiable, Sendable, Equatable, Hashable {
     public var isUnresolved: Bool
     public var sourceFile: String?
     public var sourceLine: UInt32?
+    /// Resolved to a source definition only when the frame is opened.
+    public var sourceIdentity: CpuFrameSourceIdentity?
     public var children: [CpuProfileNode]
 
     public init(
@@ -1048,6 +1064,7 @@ public struct CpuProfileNode: Identifiable, Sendable, Equatable, Hashable {
         isUnresolved: Bool = false,
         sourceFile: String? = nil,
         sourceLine: UInt32? = nil,
+        sourceIdentity: CpuFrameSourceIdentity? = nil,
         children: [CpuProfileNode] = []
     ) {
         self.id = id
@@ -1061,6 +1078,7 @@ public struct CpuProfileNode: Identifiable, Sendable, Equatable, Hashable {
         self.isUnresolved = isUnresolved
         self.sourceFile = sourceFile
         self.sourceLine = sourceLine
+        self.sourceIdentity = sourceIdentity
         self.children = children
     }
 }
@@ -1153,6 +1171,38 @@ public struct ClearedDebugSession: Sendable, Equatable {
     }
 }
 
+extension HotReloadApplyOutcome {
+    var turnsHotReloadOff: Bool { self == .partiallyApplied || self == .uncertain }
+}
+
+/// Why opening a CPU frame did nothing, shown beside that row.
+public struct CpuFrameNotice: Sendable, Equatable {
+    public var rowID: String
+    public var message: String
+}
+
+/// A capture request that produced no snapshot. Kept apart from the history.
+public struct MemorySnapshotFailure: Sendable, Equatable {
+    public var status: String
+    public var message: String
+
+    public var requiresRunningApp: Bool {
+        status == "blocked" && message.contains("need a running app")
+    }
+
+    public var title: String {
+        if requiresRunningApp { return "Heap capture requires a running app" }
+        if message.hasPrefix("Timed out") { return "Snapshot timed out · no snapshot created" }
+        return "Snapshot failed · no snapshot created"
+    }
+
+    public var detail: String {
+        message + (requiresRunningApp
+            ? " The current stop and previous snapshots are preserved."
+            : " Previous snapshots are preserved.")
+    }
+}
+
 public struct MemorySnapshotSummary: Identifiable, Sendable, Equatable, Hashable {
     public var snapshotID: UInt64
     public var sessionID: UInt64
@@ -1169,6 +1219,17 @@ public struct MemorySnapshotSummary: Identifiable, Sendable, Equatable, Hashable
     public var removedSnapshotID: UInt64?
 
     public var id: UInt64 { snapshotID }
+
+    /// Rust also stores failed and timed out captures; they hold no heap data.
+    public var failure: MemorySnapshotFailure? {
+        let normalized = status.lowercased()
+        guard snapshotID == 0 || !["complete", "ok", "ready"].contains(normalized) else { return nil }
+        let message = errorMessage?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return MemorySnapshotFailure(
+            status: normalized,
+            message: message.isEmpty ? "The capture returned status \(status)." : message
+        )
+    }
 
     public init(
         snapshotID: UInt64,
@@ -1245,6 +1306,7 @@ public enum DebugBackendEvent: Sendable, Equatable {
     )
     case telemetrySampled(DiagnosticTelemetrySample)
     case hotReloadUpdated(HotReloadApplyResult)
+    case webLaunchUpdated(DebugWebLaunchSnapshot)
 }
 
 // MARK: - Extensions on re-exported backend payloads
