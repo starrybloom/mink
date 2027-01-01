@@ -20,6 +20,7 @@ pub mod diagnostics_ipc;
 pub mod events_timeline;
 pub mod history;
 pub mod hot_reload;
+pub mod hot_reload_project;
 pub mod inspection;
 pub mod memory_snapshot;
 pub mod model;
@@ -479,17 +480,41 @@ impl DebugState {
         updated_files: Vec<DebugEnvVar>,
     ) -> HotReloadApplyResult {
         let result = self.apply_hot_reload_checked(session_id, updated_files);
-        if result.applied || result.outcome == HotReloadApplyOutcome::Uncertain {
+        if result.applied
+            || matches!(
+                result.outcome,
+                HotReloadApplyOutcome::Uncertain | HotReloadApplyOutcome::PartiallyApplied
+            )
+        {
             // Hot Reload can change live values; drop cached stop reads.
             self.stop_cache.invalidate_session(session_id);
         }
         crate::events::dispatch(result.clone());
         let sink = self.sink();
+        for module in &result.modules {
+            let (name, reason) = (&module.assembly_name, module.reason.as_deref().unwrap_or(""));
+            let line = match module.status {
+                HotReloadModuleStatus::Acknowledged if result.applied => continue,
+                HotReloadModuleStatus::Acknowledged => format!("{name}: updated"),
+                HotReloadModuleStatus::Failed => format!("{name}: failed. {reason}"),
+                HotReloadModuleStatus::Unknown => format!("{name}: update not confirmed. {reason}"),
+                HotReloadModuleStatus::Unattempted => format!("{name}: not applied"),
+            };
+            sink.append_console(
+                session_id,
+                DebugConsoleCategory::HotReload,
+                format!("Hot Reload {line}"),
+                0,
+                false,
+                None,
+            );
+        }
         let title = match result.outcome {
             HotReloadApplyOutcome::Applied => "Hot Reload applied",
             HotReloadApplyOutcome::RunningRequired => "Hot Reload requires running",
             HotReloadApplyOutcome::Uncertain => "Hot Reload uncertain",
             HotReloadApplyOutcome::NoChanges => "Hot Reload update",
+            HotReloadApplyOutcome::PartiallyApplied => "Hot Reload partially applied",
             HotReloadApplyOutcome::Rejected => {
                 if result.requires_rebuild_and_restart {
                     "Hot Reload requires rebuild"
@@ -656,11 +681,31 @@ fn prepare_hot_reload_launch(
     if !assembly.is_file() {
         return None;
     }
-    let baseline_sources = collect_baseline_sources(request);
-    if baseline_sources.is_empty() {
-        return None;
-    }
-    match hot_reload.prepare_launch_environment(session_id, &dir, assembly, baseline_sources) {
+    // Taken now, before the user can edit anything, in case the project cannot
+    // be evaluated.
+    let fallback_sources = collect_baseline_sources(request);
+    let request = request.clone();
+    let load = move || {
+        let assembly = PathBuf::from(&request.program_path);
+        let project = Path::new(&request.project_path);
+        if project.extension().is_some_and(|extension| extension == "csproj") && project.is_file() {
+            return hot_reload_project::load_project_modules(
+                project,
+                &assembly,
+                &request.configuration,
+                request.framework.as_deref(),
+            );
+        }
+        if fallback_sources.is_empty() {
+            return Err("no editable project sources were found".to_string());
+        }
+        Ok(vec![hot_reload::HotReloadModule {
+            project_dir: Path::new(&request.working_dir).to_path_buf(),
+            assembly_path: std::fs::canonicalize(&assembly).unwrap_or(assembly),
+            sources: fallback_sources,
+        }])
+    };
+    match hot_reload.prepare_launch_modules(session_id, &dir, load) {
         Ok(env) => Some(env),
         Err(_) => {
             hot_reload.cleanup_session(session_id);

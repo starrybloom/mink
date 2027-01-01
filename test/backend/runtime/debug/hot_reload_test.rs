@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use mink_runtime::debug::hot_reload::{HotReloadSession, HotReloadSourceFile};
-use mink_runtime::debug::model::HotReloadApplyOutcome;
+use mink_runtime::debug::hot_reload_project::load_project_modules;
+use mink_runtime::debug::model::{HotReloadApplyOutcome, HotReloadModuleStatus};
 
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
@@ -799,4 +800,207 @@ fn hot_reload_reports_applied_when_acknowledged_before_a_stop() {
     assert!(!result.requires_rebuild_and_restart);
     session.cleanup_session(60);
     assert_eq!(hook.join().expect("fake hook join"), 1);
+}
+
+/// App -> Lib -> Lib2, with a file linked into Lib from outside its folder.
+fn build_solution(temp: &TempDir) -> (PathBuf, PathBuf) {
+    let project = |name: &str, extra: &str| {
+        let dir = temp.path().join(name);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join(format!("{name}.csproj")),
+            format!(
+                "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net9.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings></PropertyGroup>{extra}</Project>"
+            ),
+        )
+        .unwrap();
+        dir
+    };
+    fs::write(
+        temp.path().join("NuGet.config"),
+        "<configuration><packageSources><clear /></packageSources></configuration>",
+    )
+    .unwrap();
+    fs::write(
+        temp.path().join("Linked.cs"),
+        "public static class Linked { public static string Value() { return \"K1\"; } }\n",
+    )
+    .unwrap();
+    let lib2 = project("Lib2", "");
+    fs::write(
+        lib2.join("Deep.cs"),
+        "public static class Deep { public static string Value() { return \"D1\"; } }\n",
+    )
+    .unwrap();
+    let lib = project(
+        "Lib",
+        "<ItemGroup><ProjectReference Include=\"../Lib2/Lib2.csproj\" /><Compile Include=\"../Linked.cs\" /></ItemGroup>",
+    );
+    fs::write(
+        lib.join("Middle.cs"),
+        "public static class Middle { public static string Value() { return \"M1\" + Deep.Value() + Linked.Value(); } }\n",
+    )
+    .unwrap();
+    let app = project(
+        "App",
+        "<PropertyGroup><OutputType>Exe</OutputType></PropertyGroup><ItemGroup><ProjectReference Include=\"../Lib/Lib.csproj\" /></ItemGroup>",
+    );
+    fs::write(
+        app.join("Program.cs"),
+        r#"class Program {
+    static string Own() { return "A1"; }
+    static void Main() {
+        for (int i = 0; i < 1200; i++) {
+            Console.WriteLine("TICK:" + Own() + ":" + Middle.Value());
+            Console.Out.Flush();
+            Thread.Sleep(50);
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+    let build = Command::new("dotnet")
+        .args(["build", "-c", "Debug", "--nologo", "-v:q", "-p:RestoreIgnoreFailedSources=true"])
+        .current_dir(&app)
+        .env("DOTNET_CLI_TELEMETRY_OPTOUT", "1")
+        .env("DOTNET_NOLOGO", "1")
+        .output()
+        .expect("run dotnet build");
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stdout)
+    );
+    (app.join("App.csproj"), app.join("bin/Debug/net9.0/App.dll"))
+}
+
+fn edited(path: &Path, from: &str, to: &str) -> HotReloadSourceFile {
+    let text = fs::read_to_string(path).unwrap();
+    assert!(text.contains(from), "{from} not in {}", path.display());
+    HotReloadSourceFile::new(
+        fs::canonicalize(path).unwrap().to_string_lossy(),
+        text.replace(from, to),
+    )
+}
+
+fn prepare_solution(session: &HotReloadSession, id: u64, project: &Path, program: &Path) -> Vec<mink_runtime::debug::model::DebugEnvVar> {
+    let (project, program) = (project.to_path_buf(), program.to_path_buf());
+    session
+        .prepare_launch_modules(id, &bundled_hot_reload_dir(), move || {
+            load_project_modules(&project, &program, "Debug", Some("net9.0"))
+        })
+        .expect("prepare solution")
+}
+
+#[test]
+fn live_referenced_libraries_reload_atomically_and_repeatedly() {
+    let temp = TempDir::new("solution");
+    let (project, program) = build_solution(&temp);
+    let session = HotReloadSession::new();
+    let env = prepare_solution(&session, 70, &project, &program);
+    let mut child = ChildGuard::spawn(&program, &env);
+    let pid = child.pid();
+    let wait = Duration::from_secs(10);
+    assert!(child.wait_for_line("TICK:A1:M1D1K1", wait), "{}", child.stderr_text());
+
+    let deep = temp.path().join("Lib2/Deep.cs");
+    let first = session.apply_code_changes(70, vec![edited(&deep, "D1", "D2")], None);
+    assert!(first.applied, "{}", first.summary);
+    assert_eq!(first.applied_file_count, 1);
+    assert_eq!(first.modules.len(), 1);
+    assert_eq!(first.modules[0].assembly_name, "Lib2");
+    assert!(child.wait_for_line("TICK:A1:M1D2K1", wait));
+
+    // A second generation chains on the first; the linked file belongs to Lib.
+    let linked = temp.path().join("Linked.cs");
+    let second = session.apply_code_changes(
+        70,
+        vec![edited(&deep, "D1", "D3"), edited(&linked, "K1", "K2")],
+        None,
+    );
+    assert!(second.applied, "{}", second.summary);
+    assert_eq!(second.batch_id, 2);
+    assert!(child.wait_for_line("TICK:A1:M1D3K2", wait));
+
+    // A compile error in one module blocks the valid edit in another.
+    let middle = temp.path().join("Lib/Middle.cs");
+    let app = temp.path().join("App/Program.cs");
+    let rejected = session.apply_code_changes(
+        70,
+        vec![
+            edited(&middle, "\"M1\"", "Missing"),
+            edited(&app, "A1", "A2"),
+        ],
+        None,
+    );
+    assert_eq!(rejected.outcome, HotReloadApplyOutcome::Rejected);
+    assert!(!rejected.applied);
+    assert!(rejected.summary.contains("Lib:"), "{}", rejected.summary);
+    let status = |name: &str| {
+        rejected
+            .modules
+            .iter()
+            .find(|module| module.assembly_name == name)
+            .map(|module| module.status)
+    };
+    assert_eq!(status("Lib"), Some(HotReloadModuleStatus::Failed));
+    assert_eq!(status("App"), Some(HotReloadModuleStatus::Unattempted));
+
+    let retry = session.apply_code_changes(70, vec![edited(&app, "A1", "A3")], None);
+    assert!(retry.applied, "{}", retry.summary);
+    assert!(child.wait_for_line("TICK:A3:M1D3K2", wait));
+    assert_eq!(child.pid(), pid);
+    assert!(child.is_alive());
+    session.cleanup_session(70);
+}
+
+#[test]
+fn a_rejected_second_module_reports_a_partial_update_and_turns_hot_reload_off() {
+    let temp = TempDir::new("partial");
+    let (project, program) = build_solution(&temp);
+    let session = HotReloadSession::new();
+    let env = prepare_solution(&session, 71, &project, &program);
+    let socket = env
+        .iter()
+        .find(|variable| variable.key == "MINK_HOT_RELOAD_SOCKET")
+        .map(|variable| PathBuf::from(&variable.value))
+        .unwrap();
+    let hook = thread::spawn(move || {
+        let mut stream = UnixStream::connect(&socket).expect("connect fake hook");
+        let reader = BufReader::new(stream.try_clone().unwrap());
+        let mut applies = 0;
+        for line in reader.lines().map_while(Result::ok) {
+            let request: Value = serde_json::from_str(&line).unwrap();
+            let id = request["id"].clone();
+            let response = if request["command"] == "capabilities" {
+                json!({"id": id, "ok": true, "is_supported": true, "assemblies": []})
+            } else {
+                applies += 1;
+                json!({"id": id, "ok": applies == 1, "error": "refused by the runtime"})
+            };
+            writeln!(stream, "{response}").unwrap();
+        }
+        applies
+    });
+
+    let deep = temp.path().join("Lib2/Deep.cs");
+    let app = temp.path().join("App/Program.cs");
+    let result = session.apply_code_changes(
+        71,
+        vec![edited(&deep, "D1", "D2"), edited(&app, "A1", "A2")],
+        None,
+    );
+    assert_eq!(result.outcome, HotReloadApplyOutcome::PartiallyApplied, "{}", result.summary);
+    assert!(!result.applied && result.requires_rebuild_and_restart);
+    let statuses: Vec<_> = result.modules.iter().map(|module| module.status).collect();
+    assert_eq!(
+        statuses,
+        [HotReloadModuleStatus::Acknowledged, HotReloadModuleStatus::Failed]
+    );
+    let after = session.apply_code_changes(71, vec![edited(&deep, "D1", "D3")], None);
+    assert!(!after.applied);
+    assert!(after.summary.contains("disabled"));
+    session.cleanup_session(71);
+    assert_eq!(hook.join().unwrap(), 2);
 }
