@@ -1024,6 +1024,7 @@ public final class DebugController {
                 || loadedInspectionStop?.stopGeneration != snapshot.stopGeneration {
                 loadInspectionForActiveSession(preserveSelection: false)
             }
+            if enteringNewStop { perfTipIntervalMessage = nil }
             if enteringNewStop && !hasPendingTransientStop(for: snapshot.sessionId) {
                 navigateToActivePausedLocation(for: snapshot)
             }
@@ -1862,6 +1863,7 @@ public final class DebugController {
 
     /// Clears the paused view before the resume call is sent, so it never looks current.
     private func clearInspectionForResume() {
+        perfTipIntervalMessage = nil
         rememberExpandedRoots()
         clearTransientExecutionState()
         stackRevision &+= 1
@@ -2213,6 +2215,7 @@ public final class DebugController {
         // A reply asked for before this point must not bring live values back.
         frameRevision &+= 1
         dimLiveValues()
+        perfTipIntervalMessage = nil
     }
 
     private var canShowLiveValues: Bool {
@@ -3194,49 +3197,57 @@ public final class DebugController {
             onRequestDiagnosticTools?(sessionID ?? activeSessionID ?? 0)
             return
         }
-        let stop = stopGeneration ?? activeSession?.stopGeneration
         if activeSessionID != id {
-            selectSession(sessionID: id) { [weak self] in self?.showPerfTipInterval(sessionID: id, stopGeneration: stop) }
+            selectSession(sessionID: id) { [weak self] in self?.showPerfTipInterval(sessionID: id, stopGeneration: stopGeneration) }
         } else {
-            showPerfTipInterval(sessionID: id, stopGeneration: stop)
+            showPerfTipInterval(sessionID: id, stopGeneration: stopGeneration)
         }
     }
 
-    private func showPerfTipInterval(sessionID id: UInt64, stopGeneration stop: UInt64?) {
+    public func dismissPerfTipIntervalMessage() {
+        perfTipIntervalMessage = nil
+    }
+
+    private func showPerfTipInterval(sessionID id: UInt64, stopGeneration requested: UInt64?) {
         guard activeSessionID == id else { return }
         activeDiagnosticTab = .events
-        perform(.inspection(id), { backend in
-            (
-                backend.queryTimeline(sessionID: id, categories: [], search: nil, rangeStartMs: nil, rangeEndMs: nil),
-                backend.listHistoricalSnapshots(sessionID: id).first(where: { $0.stopGeneration == stop })
-            )
-        }) { controller, loaded in
+        // While a past stop is on screen, its PerfTip means that stop, not the live one (#877).
+        let viewed = activeHistoricalSnapshot?.stopGeneration
+        guard let stop = viewed ?? requested ?? activeSession?.stopGeneration else { return }
+        perform(.inspection(id), {
+            $0.queryTimeline(sessionID: id, categories: [], search: nil, rangeStartMs: nil, rangeEndMs: nil)
+        }) { controller, result in
             guard controller.activeSessionID == id else { return }
-            controller.applyPerfTipInterval(sessionID: id, retained: loaded.0, snapshot: loaded.1)
+            controller.applyPerfTipInterval(sessionID: id, stopGeneration: stop, result: result)
             controller.onRequestDiagnosticTools?(id)
         }
     }
 
-    private func applyPerfTipInterval(
-        sessionID id: UInt64,
-        retained: DebugTimelineQueryResult,
-        snapshot: DebugHistoricalSnapshot?
-    ) {
-        updateCache(id) { $0.timeline = retained.events.sorted { $0.id < $1.id } }
-        guard let snapshot,
-              let event = retained.events.first(where: { $0.sessionId == id && $0.snapshotId == snapshot.snapshotID }),
+    /// The event carries its stop, so this works before that stop's history is captured.
+    private func applyPerfTipInterval(sessionID id: UInt64, stopGeneration stop: UInt64, result: DebugTimelineQueryResult) {
+        storeTimeline(result, sessionID: id)
+        guard let event = result.events.last(where: { $0.sessionId == id && $0.stopGeneration == stop && $0.elapsedMs != nil }),
               let elapsed = event.elapsedMs else {
             setSelectedTimeRange(nil)
             selectedTimelineEventID = nil
             perfTipIntervalMessage = "The PerfTip interval is unavailable or has been evicted."
             return
         }
+        // Clear the filters without each one querying again.
+        suppressDiagnosticRefresh = true
         timelineCategoryFilters = []
         timelineSearchQuery = ""
+        suppressDiagnosticRefresh = false
         let start = event.relativeMs >= elapsed ? event.relativeMs - elapsed : 0
-        setSelectedTimeRange(start...event.relativeMs)
+        selectedTimeRangeMs = start...event.relativeMs
+        timeRangeSessionID = id
+        perfTipIntervalMessage = nil
+        applyTimelineFilters(sessionID: id)
         selectTimelineEvent(id: event.id)
-        if let retainedFrom = retained.retainedFromMs, retainedFrom > start {
+        refreshMemorySnapshots()
+        refreshTelemetry()
+        refreshCPUProfile()
+        if let retainedFrom = result.retainedFromMs, retainedFrom > start {
             perfTipIntervalMessage = "Part of this PerfTip interval was evicted; only retained diagnostics are shown."
         }
     }
@@ -3278,18 +3289,22 @@ public final class DebugController {
             $0.queryTimeline(sessionID: sessionID, categories: [], search: nil, rangeStartMs: nil, rangeEndMs: nil)
         }) { controller, result in
             guard controller.activeSessionID == sessionID else { return }
-            let window = result.events.sorted { $0.id < $1.id }
-            controller.updateCache(sessionID) { cache in
-                // Batches can arrive while the query runs.
-                let last = window.last?.id ?? 0
-                cache.timeline = window + cache.timeline.filter { $0.id > last }
-                Self.trimTimeline(&cache.timeline)
-            }
-            controller.timelineEvictedCount = result.evictedCount
-            controller.timelineRetainedFromMs = result.retainedFromMs
-            controller.timelineOutputEvictedCount = result.outputEvictedCount
-            controller.applyTimelineFilters(sessionID: sessionID)
+            controller.storeTimeline(result, sessionID: sessionID)
         }
+    }
+
+    private func storeTimeline(_ result: DebugTimelineQueryResult, sessionID: UInt64) {
+        let window = result.events.sorted { $0.id < $1.id }
+        updateCache(sessionID) { cache in
+            // Batches can arrive while the query runs.
+            let last = window.last?.id ?? 0
+            cache.timeline = window + cache.timeline.filter { $0.id > last }
+            Self.trimTimeline(&cache.timeline)
+        }
+        timelineEvictedCount = result.evictedCount
+        timelineRetainedFromMs = result.retainedFromMs
+        timelineOutputEvictedCount = result.outputEvictedCount
+        applyTimelineFilters(sessionID: sessionID)
     }
 
     /// A stop whose history was never saved, or has since been dropped (#850).

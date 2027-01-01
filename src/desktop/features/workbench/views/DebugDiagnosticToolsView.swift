@@ -251,6 +251,44 @@ public enum DiagnosticFormatting {
 /// Visual Studio–fidelity Diagnostic Tools window with synchronized Canvas graphs
 /// and Events / CPU Usage / Memory Usage tabs (`Z8Rvpp` / `Jui8b`, `V2FW4x` / `MzZww`,
 /// `i7uxoJ` / `fj8Kb`, #248, #250, #251, #252).
+/// The row an arrow key lands on: the neighbour of the selection, clamped to the list.
+public func diagnosticListSelection<ID: Equatable>(from selected: ID?, in ids: [ID], step: Int) -> ID? {
+    guard !ids.isEmpty else { return nil }
+    guard let selected, let index = ids.firstIndex(of: selected) else { return ids.first }
+    return ids[min(max(0, index + step), ids.count - 1)]
+}
+
+extension View {
+    /// Makes a list one focus stop: arrows move the selection and Return opens it (#882).
+    fileprivate func diagnosticKeyboardList<ID: Equatable>(
+        ids: [ID],
+        selected: ID?,
+        axis: Axis = .vertical,
+        select: @escaping (ID) -> Void,
+        activate: @escaping (ID) -> Void,
+        expand: ((ID, Bool) -> Void)? = nil
+    ) -> some View {
+        focusable()
+            .onMoveCommand { direction in
+                let step: Int
+                switch (axis, direction) {
+                case (.vertical, .up), (.horizontal, .left): step = -1
+                case (.vertical, .down), (.horizontal, .right): step = 1
+                case (.vertical, .left), (.vertical, .right):
+                    if let selected { expand?(selected, direction == .right) }
+                    return
+                default: return
+                }
+                if let next = diagnosticListSelection(from: selected, in: ids, step: step) { select(next) }
+            }
+            .onKeyPress(.return) {
+                guard let selected, ids.contains(selected) else { return .ignored }
+                activate(selected)
+                return .handled
+            }
+    }
+}
+
 @MainActor
 /// A housekeeping notice under a tab's filter bar. Wraps rather than truncates.
 struct DebugNoticeStrip: View {
@@ -279,6 +317,8 @@ public struct DebugDiagnosticToolsView: View {
     @State private var expandedCpuNodeIDs: Set<String> = []
     @State private var expandedMemoryRootTypeNames: Set<String> = []
     @State private var hoveredRowID: String?
+    @State private var selectedCpuHotPathID: String?
+    @State private var selectedCpuRowID: String?
 
     public init(controller: DebugController) {
         self.controller = controller
@@ -303,15 +343,12 @@ public struct DebugDiagnosticToolsView: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if let message = controller.perfTipIntervalMessage {
-                Text(message)
-                    .font(MinkTypography.font(for: .badge))
-                    .foregroundStyle(MinkPalette.warn.color)
-                    .padding(8)
-                    .accessibilityIdentifier("debug.diagnostics.perfTipIntervalMessage")
-            }
             headerToolbar
             MinkHairlineDivider()
+            if let message = controller.perfTipIntervalMessage {
+                perfTipBanner(message)
+                MinkHairlineDivider()
+            }
             synchronizedGraphsSection
             MinkHairlineDivider()
             detailTabStrip
@@ -326,12 +363,33 @@ public struct DebugDiagnosticToolsView: View {
 
     // MARK: - Header Toolbar
 
+    /// One row when it fits; a narrow panel moves the time range to its own row (#882).
     private var headerToolbar: some View {
-        HStack(spacing: 8) {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                headerTitle
+                Spacer(minLength: 8)
+                headerTimeRange
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) { headerTitle }
+                headerTimeRange
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 2)
+        .frame(minHeight: MinkTypography.toolHeaderHeight + 4)
+        .background(MinkPalette.bar.color)
+    }
+
+    @ViewBuilder
+    private var headerTitle: some View {
             MinkIcon(.activity, size: 14, tint: MinkPalette.accent.color)
             Text("Diagnostic Tools")
                 .font(MinkTypography.font(for: .groupHeading))
                 .foregroundStyle(MinkPalette.ink.color)
+                .fixedSize()
 
             Button {
                 controller.toggleTelemetryRecording()
@@ -360,9 +418,10 @@ public struct DebugDiagnosticToolsView: View {
             .buttonStyle(.plain)
             .disabled(controller.activeSession == nil)
             .accessibilityIdentifier("debug.diagnostics.recordingToggle")
+    }
 
-            Spacer(minLength: 8)
-
+    @ViewBuilder
+    private var headerTimeRange: some View {
             if let range = controller.selectedTimeRangeMs {
                 HStack(spacing: 6) {
                     Text(
@@ -384,6 +443,7 @@ public struct DebugDiagnosticToolsView: View {
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("debug.diagnostics.clearTimeRange")
                 }
+                .fixedSize()
                 .padding(.horizontal, 7)
                 .padding(.vertical, 2)
                 .background(
@@ -391,9 +451,32 @@ public struct DebugDiagnosticToolsView: View {
                         .fill(MinkPalette.accent.color.opacity(0.14))
                 )
             }
+    }
+
+    private func perfTipBanner(_ message: String) -> some View {
+        HStack(spacing: 6) {
+            MinkIcon(.info, size: 12, tint: MinkPalette.warn.color)
+            Text(message)
+                .font(MinkTypography.font(for: .meta))
+                .foregroundStyle(MinkPalette.ink.color)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .help(message)
+                .accessibilityIdentifier("debug.diagnostics.perfTipIntervalMessage")
+            Spacer(minLength: 4)
+            Button {
+                controller.dismissPerfTipIntervalMessage()
+            } label: {
+                MinkIcon(.x, size: 10, tint: MinkPalette.sub.color)
+                    .frame(width: 16, height: 16)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss message")
+            .accessibilityIdentifier("debug.diagnostics.perfTipIntervalMessage.close")
         }
         .padding(.horizontal, 10)
-        .frame(height: MinkTypography.toolHeaderHeight + 4)
+        .padding(.vertical, 5)
         .background(MinkPalette.bar.color)
     }
 
@@ -856,14 +939,29 @@ public struct DebugDiagnosticToolsView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(20)
             } else {
-                ScrollView(.vertical) {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(controller.timelineEvents, id: \.id) { event in
-                            timelineEventRow(event)
+                ScrollViewReader { proxy in
+                    ScrollView(.vertical) {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(controller.timelineEvents, id: \.id) { event in
+                                timelineEventRow(event)
+                            }
                         }
                     }
+                    .diagnosticKeyboardList(
+                        ids: controller.timelineEvents.map(\.id),
+                        selected: controller.selectedTimelineEventID,
+                        select: { id in
+                            controller.selectTimelineEvent(id: id)
+                            proxy.scrollTo(id)
+                        },
+                        activate: { id in
+                            if let event = controller.timelineEvents.first(where: { $0.id == id }) {
+                                activateTimelineEvent(event)
+                            }
+                        }
+                    )
+                    .accessibilityIdentifier("debug.diagnostics.events.list")
                 }
-                .accessibilityIdentifier("debug.diagnostics.events.list")
             }
         }
     }
@@ -935,14 +1033,18 @@ public struct DebugDiagnosticToolsView: View {
         .onHover { hovering in
             hoveredRowID = hovering ? "ev-\(event.id)" : (hoveredRowID == "ev-\(event.id)" ? nil : hoveredRowID)
         }
-        .onTapGesture {
-            controller.selectTimelineEvent(id: event.id)
-            if let file = event.sourceFile, let line = event.sourceLine {
-                controller.onOpenLocation?(file, line, nil)
-            }
-        }
+        .onTapGesture { activateTimelineEvent(event) }
         .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction { activateTimelineEvent(event) }
         .accessibilityIdentifier("debug.diagnostics.events.row.\(event.id)")
+    }
+
+    private func activateTimelineEvent(_ event: DiagnosticTimelineEvent) {
+        controller.selectTimelineEvent(id: event.id)
+        if let file = event.sourceFile, let line = event.sourceLine {
+            controller.onOpenLocation?(file, line, nil)
+        }
     }
 
     private func eventCategoryColor(_ category: DiagnosticEventCategory) -> Color {
@@ -1056,12 +1158,23 @@ public struct DebugDiagnosticToolsView: View {
                                     }
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 3)
+                                    .background(selectedCpuHotPathID == node.id ? MinkPalette.selection.color : Color.clear)
                                     .contentShape(Rectangle())
                                     .onTapGesture(count: 2) {
                                         openCpuNodeSource(node)
                                     }
+                                    .onTapGesture { selectedCpuHotPathID = node.id }
+                                    .accessibilityElement(children: .combine)
+                                    .accessibilityAddTraits(selectedCpuHotPathID == node.id ? [.isButton, .isSelected] : .isButton)
+                                    .accessibilityAction { openCpuNodeSource(node) }
                                 }
                             }
+                            .diagnosticKeyboardList(
+                                ids: snapshot.hotPaths.map(\.id),
+                                selected: selectedCpuHotPathID,
+                                select: { selectedCpuHotPathID = $0 },
+                                activate: { id in snapshot.hotPaths.first { $0.id == id }.map(openCpuNodeSource) }
+                            )
                             .padding(.top, 8)
                             .accessibilityIdentifier("debug.diagnostics.cpu.hotPaths")
 
@@ -1099,6 +1212,20 @@ public struct DebugDiagnosticToolsView: View {
                                 cpuCallTreeRow(row)
                             }
                         }
+                        .diagnosticKeyboardList(
+                            ids: flattened.map(\.id),
+                            selected: selectedCpuRowID,
+                            select: { selectedCpuRowID = $0 },
+                            activate: { id in flattened.first { $0.id == id }.map { openCpuNodeSource($0.node) } },
+                            expand: { id, expanded in
+                                guard flattened.first(where: { $0.id == id })?.hasChildren == true else { return }
+                                if expanded {
+                                    expandedCpuNodeIDs.insert(id)
+                                } else {
+                                    expandedCpuNodeIDs.remove(id)
+                                }
+                            }
+                        )
                         .accessibilityIdentifier("debug.diagnostics.cpu.callTree")
                     }
                 }
@@ -1139,6 +1266,8 @@ public struct DebugDiagnosticToolsView: View {
                         .frame(width: 14, height: 14)
                     }
                     .buttonStyle(.plain)
+                    .focusable(false)
+                    .accessibilityLabel(row.isExpanded ? "Collapse" : "Expand")
                 } else {
                     Color.clear.frame(width: 14, height: 14)
                 }
@@ -1191,7 +1320,11 @@ public struct DebugDiagnosticToolsView: View {
                 .frame(width: 130, alignment: .leading)
         }
         .frame(minHeight: 23)
-        .background(isHovered ? MinkPalette.hoverHighlightFill.color : Color.clear)
+        .background(
+            selectedCpuRowID == row.id
+                ? MinkPalette.selection.color
+                : (isHovered ? MinkPalette.hoverHighlightFill.color : Color.clear)
+        )
         .contentShape(Rectangle())
         .onHover { hovering in
             hoveredRowID = hovering ? "cpu-\(row.id)" : (hoveredRowID == "cpu-\(row.id)" ? nil : hoveredRowID)
@@ -1199,6 +1332,10 @@ public struct DebugDiagnosticToolsView: View {
         .onTapGesture(count: 2) {
             openCpuNodeSource(row.node)
         }
+        .onTapGesture { selectedCpuRowID = row.id }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(selectedCpuRowID == row.id ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction { openCpuNodeSource(row.node) }
         .accessibilityIdentifier("debug.diagnostics.cpu.row.\(row.id)")
     }
 
@@ -1309,6 +1446,13 @@ public struct DebugDiagnosticToolsView: View {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 8)
                 }
+                .diagnosticKeyboardList(
+                    ids: controller.memorySnapshots.map(\.snapshotID),
+                    selected: selectedMemorySnapshot?.snapshotID,
+                    axis: .horizontal,
+                    select: { compareMemorySnapshot($0) },
+                    activate: { compareMemorySnapshot($0) }
+                )
                 .background(MinkPalette.console.color)
                 .accessibilityIdentifier("debug.diagnostics.memory.snapshots")
             }
@@ -1427,11 +1571,17 @@ public struct DebugDiagnosticToolsView: View {
                 )
         )
         .contentShape(Rectangle())
-        .onTapGesture {
-            let defaultBaseline = baselines.last?.snapshotID
-            controller.compareMemorySnapshots(snapshotID: snapshot.snapshotID, baselineID: defaultBaseline)
-        }
+        .onTapGesture { compareMemorySnapshot(snapshot.snapshotID) }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction { compareMemorySnapshot(snapshot.snapshotID) }
         .accessibilityIdentifier("debug.diagnostics.memory.snapshot.\(snapshot.snapshotID)")
+    }
+
+    private func compareMemorySnapshot(_ id: UInt64) {
+        // The same default baseline the card's menu offers.
+        let baseline = controller.memorySnapshots.last { $0.snapshotID < id }?.snapshotID
+        controller.compareMemorySnapshots(snapshotID: id, baselineID: baseline)
     }
 
     private var memoryHeapTableHeader: some View {

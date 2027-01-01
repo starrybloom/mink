@@ -4221,6 +4221,7 @@ struct DebugControllerAdvancedTests {
         backend.setHistoricalSnapshots([makeHistoricalSnapshot(snapshotID: 99, sessionID: 1, stopGeneration: 3)], for: 1)
         var event = makeTimelineEvent(id: 7, relativeMs: end)
         event.elapsedMs = 42
+        event.stopGeneration = 3
         event.snapshotId = 99
         backend.setTimelineEvents([makeTimelineEvent(id: 8, relativeMs: end + 10000), event], for: 1)
         controller.selectSession(sessionID: 1)
@@ -4257,6 +4258,62 @@ struct DebugControllerAdvancedTests {
         #expect(controller.selectedTimeRangeMs == nil)
         #expect(controller.selectedTimelineEventID == nil)
         #expect(controller.perfTipIntervalMessage?.contains("evicted") == true)
+    }
+
+    @Test("A PerfTip opens the viewed stop's interval, before its history is captured (#877)")
+    func perfTipHistoricalAndUncaptured() {
+        let backend = MockDebugBackend()
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.setSession(makeSnapshot(stopGeneration: 3))
+        backend.setHistoricalSnapshots([makeHistoricalSnapshot(snapshotID: 7, sessionID: 1, stopGeneration: 2)], for: 1)
+        var earlier = makeTimelineEvent(id: 5, relativeMs: 100)
+        earlier.stopGeneration = 2
+        earlier.elapsedMs = 30
+        earlier.snapshotId = 7
+        // The latest stop's event arrives before its snapshot exists.
+        var latest = makeTimelineEvent(id: 6, relativeMs: 500)
+        latest.stopGeneration = 3
+        latest.elapsedMs = 50
+        backend.setTimelineEvents([earlier, latest], for: 1)
+        controller.selectSession(sessionID: 1)
+
+        controller.focusDiagnosticToolsForPerfTip(sessionID: 1, stopGeneration: 3)
+        #expect(controller.selectedTimeRangeMs == 450...500)
+        #expect(controller.selectedTimelineEventID == 6)
+
+        controller.activateHistoricalSnapshot(snapshotID: 7)
+        controller.focusDiagnosticToolsForPerfTip(sessionID: 1, stopGeneration: 3)
+        #expect(controller.selectedTimeRangeMs == 70...100)
+        #expect(controller.selectedTimelineEventID == 5)
+    }
+
+    @Test("The PerfTip message closes, and clears on Continue (#882)")
+    func perfTipMessageClears() {
+        let backend = MockDebugBackend()
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.setSession(makeSnapshot(stopGeneration: 3))
+        controller.selectSession(sessionID: 1)
+
+        controller.focusDiagnosticToolsForPerfTip()
+        #expect(controller.perfTipIntervalMessage != nil)
+        controller.dismissPerfTipIntervalMessage()
+        #expect(controller.perfTipIntervalMessage == nil)
+
+        controller.focusDiagnosticToolsForPerfTip()
+        #expect(controller.perfTipIntervalMessage != nil)
+        controller.continueExecution()
+        #expect(controller.perfTipIntervalMessage == nil)
+    }
+
+    @Test("List arrows move one row and stop at the ends (#882)")
+    func diagnosticListArrows() {
+        #expect(diagnosticListSelection(from: nil, in: [1, 2, 3], step: 1) == 1)
+        #expect(diagnosticListSelection(from: 2, in: [1, 2, 3], step: 1) == 3)
+        #expect(diagnosticListSelection(from: 3, in: [1, 2, 3], step: 1) == 3)
+        #expect(diagnosticListSelection(from: 1, in: [1, 2, 3], step: -1) == 1)
+        #expect(diagnosticListSelection(from: 9, in: [Int](), step: 1) == nil)
     }
 
     @Test("PerfTips mirror elapsed time while paused and clear on resume and step")

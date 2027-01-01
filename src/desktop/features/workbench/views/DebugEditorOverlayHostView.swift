@@ -173,6 +173,14 @@ public struct DebugPerfTipPillView: View {
         DebugGutterOverlayHelpers.formatPerfTipText(elapsedMs: elapsedMs)
     }
 
+    /// The pill's drawn width: text, icon, spacing and padding.
+    static func width(elapsedMs: UInt64) -> CGFloat {
+        let text = DebugGutterOverlayHelpers.formatPerfTipText(elapsedMs: elapsedMs)
+        let font = MinkTypography.nsFont(size: 11, weight: .medium, family: .monospaced)
+        let textWidth = (text as NSString).size(withAttributes: [.font: font]).width
+        return ceil(textWidth + 10.5 + 4 + 14)
+    }
+
     public var body: some View {
         Button(action: onActivate) {
             HStack(spacing: 4) {
@@ -417,7 +425,7 @@ public struct DebugEditorOverlayHostView: View {
 
         GeometryReader { geometry in
             let viewport = geometry.size
-            let perfTipWidth: CGFloat = 156
+            let perfTipWidth = controller.activePerfTipElapsedMs.map(DebugPerfTipPillView.width(elapsedMs:)) ?? 0
             let perfTipOrigin: CGPoint? = {
                 guard controller.activePerfTipElapsedMs != nil,
                       let perfLine,
