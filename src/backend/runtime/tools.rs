@@ -2053,6 +2053,25 @@ impl WorkspaceTools {
         )
     }
 
+    /// Resolves one CPU profile frame to a verified source definition (#833).
+    /// Performs synchronous file/symbol I/O, so callers must invoke it off the
+    /// UI/Main thread.
+    pub fn debug_resolve_cpu_frame_source(
+        &self,
+        session_id: u64,
+        identity: Option<CpuFrameSourceIdentity>,
+        is_external_code: bool,
+        is_unresolved: bool,
+    ) -> CpuFrameSourceResolution {
+        let state = lock(&self.inner).debug.clone();
+        state.resolve_cpu_frame_source(
+            session_id,
+            identity,
+            is_external_code,
+            is_unresolved,
+        )
+    }
+
     /// Captures an on-demand managed heap snapshot for a debug session.
     pub fn debug_take_memory_snapshot(&self, session_id: u64) -> MemorySnapshotSummary {
         match self.trusted_debug_state("memory snapshot") {

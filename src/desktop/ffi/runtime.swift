@@ -1322,6 +1322,13 @@ public protocol WorkspaceToolsProtocol: AnyObject, Sendable {
     func debugResolveAdapter(bundledDebuggerDir: String?, bundledHotReloadDir: String?)  -> DebugAdapterResolution
     
     /**
+     * Resolves one CPU profile frame to a verified source definition (#833).
+     * Performs synchronous file/symbol I/O, so callers must invoke it off the
+     * UI/Main thread.
+     */
+    func debugResolveCpuFrameSource(sessionId: UInt64, identity: CpuFrameSourceIdentity?, isExternalCode: Bool, isUnresolved: Bool)  -> CpuFrameSourceResolution
+    
+    /**
      * Restarts a launched debug session using its original launch request.
      */
     func debugRestart(sessionId: UInt64)  -> DebugStartResult
@@ -2345,6 +2352,24 @@ open func debugResolveAdapter(bundledDebuggerDir: String?, bundledHotReloadDir: 
             self.uniffiCloneHandle(),
         FfiConverterOptionString.lower(bundledDebuggerDir),
         FfiConverterOptionString.lower(bundledHotReloadDir),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Resolves one CPU profile frame to a verified source definition (#833).
+     * Performs synchronous file/symbol I/O, so callers must invoke it off the
+     * UI/Main thread.
+     */
+open func debugResolveCpuFrameSource(sessionId: UInt64, identity: CpuFrameSourceIdentity?, isExternalCode: Bool, isUnresolved: Bool) -> CpuFrameSourceResolution  {
+    return try!  FfiConverterTypeCpuFrameSourceResolution_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_resolve_cpu_frame_source(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(sessionId),
+        FfiConverterOptionTypeCpuFrameSourceIdentity.lower(identity),
+        FfiConverterBool.lower(isExternalCode),
+        FfiConverterBool.lower(isUnresolved),uniffiCallStatus
     )
 })
 }
@@ -3496,6 +3521,210 @@ public func FfiConverterTypeBuildDiagnosticsUpdate_lift(_ buf: RustBuffer) throw
 
 
 /**
+ * Identity retained from EventPipe method/module metadata for resolving a
+ * CPU profile frame to its verified source definition (#833).
+ */
+public struct CpuFrameSourceIdentity: Equatable, Hashable {
+    public var moduleId: UInt64
+    public var methodToken: UInt32
+    public var methodSignature: String
+    public var moduleLoadGeneration: UInt64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(moduleId: UInt64, methodToken: UInt32, methodSignature: String, moduleLoadGeneration: UInt64) {
+        self.moduleId = moduleId
+        self.methodToken = methodToken
+        self.methodSignature = methodSignature
+        self.moduleLoadGeneration = moduleLoadGeneration
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension CpuFrameSourceIdentity: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCpuFrameSourceIdentity: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CpuFrameSourceIdentity {
+        return
+            try CpuFrameSourceIdentity(
+                moduleId: FfiConverterUInt64.read(from: &buf), 
+                methodToken: FfiConverterUInt32.read(from: &buf), 
+                methodSignature: FfiConverterString.read(from: &buf), 
+                moduleLoadGeneration: FfiConverterUInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: CpuFrameSourceIdentity, into buf: inout [UInt8]) {
+        FfiConverterUInt64.write(value.moduleId, into: &buf)
+        FfiConverterUInt32.write(value.methodToken, into: &buf)
+        FfiConverterString.write(value.methodSignature, into: &buf)
+        FfiConverterUInt64.write(value.moduleLoadGeneration, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCpuFrameSourceIdentity_lift(_ buf: RustBuffer) throws -> CpuFrameSourceIdentity {
+    return try FfiConverterTypeCpuFrameSourceIdentity.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeCpuFrameSourceIdentity_lower(_ value: CpuFrameSourceIdentity) -> RustBuffer {
+    return FfiConverterTypeCpuFrameSourceIdentity.lower(value)
+}
+
+
+/**
+ * Verified source definition for one CPU profile frame.
+ */
+public struct CpuFrameSourceLocation: Equatable, Hashable {
+    public var filePath: String
+    public var line: UInt32
+    public var column: UInt32?
+    public var moduleMvid: String
+    public var isAsyncStateMachine: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(filePath: String, line: UInt32, column: UInt32?, moduleMvid: String, isAsyncStateMachine: Bool) {
+        self.filePath = filePath
+        self.line = line
+        self.column = column
+        self.moduleMvid = moduleMvid
+        self.isAsyncStateMachine = isAsyncStateMachine
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension CpuFrameSourceLocation: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCpuFrameSourceLocation: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CpuFrameSourceLocation {
+        return
+            try CpuFrameSourceLocation(
+                filePath: FfiConverterString.read(from: &buf), 
+                line: FfiConverterUInt32.read(from: &buf), 
+                column: FfiConverterOptionUInt32.read(from: &buf), 
+                moduleMvid: FfiConverterString.read(from: &buf), 
+                isAsyncStateMachine: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: CpuFrameSourceLocation, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.filePath, into: &buf)
+        FfiConverterUInt32.write(value.line, into: &buf)
+        FfiConverterOptionUInt32.write(value.column, into: &buf)
+        FfiConverterString.write(value.moduleMvid, into: &buf)
+        FfiConverterBool.write(value.isAsyncStateMachine, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCpuFrameSourceLocation_lift(_ buf: RustBuffer) throws -> CpuFrameSourceLocation {
+    return try FfiConverterTypeCpuFrameSourceLocation.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeCpuFrameSourceLocation_lower(_ value: CpuFrameSourceLocation) -> RustBuffer {
+    return FfiConverterTypeCpuFrameSourceLocation.lower(value)
+}
+
+
+/**
+ * Result of resolving one CPU profile frame source off the UI thread.
+ */
+public struct CpuFrameSourceResolution: Equatable, Hashable {
+    public var sessionId: UInt64
+    public var resolved: Bool
+    public var location: CpuFrameSourceLocation?
+    public var unavailableReason: CpuFrameSourceUnavailableReason?
+    public var message: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(sessionId: UInt64, resolved: Bool, location: CpuFrameSourceLocation?, unavailableReason: CpuFrameSourceUnavailableReason?, message: String) {
+        self.sessionId = sessionId
+        self.resolved = resolved
+        self.location = location
+        self.unavailableReason = unavailableReason
+        self.message = message
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension CpuFrameSourceResolution: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCpuFrameSourceResolution: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CpuFrameSourceResolution {
+        return
+            try CpuFrameSourceResolution(
+                sessionId: FfiConverterUInt64.read(from: &buf), 
+                resolved: FfiConverterBool.read(from: &buf), 
+                location: FfiConverterOptionTypeCpuFrameSourceLocation.read(from: &buf), 
+                unavailableReason: FfiConverterOptionTypeCpuFrameSourceUnavailableReason.read(from: &buf), 
+                message: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: CpuFrameSourceResolution, into buf: inout [UInt8]) {
+        FfiConverterUInt64.write(value.sessionId, into: &buf)
+        FfiConverterBool.write(value.resolved, into: &buf)
+        FfiConverterOptionTypeCpuFrameSourceLocation.write(value.location, into: &buf)
+        FfiConverterOptionTypeCpuFrameSourceUnavailableReason.write(value.unavailableReason, into: &buf)
+        FfiConverterString.write(value.message, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCpuFrameSourceResolution_lift(_ buf: RustBuffer) throws -> CpuFrameSourceResolution {
+    return try FfiConverterTypeCpuFrameSourceResolution.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeCpuFrameSourceResolution_lower(_ value: CpuFrameSourceResolution) -> RustBuffer {
+    return FfiConverterTypeCpuFrameSourceResolution.lower(value)
+}
+
+
+/**
  * One node in the CPU profiler call tree.
  */
 public struct CpuProfileNode: Equatable, Hashable {
@@ -3510,11 +3739,12 @@ public struct CpuProfileNode: Equatable, Hashable {
     public var isUnresolved: Bool
     public var sourceFile: String?
     public var sourceLine: UInt32?
+    public var sourceIdentity: CpuFrameSourceIdentity?
     public var children: [CpuProfileNode]
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: String, functionName: String, moduleName: String, totalCpuMs: Double, totalCpuPercent: Double, selfCpuMs: Double, selfCpuPercent: Double, isExternalCode: Bool, isUnresolved: Bool, sourceFile: String?, sourceLine: UInt32?, children: [CpuProfileNode]) {
+    public init(id: String, functionName: String, moduleName: String, totalCpuMs: Double, totalCpuPercent: Double, selfCpuMs: Double, selfCpuPercent: Double, isExternalCode: Bool, isUnresolved: Bool, sourceFile: String?, sourceLine: UInt32?, sourceIdentity: CpuFrameSourceIdentity?, children: [CpuProfileNode]) {
         self.id = id
         self.functionName = functionName
         self.moduleName = moduleName
@@ -3526,6 +3756,7 @@ public struct CpuProfileNode: Equatable, Hashable {
         self.isUnresolved = isUnresolved
         self.sourceFile = sourceFile
         self.sourceLine = sourceLine
+        self.sourceIdentity = sourceIdentity
         self.children = children
     }
 
@@ -3556,6 +3787,7 @@ public struct FfiConverterTypeCpuProfileNode: FfiConverterRustBuffer {
                 isUnresolved: FfiConverterBool.read(from: &buf), 
                 sourceFile: FfiConverterOptionString.read(from: &buf), 
                 sourceLine: FfiConverterOptionUInt32.read(from: &buf), 
+                sourceIdentity: FfiConverterOptionTypeCpuFrameSourceIdentity.read(from: &buf), 
                 children: FfiConverterSequenceTypeCpuProfileNode.read(from: &buf)
         )
     }
@@ -3572,6 +3804,7 @@ public struct FfiConverterTypeCpuProfileNode: FfiConverterRustBuffer {
         FfiConverterBool.write(value.isUnresolved, into: &buf)
         FfiConverterOptionString.write(value.sourceFile, into: &buf)
         FfiConverterOptionUInt32.write(value.sourceLine, into: &buf)
+        FfiConverterOptionTypeCpuFrameSourceIdentity.write(value.sourceIdentity, into: &buf)
         FfiConverterSequenceTypeCpuProfileNode.write(value.children, into: &buf)
     }
 }
@@ -11477,6 +11710,145 @@ public func FfiConverterTypeBreakpointVerificationState_lift(_ buf: RustBuffer) 
 
 
 /**
+ * Explicit reason a CPU frame could not be resolved to a source location.
+ */
+
+public enum CpuFrameSourceUnavailableReason: Equatable, Hashable {
+    
+    case externalCode
+    case unresolvedFrame
+    case missingIdentity
+    case sessionUnavailable
+    case moduleUnavailable
+    case moduleReloaded
+    case moduleIdentityMismatch
+    case pdbUnavailable
+    case pdbMismatch
+    case methodUnavailable
+    case ambiguousSource
+    case sourceFileUnavailable
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension CpuFrameSourceUnavailableReason: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCpuFrameSourceUnavailableReason: FfiConverterRustBuffer {
+    typealias SwiftType = CpuFrameSourceUnavailableReason
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CpuFrameSourceUnavailableReason {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .externalCode
+        
+        case 2: return .unresolvedFrame
+        
+        case 3: return .missingIdentity
+        
+        case 4: return .sessionUnavailable
+        
+        case 5: return .moduleUnavailable
+        
+        case 6: return .moduleReloaded
+        
+        case 7: return .moduleIdentityMismatch
+        
+        case 8: return .pdbUnavailable
+        
+        case 9: return .pdbMismatch
+        
+        case 10: return .methodUnavailable
+        
+        case 11: return .ambiguousSource
+        
+        case 12: return .sourceFileUnavailable
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: CpuFrameSourceUnavailableReason, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .externalCode:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .unresolvedFrame:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .missingIdentity:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .sessionUnavailable:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .moduleUnavailable:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .moduleReloaded:
+            writeInt(&buf, Int32(6))
+        
+        
+        case .moduleIdentityMismatch:
+            writeInt(&buf, Int32(7))
+        
+        
+        case .pdbUnavailable:
+            writeInt(&buf, Int32(8))
+        
+        
+        case .pdbMismatch:
+            writeInt(&buf, Int32(9))
+        
+        
+        case .methodUnavailable:
+            writeInt(&buf, Int32(10))
+        
+        
+        case .ambiguousSource:
+            writeInt(&buf, Int32(11))
+        
+        
+        case .sourceFileUnavailable:
+            writeInt(&buf, Int32(12))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCpuFrameSourceUnavailableReason_lift(_ buf: RustBuffer) throws -> CpuFrameSourceUnavailableReason {
+    return try FfiConverterTypeCpuFrameSourceUnavailableReason.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeCpuFrameSourceUnavailableReason_lower(_ value: CpuFrameSourceUnavailableReason) -> RustBuffer {
+    return FfiConverterTypeCpuFrameSourceUnavailableReason.lower(value)
+}
+
+
+
+/**
  * Category of one Debug Console line (#824).
  */
 
@@ -14469,6 +14841,54 @@ fileprivate struct FfiConverterOptionString: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeCpuFrameSourceIdentity: FfiConverterRustBuffer {
+    typealias SwiftType = CpuFrameSourceIdentity?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeCpuFrameSourceIdentity.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeCpuFrameSourceIdentity.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeCpuFrameSourceLocation: FfiConverterRustBuffer {
+    typealias SwiftType = CpuFrameSourceLocation?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeCpuFrameSourceLocation.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeCpuFrameSourceLocation.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeDebugEvaluateResult: FfiConverterRustBuffer {
     typealias SwiftType = DebugEvaluateResult?
 
@@ -14845,6 +15265,30 @@ fileprivate struct FfiConverterOptionTypeTestRunSnapshot: FfiConverterRustBuffer
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeTestRunSnapshot.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeCpuFrameSourceUnavailableReason: FfiConverterRustBuffer {
+    typealias SwiftType = CpuFrameSourceUnavailableReason?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeCpuFrameSourceUnavailableReason.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeCpuFrameSourceUnavailableReason.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }

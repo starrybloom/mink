@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use mink_runtime::debug::model::{
-    DebugAttachRequest, DebugEnvVar, DebugLaunchRequest, DebugStopReason,
-    ExceptionCapabilities, FunctionBreakpointSpec, SourceBreakpointSpec,
+    CpuFrameSourceUnavailableReason, DebugAttachRequest, DebugEnvVar, DebugLaunchRequest,
+    DebugStopReason, ExceptionCapabilities, FunctionBreakpointSpec, SourceBreakpointSpec,
 };
 use mink_runtime::tools::WorkspaceTools;
 
@@ -244,6 +244,17 @@ fn debug_persistence_surfaces_work_while_restricted_and_round_trip() {
     let profile = tools.debug_get_cpu_profile(42, None, None, true, false);
     assert_eq!(profile.session_id, 42);
     assert!(!profile.is_recording);
+    let stale_resolution = tools.debug_resolve_cpu_frame_source(999, None, false, false);
+    assert!(!stale_resolution.resolved);
+    assert_eq!(
+        stale_resolution.unavailable_reason,
+        Some(CpuFrameSourceUnavailableReason::SessionUnavailable)
+    );
+    let stale_session_resolution = tools.debug_resolve_cpu_frame_source(42, None, false, false);
+    assert_eq!(
+        stale_session_resolution.unavailable_reason,
+        Some(CpuFrameSourceUnavailableReason::SessionUnavailable)
+    );
 
     let missing = tools.debug_restart(12345);
     assert!(!missing.started);
