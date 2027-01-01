@@ -467,6 +467,8 @@ struct PaletteContrastTests {
             (MinkPalette.onSelectedSecondary, MinkPalette.selection, .darkAqua),
             (MinkPalette.canvas, MinkPalette.breakpointFill, .aqua),
             (MinkPalette.canvas, MinkPalette.breakpointFill, .darkAqua),
+            (MinkPalette.type, MinkPalette.popoverSurface, .aqua),
+            (MinkPalette.type, MinkPalette.popoverSurface, .darkAqua),
             (MinkPalette.dialogDestructiveText, MinkPalette.dialogDestructiveButtonFill, .aqua),
             (MinkPalette.dialogDestructiveText, MinkPalette.dialogDestructiveButtonFill, .darkAqua),
             (MinkPalette.popoverTextPrimary, MinkPalette.popoverSurface, .aqua),

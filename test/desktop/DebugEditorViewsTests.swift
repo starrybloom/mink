@@ -496,7 +496,14 @@ struct DebugEditorViewsTests {
 
     @Test("DataTip popover supports pin, watch, cycle-safe expansion, and inline editing checks")
     func dataTipPopoverActionsAndCycleSafety() {
-        let (controller, backend) = makePausedController()
+        let editLocal = DebugVariableNode(
+            id: "local-order",
+            name: "order",
+            value: "Order { Id = 42, Total = 199.95 }",
+            typeName: "SampleApp.Order",
+            canSetValue: true
+        )
+        let (controller, backend) = makePausedController(locals: [editLocal])
         let evalResult = DebugEvaluateResult(
             sessionID: 1,
             stopGeneration: 1,
@@ -522,9 +529,51 @@ struct DebugEditorViewsTests {
         #expect(controller.activeHoverDataTip == evalResult)
         #expect(DebugDataTipHelpers.canEditValue(controller: controller, result: evalResult))
 
-        // Cycle detection
+        // Cycle detection and non-blocking possible-cycle warning for rising references (#865)
         #expect(DebugCompactVariableTreeHelpers.isCyclic(reference: 700, ancestors: [700]))
         #expect(!DebugCompactVariableTreeHelpers.isCyclic(reference: 701, ancestors: [700]))
+        let ancestor = DebugVariableAncestorIdentity(typeName: "SampleApp.Order", value: "Order { Id = 42 }")
+        let risingRefChild = DebugVariableNode(
+            id: "next-18",
+            name: "Next",
+            value: "Order { Id = 42 }",
+            typeName: "SampleApp.Order",
+            variablesReference: 18,
+            hasChildren: true
+        )
+        #expect(!DebugCompactVariableTreeHelpers.isCyclic(reference: 18, ancestors: [15]))
+        #expect(DebugCompactVariableTreeHelpers.isPossibleCycle(node: risingRefChild, ancestors: [ancestor]))
+        #expect(DebugCompactVariableTreeHelpers.canExpand(
+            node: risingRefChild, depth: 1, maxDepth: DebugCompactVariableTreeHelpers.maxExpansionDepth, ancestors: [15]
+        ))
+        #expect(!DebugCompactVariableTreeHelpers.canExpand(
+            node: risingRefChild, depth: 10, maxDepth: DebugCompactVariableTreeHelpers.maxExpansionDepth, ancestors: [15]
+        ))
+        let equalSibling = DebugVariableNode(
+            id: "sibling",
+            name: "Other",
+            value: "Order { Id = 42 }",
+            typeName: "SampleApp.Order",
+            variablesReference: 19,
+            hasChildren: true
+        )
+        #expect(!DebugCompactVariableTreeHelpers.isPossibleCycle(node: equalSibling, ancestors: []))
+
+        // Root Set Value only for a current top-level local or argument, never members/computed expressions.
+        #expect(DebugDataTipHelpers.canEditValue(controller: controller, result: evalResult))
+        let memberResult = DebugEvaluateResult(
+            sessionID: 1, stopGeneration: 1, frameID: 100,
+            expression: "order.Total", value: "199.95", typeName: "decimal"
+        )
+        let computedResult = DebugEvaluateResult(
+            sessionID: 1, stopGeneration: 1, frameID: 100,
+            expression: "x + paramValue", value: "3", typeName: "int"
+        )
+        #expect(!DebugDataTipHelpers.canEditValue(controller: controller, result: memberResult))
+        #expect(!DebugDataTipHelpers.canEditValue(controller: controller, result: computedResult))
+        #expect(DebugDataTipHelpers.isEditableTopLevelExpression("order", locals: [editLocal]))
+        #expect(!DebugDataTipHelpers.isEditableTopLevelExpression("order.Total", locals: [editLocal]))
+        #expect(!DebugDataTipHelpers.isEditableTopLevelExpression("x + paramValue", locals: [editLocal]))
 
         // Pin to source & add watch
         controller.pinDataTip(filePath: "/workspace/OrderService.cs", line: 42, expression: evalResult.expression)
