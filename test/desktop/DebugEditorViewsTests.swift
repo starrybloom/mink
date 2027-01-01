@@ -779,6 +779,68 @@ struct DebugEditorViewsTests {
         #expect(abs(updated.offsetY) < 1.5)
     }
 
+    @Test("CodeLens spacing refreshes debug line geometry so PerfTip and inline values stay on their lines (#994)")
+    func codeLensSpacingRefreshesDebugGeometry() async throws {
+        _ = NSApplication.shared
+        let file = "/ws/CodeLensTest.cs"
+        let text = """
+        using System;
+        // class lens
+        class Foo
+        {
+            // method lens
+            public void Greet(int i)
+            {
+                Console.WriteLine(i);
+            }
+        }
+        """
+        let ns = text as NSString
+        let starts = DocumentEditorText.lineStarts(in: ns)
+        let sessionSnapshot = Self.makeSession(stage: .paused, currentFile: file, currentLine: 6)
+        let frame = Self.makeFrame(frameID: 100, file: file, line: 6)
+        let locals = [DebugVariableNode(id: "i", name: "i", value: "12", typeName: "int")]
+        let (controller, _) = makePausedController(session: sessionSnapshot, frames: [frame], locals: locals)
+        let hosted = hostEditorForTest(filePath: file, text: text, controller: controller, cursorLine: 6)
+        defer {
+            hosted.coordinator.dismantle(scrollView: hosted.scrollView)
+            hosted.window.close()
+        }
+        hosted.geometry.isOverlayShown = true
+        let beforeY = try #require(hosted.geometry.lineYPosition(6))
+        let beforeRevision = hosted.geometry.revision
+        let lm = try #require(hosted.session.textView.layoutManager)
+        let editorLM = try #require(lm as? DocumentEditorLayoutManager)
+
+        // Two CodeLens rows above line 6 add 42 pt of paragraph spacing.
+        editorLM.setLensSpacing(at: [starts[2], starts[5]], height: 21)
+        for _ in 0..<8 { await Task.yield() }
+
+        let afterY = try #require(hosted.geometry.lineYPosition(6))
+        #expect(afterY >= beforeY + 40)
+        #expect(hosted.geometry.revision > beforeRevision)
+        let origin = hosted.session.textView.textContainerOrigin
+        let glyphIndex = lm.glyphIndexForCharacter(at: starts[5])
+        let glyphRect = lm.boundingRect(
+            forGlyphRange: NSRange(location: glyphIndex, length: 1),
+            in: hosted.session.textView.textContainer!
+        )
+        let expectedY = hosted.session.textView.convert(
+            CGRect(x: 0, y: origin.y + glyphRect.minY, width: 1, height: glyphRect.height),
+            to: hosted.scrollView
+        ).minY
+        #expect(abs(afterY - expectedY) < 0.5)
+
+        let inline = DebugInlineValuesResolver.resolve(
+            sourceText: text,
+            lineStarts: starts,
+            pausedLine: 6,
+            locals: locals,
+            autos: []
+        )
+        #expect(inline[6]?.formattedText == "i: 12")
+    }
+
     // MARK: - 9. AI Context Preview & Agent Context Host (#142)
 
     @Test("AI Context Preview classifies origin, toggles opt-in locals, disables send when stale or unconfigured, and hands off cleanly")

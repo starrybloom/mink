@@ -135,6 +135,8 @@ enum DiagnosticSpellingUnderlineGeometry {
 final class DocumentEditorLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
     private var lensStarts = Set<Int>()
     private var lensHeight: CGFloat = 0
+    /// Invoked after CodeLens spacing changes layout geometry (#994).
+    var onLensSpacingChange: (() -> Void)?
     private(set) var editorScale: CGFloat = 1
     /// Character range rendered with a crisp straight link underline during ⌘+Hover (`yoJCC`/`u2JzuI`).
     var straightUnderlineRange: NSRange?
@@ -173,6 +175,7 @@ final class DocumentEditorLayoutManager: NSLayoutManager, NSLayoutManagerDelegat
         delegate = self
         invalidateLayout(forCharacterRange: NSRange(location: 0, length: textStorage?.length ?? 0),
                          actualCharacterRange: nil)
+        onLensSpacingChange?()
     }
 
     func setDiffLineHighlights(

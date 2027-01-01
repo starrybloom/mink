@@ -3190,6 +3190,11 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         let textView = newSession.textView
         textView.userInterfaceLayoutDirection = .leftToRight
         textView.delegate = self
+        if let layoutManager = textView.layoutManager as? DocumentEditorLayoutManager {
+            layoutManager.onLensSpacingChange = { [weak self] in
+                MainActor.assumeIsolated { self?.layoutDidChange() }
+            }
+        }
         textView.onFocusGained = { [weak self] in
             self?.textViewDidBecomeFirstResponder()
         }
@@ -3312,6 +3317,7 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         if oldTextView.delegate === self {
             oldTextView.delegate = nil
         }
+        (oldTextView.layoutManager as? DocumentEditorLayoutManager)?.onLensSpacingChange = nil
         oldTextView.onFocusGained = nil
         oldTextView.onAssistanceKey = nil
         oldTextView.onAssistanceHoverPoint = nil
@@ -3356,6 +3362,7 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
             if textView.delegate === self {
                 textView.delegate = nil
             }
+            (textView.layoutManager as? DocumentEditorLayoutManager)?.onLensSpacingChange = nil
             textView.onFocusGained = nil
             textView.onAssistanceKey = nil
             textView.onAssistanceHoverPoint = nil
