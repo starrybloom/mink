@@ -37,6 +37,8 @@ public final class DebugController {
     @ObservationIgnored public var onRequestStartDebugging: ((Bool) -> Void)?
     @ObservationIgnored public var onResolveLaunchProgramPath: ((DebugLaunchRequest) -> String?)?
     @ObservationIgnored public var onRunStateChanged: ((DebugSessionStage?) -> Void)?
+    /// Nil permits disk fallback; an open empty buffer must return an empty string.
+    @ObservationIgnored public var sourceTextForFile: (@MainActor (String) -> String?)?
 
     // MARK: - Preferences mirrored from DesktopPreferences
 
@@ -1975,12 +1977,14 @@ public final class DebugController {
         variableExpansionErrors.removeAll()
         setVariableError = nil
         let frame = callStack.first { $0.frameID == frameID }
-        let file = frame?.sourceFile ?? session.currentFile
-        let line = frame?.sourceLine ?? session.currentLine
+        let file = frame == nil ? session.currentFile : frame?.sourceFile
+        let line = frame == nil ? session.currentLine : frame?.sourceLine
+        let sourceText = frameID == nil ? nil : file.flatMap { sourceTextForFile?($0) }
         typealias Inspection = (DebugVariablesSnapshot?, [DebugWatchEntry], [PinnedDataTipRecord])
         let fetch: @Sendable () -> Inspection = {
             let variables = frameID.flatMap {
-                backend.getVariables(sessionID: sessionID, stopGeneration: stop, frameID: $0, sourceFile: file, pausedLine: line)
+                backend.getVariables(sessionID: sessionID, stopGeneration: stop, frameID: $0,
+                                     sourceFile: file, pausedLine: line, sourceText: sourceText)
             }
             let watches = backend.listWatches(sessionID: sessionID, stopGeneration: stop, frameID: frameID)
             let pinned = backend.listPinnedDatatips(sessionID: sessionID, stopGeneration: stop, frameID: frameID, currentFile: nil)
