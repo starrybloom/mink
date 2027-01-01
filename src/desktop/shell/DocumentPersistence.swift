@@ -52,7 +52,7 @@ extension DesktopShellState {
             try writer(bytes, target, disk?.data)
             return file
         }.value
-        guard let live = model.documents[snapshot.id], live.fileURL == snapshot.fileURL,
+        guard !Task.isCancelled, let live = model.documents[snapshot.id], live.fileURL == snapshot.fileURL,
               live.baseline == baseline else { return false }
         installRevision(saved, in: live, target: target, reload: false)
         await model.recoveryDidSave(snapshot, live: model.documents[live.id])
@@ -77,6 +77,7 @@ extension DesktopShellState {
         document.isDirty = document.editableText?.utf8.elementsEqual(file.text.utf8) != true
         document.codeLines = []
         workbenchViewModel.updateFile(document, reloaded: reload)
+        configureStandaloneLsp(for: document)
     }
 
     /// Watch only the visible file. Switching tabs checks for changes made while hidden.

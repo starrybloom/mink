@@ -747,7 +747,9 @@ public final class ReferencesController {
             return
         }
         let language = model.effectiveLanguage(for: document)
-        if let session = model.languageWorkspace?.managedSession(for: language) {
+        if let workspace = model.languageWorkspace,
+           workspace.version(for: query.path, language: language) != nil,
+           let session = workspace.managedSession(for: document) {
             activeBackend = SessionReferenceSearchBackend(session: session)
         } else {
             activeBackend = nil
