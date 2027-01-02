@@ -236,6 +236,11 @@ public struct DebugCallStackView: View {
         return DebugCallStackSupport.focusedRowID(explicit: keyboardRowID, selected: selected?.id, rows: items.map(\.id))
     }
 
+    private func shown(_ item: DebugCallStackSupport.CallStackDisplayItem) -> DebugCallStackSupport.CallStackDisplayItem {
+        guard case .frame(let frame, let indicator) = item else { return item }
+        return .frame(controller.shown(frame), indicator: indicator)
+    }
+
     private var focusedItem: DebugCallStackSupport.CallStackDisplayItem? {
         displayItems.first { $0.id == focusedRowID }
     }
@@ -250,9 +255,9 @@ public struct DebugCallStackView: View {
 
     private func copyAllFrames() {
         DebugCallStackSupport.copyAllFramesToPasteboard(
-            frames: controller.callStack,
-            activeFrame: controller.activeExecutionFrame,
-            selectedCallerFrame: controller.selectedCallerFrame,
+            frames: controller.callStack.map { controller.shown($0) },
+            activeFrame: controller.shownExecutionFrame,
+            selectedCallerFrame: controller.shownCallerFrame,
             showExternalCode: controller.showExternalCode
         )
     }
@@ -296,7 +301,7 @@ public struct DebugCallStackView: View {
                         }
                         .onCopyCommand {
                             guard let focusedItem else { return [] }
-                            return [NSItemProvider(object: DebugCallStackSupport.copyText(for: focusedItem) as NSString)]
+                            return [NSItemProvider(object: DebugCallStackSupport.copyText(for: shown(focusedItem)) as NSString)]
                         }
                     }
                     // Frame IDs last for one stop, so focus returns to the selection when the list changes.
@@ -454,7 +459,7 @@ public struct DebugCallStackView: View {
     ) -> some View {
         let isSelected = controller.selectedFrameID == frame.frameID
         let isHovered = hoveredItemID == frame.id
-        let locationText = DebugCallStackSupport.sourceLocationLabel(for: frame)
+        let locationText = DebugCallStackSupport.sourceLocationLabel(for: controller.shown(frame))
         let hasSource = frame.hasSource && frame.sourceFile != nil
 
         return frameCells(frame, indicator: indicator, isSelected: isSelected, locationText: locationText, hasSource: hasSource)
@@ -488,7 +493,7 @@ public struct DebugCallStackView: View {
             controller.selectFrame(frame.frameID, navigateToSource: true)
         }
         .accessibilityAction(named: "Copy Frame") {
-            DebugVariableTreeSupport.copyToPasteboard(DebugCallStackSupport.formattedCopyLine(for: frame))
+            DebugVariableTreeSupport.copyToPasteboard(DebugCallStackSupport.formattedCopyLine(for: controller.shown(frame)))
         }
         .accessibilityAction(named: "Copy All Frames") { copyAllFrames() }
         .accessibilityIdentifier("debug.callStack.frame.\(frame.frameID)")
@@ -625,9 +630,7 @@ public struct DebugCallStackView: View {
         }
 
         Button("Go to Source Code") {
-            if let file = frame.sourceFile, let line = frame.sourceLine {
-                controller.onOpenLocation?(file, line, frame.sourceColumn)
-            }
+            controller.openSource(of: frame)
         }
         .disabled(!canOpenSource)
 
@@ -656,7 +659,7 @@ public struct DebugCallStackView: View {
 
         Button("Copy") {
             DebugVariableTreeSupport.copyToPasteboard(
-                DebugCallStackSupport.formattedCopyLine(for: frame)
+                DebugCallStackSupport.formattedCopyLine(for: controller.shown(frame))
             )
         }
         .keyboardShortcut("c", modifiers: .command)

@@ -440,11 +440,19 @@ public final class DebugController {
         }
     }
 
-    private func shown(_ frame: DebugStackFrame) -> DebugStackFrame {
+    /// `frame` with its line placed in the editor buffer, for display. Requests
+    /// to the debugger keep the frame's own line.
+    public func shown(_ frame: DebugStackFrame) -> DebugStackFrame {
         guard let file = frame.sourceFile, let line = frame.sourceLine else { return frame }
         var copy = frame
         copy.sourceLine = editorLine(line, in: file)
         return copy
+    }
+
+    /// Opens the source of `frame` at its editor line.
+    public func openSource(of frame: DebugStackFrame) {
+        guard let file = frame.sourceFile, let line = frame.sourceLine else { return }
+        openRunningLine(line, in: file, column: frame.sourceColumn)
     }
 
     /// `activeExecutionFrame` with its line placed in the editor buffer.

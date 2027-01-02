@@ -7102,6 +7102,12 @@ struct DebugSessionCacheTests {
         opened.removeAll()
         controller.showNextStatement()
         #expect(opened == [30])
+        // Call Stack rows and their Go to Source use it too (#1123).
+        let row = controller.callStack.map(controller.shown).first
+        #expect(row.map(DebugCallStackSupport.sourceLocationLabel(for:)) == "OrderService.cs:30")
+        opened.removeAll()
+        controller.callStack.first.map(controller.openSource(of:))
+        #expect(opened == [30])
     }
 
     @Test("Editor lines are mapped off the main thread, and the stop opens at the mapped line")
