@@ -1736,6 +1736,9 @@ public final class DebugController {
                     queryConsoleFromBackend: false,
                     refreshDiagnostics: false
                 )
+                // Rust records "Debug session started" before it announces the
+                // session, so the live backend drops that batch (#1061).
+                controller.refreshTimeline()
             }
             controller.notifyRunStateIfChanged()
         }
