@@ -254,7 +254,7 @@ fn hanging_probe_is_killed_at_timeout() {
 }
 
 #[test]
-fn hot_reload_dir_prefers_bundled_and_requires_both_dlls() {
+fn hot_reload_dir_prefers_bundled_and_requires_delta_dll() {
     let temp = TempDir::new("hotreload");
     let bundled = temp.path().join("bundled-hot-reload");
     let exe_dir = temp.path().join("exe");
@@ -270,7 +270,16 @@ fn hot_reload_dir_prefers_bundled_and_requires_both_dlls() {
         executable_dir: Some(exe_dir.clone()),
         ..Default::default()
     };
-    assert_eq!(resolve_hot_reload_dir_in(&paths), Some(bundled));
+    assert_eq!(resolve_hot_reload_dir_in(&paths), Some(bundled.clone()));
+
+    // The startup hook DLL is no longer required; the delta helper is enough.
+    let delta_only = temp.path().join("delta-only");
+    make_hot_reload_dir(&delta_only, false, true);
+    let paths = ResolverPaths {
+        bundled_hot_reload_dir: Some(delta_only.clone()),
+        ..Default::default()
+    };
+    assert_eq!(resolve_hot_reload_dir_in(&paths), Some(delta_only));
 
     // Bundled directory missing the delta DLL falls through to executable-relative.
     let incomplete = temp.path().join("incomplete");

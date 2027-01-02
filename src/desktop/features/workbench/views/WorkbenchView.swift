@@ -343,7 +343,8 @@ public struct WorkbenchView: View {
         }
         let bannerLayout = WorkbenchEditorBannerLayout(
             showsHistoricalBanner: hasDisplayedDocument && viewModel.debugController.isHistoricalMode,
-            showsAttachedNotice: hasDisplayedDocument && attachedDebugSession != nil
+            showsAttachedNotice: hasDisplayedDocument && attachedDebugSession != nil,
+            showsHotReloadNotice: hasDisplayedDocument && viewModel.debugController.showsAppliedWhilePausedNotice
         )
         let editorTop = bannerTop + bannerLayout.totalHeight
         let availableEditorAndPanelHeight = max(0, contentBottom - editorTop)
@@ -584,6 +585,14 @@ public struct WorkbenchView: View {
                             .offset(
                                 x: centralX,
                                 y: bannerTop + (bannerLayout.attachedNoticeOffsetY ?? 0)
+                            )
+                    }
+                    if bannerLayout.showsHotReloadNotice {
+                        DebugHotReloadPausedNoticeView(controller: viewModel.debugController)
+                            .frame(width: editorColumnWidth, height: WorkbenchEditorBannerLayout.hotReloadNoticeHeight)
+                            .offset(
+                                x: centralX,
+                                y: bannerTop + (bannerLayout.hotReloadNoticeOffsetY ?? 0)
                             )
                     }
                 } else {
@@ -1195,11 +1204,6 @@ public struct WorkbenchView: View {
             .onExitCommand { controller.dismissQuickWatch() }
             .accessibilityElement(children: .contain)
             .accessibilityAddTraits(.isModal)
-        }
-        if controller.showsPausedHotReloadNotice {
-            DebugHotReloadPausedNoticeView(controller: controller)
-                .padding(.top, 190)
-                .frame(width: width, height: height, alignment: .top)
         }
         if controller.pendingRudeEditResult != nil {
             DebugHotReloadRudeEditSheetView(

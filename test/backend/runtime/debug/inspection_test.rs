@@ -590,6 +590,26 @@ fn fetch_call_stack_counts_each_external_run_and_all_external_stacks() {
 }
 
 #[test]
+fn fetch_call_stack_lists_the_outdated_frame_under_just_my_code() {
+    let workspace = temp_dir("callstack-outdated");
+    let mock = MockDapInspector::new(3);
+    mock.set_stack_trace(
+        1,
+        vec![
+            raw_frame(1, "[Outdated Code] App.dll!Greeter.Say()", None, None, None, None),
+            raw_frame(2, "System.A()", None, None, Some("System"), None),
+        ],
+    );
+    let frames = fetch_call_stack(1, 3, 1, &workspace, true, false, &mock).unwrap();
+    assert_eq!(frames.len(), 2);
+    assert_eq!(frames[0].frame_id, 1);
+    assert!(!frames[0].is_external_code);
+    assert!(!frames[0].has_source);
+    assert!(frames[0].source_line.is_none());
+    assert_eq!(frames[1].method_signature, "[External Code]");
+}
+
+#[test]
 fn fetch_call_stack_discards_stale_response() {
     let workspace = temp_dir("callstack-stale");
     let program = write_file(&workspace, "Program.cs", "class Program {}");

@@ -21,7 +21,8 @@
 //     "assembly_name": "App",
 //     "metadata_delta_b64": "...",
 //     "il_delta_b64": "...",
-//     "pdb_delta_b64": "..."
+//     "pdb_delta_b64": "...",
+//     "line_updates_b64": "..."
 //   } ],
 //   "rude_edits": [ { "code": "ENC000x", "message": "...", "file": "...", "line": 1 } ],
 //   "error": null
@@ -40,6 +41,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Reflection;
 using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
 using System.Runtime.InteropServices;
 using System.Runtime.Loader;
@@ -205,6 +207,9 @@ internal sealed class AppliedDelta
 
     [JsonPropertyName("pdb_delta_b64")]
     public string PdbDeltaB64 { get; set; } = string.Empty;
+
+    [JsonPropertyName("line_updates_b64")]
+    public string LineUpdatesB64 { get; set; } = string.Empty;
 }
 
 internal sealed class RudeEdit
@@ -242,6 +247,162 @@ internal sealed class BaselineInfo
     public bool HasEntryPoint { get; init; }
     public int TargetFrameworkMajor { get; init; }
     public int TargetFrameworkMinor { get; init; }
+}
+
+internal sealed class BaselineDebugInfo : IDisposable
+{
+    private static readonly Guid LocalSlotMapKind = new("755f52a8-91c5-45be-b4b8-209571e552bd");
+    private static readonly Guid LambdaAndClosureMapKind = new("a643004c-0240-496f-a783-30d64f4979de");
+    private static readonly Guid StateMachineStateMapKind = new("8b78cd68-2ede-420b-980b-e15884b8aaa3");
+
+    private readonly FileStream? _pdbStream;
+    private readonly MetadataReaderProvider? _pdbProvider;
+    private readonly MetadataReader? _pdbReader;
+    private readonly FileStream? _peStream;
+    private readonly PEReader? _peReader;
+
+    private BaselineDebugInfo(
+        FileStream? pdbStream,
+        MetadataReaderProvider? pdbProvider,
+        MetadataReader? pdbReader,
+        FileStream? peStream,
+        PEReader? peReader)
+    {
+        _pdbStream = pdbStream;
+        _pdbProvider = pdbProvider;
+        _pdbReader = pdbReader;
+        _peStream = peStream;
+        _peReader = peReader;
+    }
+
+    public static BaselineDebugInfo Open(string assemblyPath)
+    {
+        FileStream? pdbStream = null;
+        MetadataReaderProvider? pdbProvider = null;
+        MetadataReader? pdbReader = null;
+        try
+        {
+            string pdbPath = Path.ChangeExtension(assemblyPath, ".pdb");
+            if (File.Exists(pdbPath))
+            {
+                pdbStream = File.OpenRead(pdbPath);
+                pdbProvider = MetadataReaderProvider.FromPortablePdbStream(pdbStream);
+                pdbReader = pdbProvider.GetMetadataReader();
+            }
+        }
+        catch
+        {
+            pdbProvider?.Dispose();
+            pdbStream?.Dispose();
+            pdbProvider = null;
+            pdbStream = null;
+            pdbReader = null;
+        }
+
+        FileStream? peStream = null;
+        PEReader? peReader = null;
+        try
+        {
+            peStream = File.OpenRead(assemblyPath);
+            peReader = new PEReader(peStream);
+        }
+        catch
+        {
+            peReader?.Dispose();
+            peStream?.Dispose();
+            peReader = null;
+            peStream = null;
+        }
+        return new BaselineDebugInfo(pdbStream, pdbProvider, pdbReader, peStream, peReader);
+    }
+
+    public bool HasPortablePdb => _pdbReader is not null;
+
+    public EditAndContinueMethodDebugInformation GetDebugInfo(MethodDefinitionHandle methodHandle)
+    {
+        if (_pdbReader is not { } reader)
+        {
+            return EditAndContinueMethodDebugInformation.Create(default, default, default);
+        }
+        try
+        {
+            return EditAndContinueMethodDebugInformation.Create(
+                GetCdiBytes(reader, methodHandle, LocalSlotMapKind),
+                GetCdiBytes(reader, methodHandle, LambdaAndClosureMapKind),
+                GetCdiBytes(reader, methodHandle, StateMachineStateMapKind));
+        }
+        catch (InvalidDataException)
+        {
+            throw;
+        }
+        catch (Exception error) when (error is BadImageFormatException or ArgumentException or InvalidOperationException)
+        {
+            throw new InvalidDataException(
+                "Could not read baseline Edit and Continue debug information: " + error.Message,
+                error);
+        }
+    }
+
+    public StandaloneSignatureHandle GetLocalSignature(MethodDefinitionHandle methodHandle)
+    {
+        if (_pdbReader is { } reader)
+        {
+            try
+            {
+                return reader.GetMethodDebugInformation(methodHandle).LocalSignature;
+            }
+            catch (Exception error) when (error is BadImageFormatException or ArgumentException)
+            {
+                // Fall back to the PE method body below.
+            }
+        }
+        if (_peReader is { } peReader)
+        {
+            try
+            {
+                MetadataReader metadata = peReader.GetMetadataReader();
+                int row = MetadataTokens.GetRowNumber(methodHandle);
+                if (row > 0 && row <= metadata.MethodDefinitions.Count)
+                {
+                    MethodDefinition method = metadata.GetMethodDefinition(
+                        MetadataTokens.MethodDefinitionHandle(row));
+                    if (method.RelativeVirtualAddress != 0)
+                    {
+                        return peReader.GetMethodBody(method.RelativeVirtualAddress).LocalSignature;
+                    }
+                }
+            }
+            catch (Exception error) when (error is BadImageFormatException or ArgumentException)
+            {
+                // Compiler-generated methods may not have a body or local signature.
+            }
+        }
+        return default;
+    }
+
+    private static ImmutableArray<byte> GetCdiBytes(
+        MetadataReader reader,
+        MethodDefinitionHandle methodHandle,
+        Guid kind)
+    {
+        foreach (CustomDebugInformationHandle handle in reader.GetCustomDebugInformation(methodHandle))
+        {
+            CustomDebugInformation information = reader.GetCustomDebugInformation(handle);
+            if (reader.GetGuid(information.Kind) == kind)
+            {
+                return ImmutableArray.Create(reader.GetBlobBytes(information.Value));
+            }
+        }
+        return default;
+    }
+
+    public void Dispose()
+    {
+        _pdbProvider?.Dispose();
+        _pdbStream?.Dispose();
+        _peReader?.Dispose();
+        _peStream?.Dispose();
+    }
 }
 
 internal sealed class DeltaEngine
@@ -369,13 +530,14 @@ internal sealed class DeltaEngine
                 "Baseline sources failed to compile: " + baselineErrors[0].Message);
         }
 
+        using BaselineDebugInfo baselineDebugInfo = BaselineDebugInfo.Open(request.BaselineAssemblyPath);
         using ModuleMetadata module = ModuleMetadata.CreateFromFile(request.BaselineAssemblyPath);
         EmitBaseline baseline = EmitBaseline.CreateInitialBaseline(
             previousCompilation,
             module,
-            debugInformationProvider: static _ => default,
-            localSignatureProvider: static _ => default,
-            hasPortableDebugInformation: true);
+            debugInformationProvider: baselineDebugInfo.GetDebugInfo,
+            localSignatureProvider: baselineDebugInfo.GetLocalSignature,
+            hasPortableDebugInformation: baselineDebugInfo.HasPortablePdb);
 
         foreach (List<SourceFile> step in request.History ?? new List<List<SourceFile>>())
         {
@@ -387,7 +549,7 @@ internal sealed class DeltaEngine
             var replayEdits = new List<SemanticEdit>();
             var replayRudeEdits = new List<RudeEdit>();
             CompareModels(
-                BuildModel(previousCompilation), BuildModel(applied), replayEdits, replayRudeEdits);
+                BuildModel(previousCompilation), BuildModel(applied), replayEdits, replayRudeEdits, null);
             if (replayRudeEdits.Count > 0)
             {
                 return DeltaResponse.Failure("Could not replay an applied generation.");
@@ -430,66 +592,76 @@ internal sealed class DeltaEngine
         var rudeEdits = new List<RudeEdit>();
         CompilationModel baselineModel = BuildModel(previousCompilation);
         CompilationModel updatedModel = BuildModel(updatedCompilation);
-        CompareModels(baselineModel, updatedModel, edits, rudeEdits);
+        var lineUpdates = new LineUpdateBuilder(request.BaselineAssemblyPath);
+        CompareModels(baselineModel, updatedModel, edits, rudeEdits, lineUpdates);
         if (rudeEdits.Count > 0)
         {
             return DeltaResponse.Reject(rudeEdits);
         }
-        if (edits.Count == 0)
+        if (edits.Count == 0 && !lineUpdates.HasUpdates)
         {
             return new DeltaResponse();
         }
 
-        using var metadataStream = new MemoryStream();
-        using var ilStream = new MemoryStream();
-        using var pdbStream = new MemoryStream();
-        EmitDifferenceResult result;
-        try
+        byte[] metadataBytes = Array.Empty<byte>();
+        byte[] ilBytes = Array.Empty<byte>();
+        byte[] pdbBytes = Array.Empty<byte>();
+        if (edits.Count > 0)
         {
-            result = updatedCompilation.EmitDifference(
-                baseline,
-                edits,
-                isAddedSymbol: static _ => false,
-                metadataStream,
-                ilStream,
-                pdbStream,
-                cancellationToken: default);
-        }
-        catch (Exception error)
-        {
-            return DeltaResponse.Reject(new List<RudeEdit>
+            using var metadataStream = new MemoryStream();
+            using var ilStream = new MemoryStream();
+            using var pdbStream = new MemoryStream();
+            EmitDifferenceResult result;
+            try
             {
-                new()
-                {
-                    Code = RudeUnsupported,
-                    Message = "Hot reload delta emission failed: " + error.Message,
-                    File = null,
-                    Line = null,
-                },
-            });
-        }
-        if (!result.Success)
-        {
-            var emitRudeEdits = new List<RudeEdit>();
-            foreach (Diagnostic diagnostic in result.Diagnostics)
-            {
-                SourceLocation location = DiagnosticLocation(diagnostic);
-                emitRudeEdits.Add(RudeEdit.Create(
-                    string.IsNullOrEmpty(diagnostic.Id) ? RudeUnsupported : diagnostic.Id,
-                    diagnostic.GetMessage(CultureInfo.InvariantCulture),
-                    location));
+                result = updatedCompilation.EmitDifference(
+                    baseline,
+                    edits,
+                    isAddedSymbol: static _ => false,
+                    metadataStream,
+                    ilStream,
+                    pdbStream,
+                    cancellationToken: default);
             }
-            if (emitRudeEdits.Count == 0)
+            catch (Exception error)
             {
-                emitRudeEdits.Add(new RudeEdit
+                return DeltaResponse.Reject(new List<RudeEdit>
                 {
-                    Code = RudeUnsupported,
-                    Message = "Hot reload delta emission rejected the edit.",
-                    File = null,
-                    Line = null,
+                    new()
+                    {
+                        Code = RudeUnsupported,
+                        Message = "Hot reload delta emission failed: " + error.Message,
+                        File = null,
+                        Line = null,
+                    },
                 });
             }
-            return DeltaResponse.Reject(emitRudeEdits);
+            if (!result.Success)
+            {
+                var emitRudeEdits = new List<RudeEdit>();
+                foreach (Diagnostic diagnostic in result.Diagnostics)
+                {
+                    SourceLocation location = DiagnosticLocation(diagnostic);
+                    emitRudeEdits.Add(RudeEdit.Create(
+                        string.IsNullOrEmpty(diagnostic.Id) ? RudeUnsupported : diagnostic.Id,
+                        diagnostic.GetMessage(CultureInfo.InvariantCulture),
+                        location));
+                }
+                if (emitRudeEdits.Count == 0)
+                {
+                    emitRudeEdits.Add(new RudeEdit
+                    {
+                        Code = RudeUnsupported,
+                        Message = "Hot reload delta emission rejected the edit.",
+                        File = null,
+                        Line = null,
+                    });
+                }
+                return DeltaResponse.Reject(emitRudeEdits);
+            }
+            metadataBytes = metadataStream.ToArray();
+            ilBytes = ilStream.ToArray();
+            pdbBytes = pdbStream.ToArray();
         }
 
         string assemblyName = string.IsNullOrWhiteSpace(request.AssemblyName)
@@ -503,9 +675,10 @@ internal sealed class DeltaEngine
                 {
                     ModuleId = info.ModuleVersionId.ToString("D"),
                     AssemblyName = assemblyName,
-                    MetadataDeltaB64 = Convert.ToBase64String(metadataStream.ToArray()),
-                    IlDeltaB64 = Convert.ToBase64String(ilStream.ToArray()),
-                    PdbDeltaB64 = Convert.ToBase64String(pdbStream.ToArray()),
+                    MetadataDeltaB64 = Convert.ToBase64String(metadataBytes),
+                    IlDeltaB64 = Convert.ToBase64String(ilBytes),
+                    PdbDeltaB64 = Convert.ToBase64String(pdbBytes),
+                    LineUpdatesB64 = lineUpdates.EncodeBase64(),
                 },
             },
         };
@@ -896,11 +1069,16 @@ internal sealed class DeltaEngine
     private sealed class MethodEntry
     {
         public required IMethodSymbol Symbol { get; init; }
+        public required SyntaxNode Declaration { get; init; }
         public required string Header { get; init; }
         public required string Attributes { get; init; }
         public required string Body { get; init; }
         public required SourceLocation Location { get; init; }
         public required string DisplayName { get; init; }
+        public required string? FilePath { get; init; }
+        public required List<int> TokenLines { get; init; }
+        public required int StartLine { get; init; }
+        public required int EndLine { get; init; }
     }
 
     private sealed class MemberEntry
@@ -1045,14 +1223,26 @@ internal sealed class DeltaEngine
             return;
         }
         string key = MethodKey(symbol);
+        SourceLocation location = LocationOf(decl);
+        List<int> tokenLines = decl
+            .DescendantTokens(descendIntoTrivia: false)
+            .Select(token => token.GetLocation().GetLineSpan().StartLinePosition.Line)
+            .ToList();
+        int startLine = tokenLines.Count > 0 ? tokenLines.Min() : (location.Line is int line ? line - 1 : 0);
+        int endLine = tokenLines.Count > 0 ? tokenLines.Max() : startLine;
         var entry = new MethodEntry
         {
             Symbol = symbol,
+            Declaration = decl,
             Header = MethodHeader(decl),
             Attributes = AttributesText(decl.AttributeLists),
             Body = MethodBody(decl),
-            Location = LocationOf(decl),
+            Location = location,
             DisplayName = MethodDisplayName(symbol),
+            FilePath = string.IsNullOrEmpty(location.File) ? null : NormalizePath(location.File),
+            TokenLines = tokenLines,
+            StartLine = startLine,
+            EndLine = endLine,
         };
         type.Methods[key] = entry;
         type.MemberOrder.Add("method:" + key);
@@ -1252,7 +1442,8 @@ internal sealed class DeltaEngine
         CompilationModel baseline,
         CompilationModel updated,
         List<SemanticEdit> edits,
-        List<RudeEdit> rudeEdits)
+        List<RudeEdit> rudeEdits,
+        LineUpdateBuilder? lineUpdates)
     {
         CompareGlobalStatements(baseline, updated, rudeEdits);
 
@@ -1270,7 +1461,7 @@ internal sealed class DeltaEngine
                 });
                 continue;
             }
-            CompareType(oldType, newType, edits, rudeEdits);
+            CompareType(oldType, newType, edits, rudeEdits, lineUpdates);
         }
         foreach (string key in updated.TypeOrder)
         {
@@ -1324,7 +1515,8 @@ internal sealed class DeltaEngine
         TypeEntry oldType,
         TypeEntry newType,
         List<SemanticEdit> edits,
-        List<RudeEdit> rudeEdits)
+        List<RudeEdit> rudeEdits,
+        LineUpdateBuilder? lineUpdates)
     {
         if (!oldType.Attributes.OrderBy(text => text, StringComparer.Ordinal)
             .SequenceEqual(newType.Attributes.OrderBy(text => text, StringComparer.Ordinal), StringComparer.Ordinal))
@@ -1350,7 +1542,7 @@ internal sealed class DeltaEngine
         }
 
         CompareMemberMaps(oldType, newType, rudeEdits);
-        CompareMethods(oldType, newType, edits, rudeEdits);
+        CompareMethods(oldType, newType, edits, rudeEdits, lineUpdates);
 
         if (oldType.MemberOrder.SequenceEqual(newType.MemberOrder, StringComparer.Ordinal))
         {
@@ -1368,6 +1560,27 @@ internal sealed class DeltaEngine
                 Line = newType.Location.Line,
             });
         }
+    }
+
+    private static int? ConstantLineOffset(List<int> oldLines, List<int> newLines)
+    {
+        if (oldLines.Count != newLines.Count)
+        {
+            return null;
+        }
+        if (oldLines.Count == 0)
+        {
+            return 0;
+        }
+        int offset = newLines[0] - oldLines[0];
+        for (int i = 1; i < oldLines.Count; i++)
+        {
+            if (newLines[i] - oldLines[i] != offset)
+            {
+                return null;
+            }
+        }
+        return offset;
     }
 
     private static void CompareMemberMaps(
@@ -1420,7 +1633,8 @@ internal sealed class DeltaEngine
         TypeEntry oldType,
         TypeEntry newType,
         List<SemanticEdit> edits,
-        List<RudeEdit> rudeEdits)
+        List<RudeEdit> rudeEdits,
+        LineUpdateBuilder? lineUpdates)
     {
         foreach (KeyValuePair<string, MethodEntry> pair in oldType.Methods)
         {
@@ -1460,15 +1674,30 @@ internal sealed class DeltaEngine
             }
             if (string.Equals(oldMethod.Body, newMethod.Body, StringComparison.Ordinal))
             {
-                continue;
+                bool sameFile = string.Equals(oldMethod.FilePath, newMethod.FilePath, StringComparison.Ordinal);
+                int? constantOffset = sameFile
+                    && oldMethod.TokenLines.Count == newMethod.TokenLines.Count
+                    ? ConstantLineOffset(oldMethod.TokenLines, newMethod.TokenLines)
+                    : null;
+                if (constantOffset is int offset)
+                {
+                    if (offset != 0
+                        && lineUpdates is not null
+                        && newMethod.FilePath is not null)
+                    {
+                        lineUpdates.AddShiftedBlock(
+                            newMethod.FilePath,
+                            oldMethod.StartLine,
+                            oldMethod.EndLine,
+                            oldMethod.StartLine + offset);
+                    }
+                    continue;
+                }
+                // Lines moved unevenly inside the method (for example a blank
+                // line or comment added): emit it in the delta so the new PDB has
+                // its sequence points even when the IL tokens are unchanged.
             }
-            edits.Add(new SemanticEdit(
-                SemanticEditKind.Update,
-                oldMethod.Symbol,
-                newMethod.Symbol,
-                syntaxMap: null,
-                runtimeRudeEdit: null,
-                instrumentation: default));
+            AddMethodUpdateEdit(edits, oldMethod, newMethod);
         }
         foreach (KeyValuePair<string, MethodEntry> pair in newType.Methods)
         {
@@ -1483,6 +1712,200 @@ internal sealed class DeltaEngine
                     Line = newMethod.Location.Line,
                 });
             }
+        }
+    }
+
+    private static void AddMethodUpdateEdit(
+        List<SemanticEdit> edits,
+        MethodEntry oldMethod,
+        MethodEntry newMethod)
+    {
+        Func<SyntaxNode, SyntaxNode?> syntaxMap = BuildSyntaxMap(
+            oldMethod.Declaration,
+            newMethod.Declaration);
+        edits.Add(new SemanticEdit(
+            SemanticEditKind.Update,
+            oldMethod.Symbol,
+            newMethod.Symbol,
+            syntaxMap,
+            runtimeRudeEdit: null,
+            instrumentation: default));
+    }
+
+    private static Func<SyntaxNode, SyntaxNode?> BuildSyntaxMap(
+        SyntaxNode oldDeclaration,
+        SyntaxNode newDeclaration)
+    {
+        var reverse = new Dictionary<SyntaxNode, SyntaxNode>();
+        MatchSyntaxTrees(oldDeclaration, newDeclaration, reverse);
+        return newNode => reverse.TryGetValue(newNode, out SyntaxNode? oldNode) ? oldNode : null;
+    }
+
+    private static void MatchSyntaxTrees(
+        SyntaxNode oldNode,
+        SyntaxNode newNode,
+        Dictionary<SyntaxNode, SyntaxNode> reverse)
+    {
+        if (oldNode.RawKind != newNode.RawKind)
+        {
+            return;
+        }
+        reverse[newNode] = oldNode;
+        List<SyntaxNode> oldChildren = oldNode.ChildNodes().ToList();
+        List<SyntaxNode> newChildren = newNode.ChildNodes().ToList();
+        if (oldChildren.Count == 0 || newChildren.Count == 0)
+        {
+            return;
+        }
+        int oldCount = oldChildren.Count;
+        int newCount = newChildren.Count;
+        var bonus = new int[oldCount, newCount];
+        for (int i = 0; i < oldCount; i++)
+        {
+            for (int j = 0; j < newCount; j++)
+            {
+                if (oldChildren[i].RawKind != newChildren[j].RawKind)
+                {
+                    continue;
+                }
+                bonus[i, j] = SyntaxFactory.AreEquivalent(oldChildren[i], newChildren[j], topLevel: false)
+                    ? 1000
+                    : 1;
+            }
+        }
+        var score = new int[oldCount + 1, newCount + 1];
+        for (int i = oldCount - 1; i >= 0; i--)
+        {
+            for (int j = newCount - 1; j >= 0; j--)
+            {
+                int best = Math.Max(score[i + 1, j], score[i, j + 1]);
+                if (bonus[i, j] > 0)
+                {
+                    best = Math.Max(best, bonus[i, j] + score[i + 1, j + 1]);
+                }
+                score[i, j] = best;
+            }
+        }
+        int oldIndex = 0;
+        int newIndex = 0;
+        while (oldIndex < oldCount && newIndex < newCount)
+        {
+            int pairBonus = bonus[oldIndex, newIndex];
+            if (pairBonus > 0 && score[oldIndex, newIndex] == pairBonus + score[oldIndex + 1, newIndex + 1])
+            {
+                MatchSyntaxTrees(oldChildren[oldIndex], newChildren[newIndex], reverse);
+                oldIndex++;
+                newIndex++;
+            }
+            else if (score[oldIndex + 1, newIndex] >= score[oldIndex, newIndex + 1])
+            {
+                oldIndex++;
+            }
+            else
+            {
+                newIndex++;
+            }
+        }
+    }
+
+    private sealed class LineUpdateBuilder
+    {
+        private sealed record LineBlock(int OldStart, int OldEnd, int NewStart);
+
+        private readonly Dictionary<string, string> _pdbPaths;
+        private readonly Dictionary<string, List<LineBlock>> _blocks = new(StringComparer.Ordinal);
+
+        public LineUpdateBuilder(string baselineAssemblyPath)
+        {
+            _pdbPaths = ReadPdbDocumentPaths(baselineAssemblyPath);
+        }
+
+        public bool HasUpdates => _blocks.Values.Any(blocks => blocks.Count > 0);
+
+        public void AddShiftedBlock(string normalizedPath, int oldStart, int oldEnd, int newStart)
+        {
+            if (oldEnd < oldStart)
+            {
+                return;
+            }
+            string path = _pdbPaths.TryGetValue(normalizedPath, out string? pdbPath)
+                ? pdbPath
+                : normalizedPath;
+            if (!_blocks.TryGetValue(path, out List<LineBlock>? blocks))
+            {
+                blocks = new List<LineBlock>();
+                _blocks[path] = blocks;
+            }
+            blocks.Add(new LineBlock(oldStart, oldEnd, newStart));
+        }
+
+        public string EncodeBase64()
+        {
+            using var stream = new MemoryStream();
+            using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
+            List<string> paths = _blocks.Keys
+                .Where(path => _blocks[path].Count > 0)
+                .OrderBy(path => path, StringComparer.Ordinal)
+                .ToList();
+            writer.Write((uint)paths.Count);
+            foreach (string path in paths)
+            {
+                byte[] pathBytes = Encoding.UTF8.GetBytes(path);
+                writer.Write((uint)pathBytes.Length);
+                writer.Write(pathBytes);
+                List<LineBlock> blocks = _blocks[path]
+                    .OrderBy(block => block.OldStart)
+                    .ToList();
+                var pairs = new List<(int NewLine, int OldLine)>(blocks.Count * 2);
+                foreach (LineBlock block in blocks)
+                {
+                    pairs.Add((block.NewStart, block.OldStart));
+                    // An equal pair ends the shifted block (oldEnd + 1 is the first
+                    // zero-based line after the block).
+                    int boundary = block.OldEnd + 1;
+                    pairs.Add((boundary, boundary));
+                }
+                writer.Write((uint)pairs.Count);
+                foreach ((int newLine, int oldLine) in pairs)
+                {
+                    writer.Write(newLine);
+                    writer.Write(oldLine);
+                }
+            }
+            writer.Flush();
+            return Convert.ToBase64String(stream.ToArray());
+        }
+
+        private static Dictionary<string, string> ReadPdbDocumentPaths(string assemblyPath)
+        {
+            var paths = new Dictionary<string, string>(StringComparer.Ordinal);
+            try
+            {
+                string pdbPath = Path.ChangeExtension(assemblyPath, ".pdb");
+                if (!File.Exists(pdbPath))
+                {
+                    return paths;
+                }
+                using FileStream stream = File.OpenRead(pdbPath);
+                using MetadataReaderProvider provider = MetadataReaderProvider.FromPortablePdbStream(stream);
+                MetadataReader reader = provider.GetMetadataReader();
+                foreach (DocumentHandle handle in reader.Documents)
+                {
+                    System.Reflection.Metadata.Document document = reader.GetDocument(handle);
+                    string documentName = reader.GetString(document.Name);
+                    if (string.IsNullOrWhiteSpace(documentName))
+                    {
+                        continue;
+                    }
+                    string normalized = NormalizePath(documentName);
+                    paths.TryAdd(normalized, documentName);
+                }
+            }
+            catch
+            {
+                // A missing or unreadable PDB falls back to the normalized source paths.
+            }
+            return paths;
         }
     }
 }

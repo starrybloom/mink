@@ -375,52 +375,42 @@ struct HotReloadBatchPresentation {
     }
 }
 
-/// Explains why a save while paused applied nothing (#836, `EQBp0`/`pjjyE`).
+/// Says that an update applied without resuming, and which code runs next (#836, `MuxuV`).
 @MainActor
 struct DebugHotReloadPausedNoticeView: View {
     let controller: DebugController
 
-    private static let title = "Hot Reload requires a running app"
-    private static let message =
-        "Code changes cannot be applied while paused. Continue debugging, then choose Apply Code Changes."
+    static let message =
+        "Code changes applied while paused. The call already running finishes the old code. The next call runs the new code."
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top) {
-                Text(Self.title)
-                    .font(MinkTypography.font(size: 15.5, weight: .semibold, family: .ui))
-                    .foregroundStyle(MinkPalette.ink.color)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer(minLength: 8)
-                Button("Dismiss", systemImage: "xmark") {
-                    controller.dismissPausedHotReloadNotice()
-                }
-                .labelStyle(.iconOnly)
-                .buttonStyle(.plain)
-                .foregroundStyle(MinkPalette.sub.color)
-                .accessibilityIdentifier("debug.hotReload.pausedNotice.dismiss")
-            }
+        HStack(spacing: 8) {
+            Image(systemName: "checkmark.circle")
+                .font(.system(size: 13))
+                .foregroundStyle(MinkPalette.link.color)
+                .accessibilityHidden(true)
             Text(Self.message)
-                .font(MinkTypography.font(size: 12.5, weight: .regular, family: .ui))
+                .font(MinkTypography.font(size: 12, weight: .medium, family: .ui))
                 .foregroundStyle(MinkPalette.ink.color)
-                .fixedSize(horizontal: false, vertical: true)
-            Text("Changes saved. On-save updates are not applied or queued while paused; your source edits and current stop are preserved.")
-                .font(MinkTypography.font(size: 12, weight: .regular, family: .ui))
-                .foregroundStyle(MinkPalette.sub.color)
-                .fixedSize(horizontal: false, vertical: true)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .help(Self.message)
+            Spacer(minLength: 8)
+            Button("Dismiss", systemImage: "xmark") {
+                controller.dismissAppliedWhilePausedNotice()
+            }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.plain)
+            .foregroundStyle(MinkPalette.sub.color)
+            .accessibilityIdentifier("debug.hotReload.pausedNotice.dismiss")
         }
-        .padding(18)
-        .frame(width: 480, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: MinkMetrics.dialogCornerRadius, style: .continuous)
-                .fill(MinkPalette.dialogSurface.color)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: MinkMetrics.dialogCornerRadius, style: .continuous)
-                .strokeBorder(MinkPalette.dialogBorder.color, lineWidth: 1)
-        )
-        .shadow(color: Color.black.opacity(0.24), radius: 22, x: 0, y: 10)
-        .onAppear { AccessibilityNotification.Announcement("\(Self.title). \(Self.message)").post() }
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .background(MinkPalette.link.color.opacity(0.10))
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(MinkPalette.line.color).frame(height: 1)
+        }
+        .onAppear { AccessibilityNotification.Announcement(Self.message).post() }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("debug.hotReload.pausedNotice")
     }
