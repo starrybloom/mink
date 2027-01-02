@@ -3291,6 +3291,32 @@ struct DebugControllerLifecycleTests {
         #expect(idleController.activeSessionID == 30)
     }
 
+    @Test("A frame without source names no file, line 0 or the stopped thread's place (#1073)")
+    func pausedLocationWithoutSource() async {
+        let backend = MockDebugBackend()
+        let snapshot = makeSnapshot(stage: .paused, stopGeneration: 1)
+        backend.setSession(snapshot)
+        backend.setThreads([
+            DebugThreadInfo(id: 10, name: "Main", isActive: true),
+            DebugThreadInfo(id: 11, name: "Worker", isActive: false),
+        ])
+        backend.setCallStack([makeFrame(stopGeneration: 1)], forThread: 10)
+        var external = makeFrame(stopGeneration: 1, threadID: 11, frameID: 200, sourceFile: nil)
+        external.sourceLine = 0
+        backend.setCallStack([external], forThread: 11)
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.emit(.sessionUpdated(snapshot))
+        await settleMainActor()
+        #expect(controller.pausedLocation?.hasPrefix("OrderService.cs:") == true)
+
+        controller.selectThread(11)
+        #expect(controller.pausedLocation == nil)
+        await settleMainActor()
+        #expect(controller.callStack.map(\.frameID) == [200])
+        #expect(controller.pausedLocation == nil)
+    }
+
     @Test("run to cursor works after an ended session and pending transient stops are owned and cleared (#847)")
     func runToCursorPendingStopOwnership() async {
         func launchRequest() -> DebugLaunchRequest {

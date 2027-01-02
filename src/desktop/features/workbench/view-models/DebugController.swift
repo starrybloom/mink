@@ -349,6 +349,26 @@ public final class DebugController {
         return callStack.first
     }
 
+    /// `File.cs:7` for the frame being shown, or nil when it has no source. A
+    /// frame never borrows the stopped thread's file or line (#1073).
+    public var pausedLocation: String? {
+        let file: String?
+        let line: UInt32?
+        if let frame = activeExecutionFrame {
+            (file, line) = (frame.sourceFile, frame.sourceLine)
+        } else if let session = activeSession,
+                  selectedThreadID == nil || selectedThreadID == session.activeThreadId {
+            // The stack is still loading for the thread that stopped.
+            (file, line) = (session.currentFile, session.currentLine)
+        } else {
+            return nil
+        }
+        guard let file, !file.isEmpty else { return nil }
+        let name = URL(fileURLWithPath: file).lastPathComponent
+        guard let line, line > 0 else { return name }
+        return "\(name):\(line)"
+    }
+
     private var selectedFrame: DebugStackFrame? {
         guard let selectedFrameID else { return activeExecutionFrame }
         return callStack.first { $0.frameID == selectedFrameID }
