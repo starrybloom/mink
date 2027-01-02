@@ -97,7 +97,7 @@ class NetcoredbgPackagingTests(unittest.TestCase):
         self.assertIn("arm64-only", tool["macos_bundling_policy"])
         self.assertNotIn("macos-x64", tool["assets"])
         self.assertEqual(tool["assets"]["macos-arm64"]["sha256"],
-                         "e05c26ba0cefceb4668640f67e67bfedc8fe2caa7e74790978f51e9edbb7c016")
+                         "6526d07063faaf6fcb37dbe67902945a02ce1f42229b12db58afd763d373aff8")
 
     def test_arm64_fetch_verifies_digest_and_rejects_mismatch(self):
         args = self.fetch_fixture(digest="0" * 64)
