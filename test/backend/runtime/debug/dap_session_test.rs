@@ -4839,3 +4839,43 @@ fn session_ids_are_unique_across_managers() {
     let _ = first.stop_session(first_id);
     let _ = second.stop_session(second_id);
 }
+
+#[test]
+fn a_bare_adapter_code_is_explained_and_other_errors_are_kept() {
+    let (client_reader, mut server_writer) = io::pipe().expect("pipe");
+    let (mut server_reader, client_writer) = io::pipe().expect("pipe");
+    let client = DapClient::from_streams(client_reader, client_writer);
+    let replies = ["error: 0x80070057", "error CS0103: The name 'orders' does not exist"];
+    let server = thread::spawn(move || {
+        for reply in replies {
+            let request = read_frame(&mut server_reader).expect("request");
+            write_frame(
+                &mut server_writer,
+                &json!({
+                    "type": "response",
+                    "request_seq": request["seq"],
+                    "command": request["command"],
+                    "success": false,
+                    "message": reply,
+                }),
+                "\r\n\r\n",
+            )
+            .unwrap();
+        }
+    });
+    let mut messages = Vec::new();
+    for _ in 0..replies.len() {
+        let error = client
+            .request_with_timeout("evaluate", Some(json!({})), Duration::from_secs(5))
+            .expect_err("failed reply");
+        messages.push(error.to_string());
+    }
+    server.join().expect("server join");
+    assert_eq!(
+        messages,
+        [
+            "Debug adapter request 'evaluate' failed: error: The debugger cannot evaluate this here (0x80070057).",
+            "Debug adapter request 'evaluate' failed: error CS0103: The name 'orders' does not exist",
+        ]
+    );
+}
