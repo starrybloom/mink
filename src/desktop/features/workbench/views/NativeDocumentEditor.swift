@@ -3119,7 +3119,9 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         }
         if !restoresScroll, adoptedExternalSelection || revealsNavigationRange {
             let visibleSize = Self.visibleViewportSize(of: scrollView.contentView)
-            if visibleSize.width > 0 || visibleSize.height > 0 {
+            // A newly opened document is attached on the next main-loop turn;
+            // revealing before then does nothing (#1082).
+            if pendingDocumentViewSession == nil, visibleSize.width > 0 || visibleSize.height > 0 {
                 revealSelectedRange(
                     in: textView,
                     session: newSession,
@@ -3303,6 +3305,10 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
                 self.needsScrollRestore = true
                 self.updateDocumentViewSize()
                 self.restoreScrollIfNeeded()
+                if self.pendingSelectionReveal, self.isReady {
+                    self.pendingSelectionReveal = false
+                    self.revealSelectedRange(in: textView, session: newSession, scrollView: scrollView)
+                }
                 self.syncFocusIfNeeded()
                 self.notifyDebugGeometryChanged()
                 self.updateAssistanceGeometry()

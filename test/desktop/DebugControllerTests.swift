@@ -2845,6 +2845,29 @@ struct DebugControllerLifecycleTests {
         #expect(controller.isUnavailableDiagnosticOpen == !debuggerAvailable)
     }
 
+    @Test("Break All in a framework call shows the nearest user frame (#1084)")
+    func breakAllInFrameworkCode() async {
+        let backend = MockDebugBackend()
+        backend.setCallStack([
+            makeFrame(frameID: -1, methodSignature: "[External Code]", sourceFile: nil, sourceLine: nil, isExternalCode: true, hasSource: false),
+            makeFrame(frameID: 101, sourceFile: "/work/Program.cs", sourceLine: 15),
+        ])
+        let controller = DebugController()
+        var opened: [String] = []
+        controller.onOpenLocation = { path, line, _ in opened.append("\(path):\(line)") }
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.emit(.sessionUpdated(makeSnapshot(
+            stopReason: .pause, activeFrameID: 1000, currentFile: nil, currentLine: nil, currentColumn: nil
+        )))
+        await settleMainActor()
+
+        #expect(controller.selectedFrameID == 101)
+        #expect(controller.selectedCallerFrame?.frameID == 101)
+        #expect(opened == ["/work/Program.cs:15"])
+        controller.showNextStatement()
+        #expect(opened == ["/work/Program.cs:15", "/work/Program.cs:15"])
+    }
+
     @Test("The toolbar shows no PID while the next session is starting (#1078)")
     func noStalePIDWhileStarting() async {
         let backend = MockDebugBackend()

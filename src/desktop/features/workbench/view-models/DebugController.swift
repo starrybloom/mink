@@ -1544,6 +1544,12 @@ public final class DebugController {
            !file.isEmpty,
            line > 0 {
             onOpenLocation?(file, line, snapshot.currentColumn)
+            return
+        }
+        if snapshot.stopReason == .pause,
+           let frame = Self.nearestUserFrame(in: callStack),
+           let file = frame.sourceFile, let line = frame.sourceLine {
+            onOpenLocation?(file, line, frame.sourceColumn)
         }
     }
 
@@ -2093,6 +2099,13 @@ public final class DebugController {
         }
         if let session = activeSession, let file = session.currentFile, let line = session.currentLine {
             onOpenLocation?(file, line, session.currentColumn)
+            return
+        }
+        // Paused in framework code: the next statement to show is in the caller.
+        if activeSession?.stopReason == .pause,
+           let frame = Self.nearestUserFrame(in: callStack),
+           let file = frame.sourceFile, let line = frame.sourceLine {
+            onOpenLocation?(file, line, frame.sourceColumn)
         }
     }
 
@@ -2715,6 +2728,13 @@ public final class DebugController {
         return session.activeThreadId
     }
 
+    private static func nearestUserFrame(in stack: [DebugStackFrame]) -> DebugStackFrame? {
+        stack.first {
+            $0.frameID >= 0 && !$0.isExternalCode
+                && $0.sourceFile?.isEmpty == false && ($0.sourceLine ?? 0) > 0
+        }
+    }
+
     private func resolveChosenFrameID(
         loadedStack: [DebugStackFrame],
         session: DebugSessionSnapshot,
@@ -2724,6 +2744,12 @@ public final class DebugController {
            let current = selectedFrameID,
            loadedStack.contains(where: { $0.frameID == current }) {
             return current
+        }
+        // Break All often lands inside a framework call, which has no line to
+        // show: select the nearest user-code frame, as Visual Studio does (#1084).
+        if session.stopReason == .pause, session.currentFile == nil,
+           let userFrame = Self.nearestUserFrame(in: loadedStack) {
+            return userFrame.frameID
         }
         // A source-less top frame can be folded into an `[External Code]` row, whose
         // negative ID must never reach the backend, so keep the real frame (#840).
