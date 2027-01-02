@@ -1852,8 +1852,8 @@ public struct DebugDiagnosticToolsView: View {
             ids: controller.memorySnapshots.map(\.snapshotID),
             selected: selectedMemorySnapshot?.snapshotID,
             axis: .horizontal,
-            select: { compareMemorySnapshot($0) },
-            activate: { compareMemorySnapshot($0) }
+            select: { controller.showMemorySnapshot($0) },
+            activate: { controller.showMemorySnapshot($0) }
         )
         .accessibilityIdentifier("debug.diagnostics.memory.snapshots")
     }
@@ -2139,17 +2139,11 @@ public struct DebugDiagnosticToolsView: View {
                 )
         )
         .contentShape(Rectangle())
-        .onTapGesture { compareMemorySnapshot(snapshot.snapshotID) }
+        .onTapGesture { controller.showMemorySnapshot(snapshot.snapshotID) }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
-        .accessibilityAction { compareMemorySnapshot(snapshot.snapshotID) }
+        .accessibilityAction { controller.showMemorySnapshot(snapshot.snapshotID) }
         .accessibilityIdentifier("debug.diagnostics.memory.snapshot.\(snapshot.snapshotID)")
-    }
-
-    private func compareMemorySnapshot(_ id: UInt64) {
-        // The same default baseline the card's menu offers.
-        let baseline = controller.memorySnapshots.last { $0.snapshotID < id }?.snapshotID
-        controller.compareMemorySnapshots(snapshotID: id, baselineID: baseline)
     }
 
     /// An always-visible scroll bar takes its width from the rows (#1011).

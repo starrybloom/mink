@@ -519,8 +519,9 @@ impl HotReloadSession {
     }
 
     /// The source session `session_id` runs for `path`: the last applied text,
-    /// else the file on disk if it was not written since `launched_ms`. The
-    /// first answer is kept, so later edits do not change it.
+    /// else the text Hot Reload read at launch (#1113), else the file on disk if
+    /// it was not written since `launched_ms`. The first answer is kept, so
+    /// later edits do not change it.
     pub(crate) fn running_source(
         &self,
         session_id: u64,
@@ -531,14 +532,42 @@ impl HotReloadSession {
         if let Some(text) = self.applied().running.get(&key) {
             return Some(Arc::clone(text));
         }
-        let modified = std::fs::metadata(&key.1).ok()?.modified().ok()?;
-        if modified > UNIX_EPOCH + Duration::from_millis(launched_ms) {
-            return None;
-        }
-        let text: Arc<str> = std::fs::read_to_string(&key.1).ok()?.into();
+        let text: Arc<str> = match self.loaded_source(session_id, &key.1) {
+            Some(text) => text,
+            None => {
+                let modified = std::fs::metadata(&key.1).ok()?.modified().ok()?;
+                if modified > UNIX_EPOCH + Duration::from_millis(launched_ms) {
+                    return None;
+                }
+                std::fs::read_to_string(&key.1).ok()?.into()
+            }
+        };
         Some(Arc::clone(
             self.applied().running.entry(key).or_insert(text),
         ))
+    }
+
+    /// The text of `path` in the modules Hot Reload prepared for the session.
+    /// Never waits: this runs while the editor draws, so a load or an apply in
+    /// progress answers `None`.
+    fn loaded_source(&self, session_id: u64, path: &str) -> Option<Arc<str>> {
+        let entry = self.sessions.lock().unwrap().get(&session_id).cloned()?;
+        let mut entry = entry.try_lock().ok()?;
+        if let Modules::Loading(Some(loader)) = &entry.modules {
+            if !loader.is_finished() {
+                return None;
+            }
+        }
+        entry.modules.ready().ok()?.iter().find_map(|module| {
+            module
+                .history
+                .iter()
+                .rev()
+                .flatten()
+                .chain(&module.module.sources)
+                .find(|source| canonicalize_or_normalize(&source.file_path) == path)
+                .map(|source| Arc::from(source.text.as_str()))
+        })
     }
 
     /// Records whether breakpoint `id` was placed on a line of edits that are

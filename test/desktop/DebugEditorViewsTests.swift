@@ -1312,6 +1312,9 @@ struct DebugEditorViewsTests {
             hosted.window.close()
         }
         try await Task.sleep(for: .milliseconds(200))
+        // What overlays such as CodeLens redraw from (#1111).
+        var reportedScrollY: CGFloat = 0
+        hosted.coordinator.onScrollChange = { _, y in reportedScrollY = y }
 
         // A stop in a file with no tab: a new session, with the line already selected.
         let text = (1...200).map { "var line\($0) = \($0);" }.joined(separator: "\n")
@@ -1331,6 +1334,9 @@ struct DebugEditorViewsTests {
         let line = layout.boundingRect(forGlyphRange: glyphs, in: container)
         #expect(textView.visibleRect.minY <= line.midY && line.midY <= textView.visibleRect.maxY,
                 "line at \(line.midY), visible \(textView.visibleRect)")
+        let scrolled = hosted.scrollView.contentView.bounds.minY + hosted.scrollView.contentView.contentInsets.top
+        #expect(scrolled > 0)
+        #expect(reportedScrollY == scrolled)
     }
 
     @Test("The unconfigured AI notice names no setting (#1083)")

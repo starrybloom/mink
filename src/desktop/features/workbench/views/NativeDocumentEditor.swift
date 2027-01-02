@@ -4539,6 +4539,16 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         session.savedScrollOffset = revealedLogical
         session.hasSavedScrollOffset = true
         lastReportedScrollY = revealedLogical.y
+        // The bounds observer is muted above, and overlays such as CodeLens
+        // redraw from the model's offset (#1111). Reported on the next turn
+        // because a reveal can run inside a SwiftUI view update.
+        guard let documentId = currentDocumentId else { return }
+        RunLoop.main.perform(inModes: [.common]) { [weak self, weak session] in
+            MainActor.assumeIsolated {
+                guard let self, let session, self.session === session else { return }
+                self.onScrollChange?(documentId, session.savedScrollOffset.y)
+            }
+        }
     }
 
     private func updateDocumentViewSize() {
