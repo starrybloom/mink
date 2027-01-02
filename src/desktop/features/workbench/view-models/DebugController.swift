@@ -4200,9 +4200,15 @@ public final class DebugController {
         memorySnapshots = allMemorySnapshots.filter { snapshot in
             selectedTimeRangeMs.map { $0.contains(snapshot.relativeMs) } ?? true
         }
-        selectedMemorySnapshotID = summary.snapshotID
-        memoryComparison = nil
         memorySnapshotNotice = nil
+        // The new card is drawn as selected, so its heap has to load too (#1115).
+        showMemorySnapshot(summary.snapshotID)
+    }
+
+    /// Selects a snapshot against the default baseline its card menu offers.
+    public func showMemorySnapshot(_ snapshotID: UInt64) {
+        let baseline = memorySnapshots.last { $0.snapshotID < snapshotID }?.snapshotID
+        compareMemorySnapshots(snapshotID: snapshotID, baselineID: baseline)
     }
 
     public func compareMemorySnapshots(snapshotID: UInt64, baselineID: UInt64?) {

@@ -5521,7 +5521,9 @@ struct DebugControllerAdvancedTests {
         controller.takeMemorySnapshot()
         #expect(controller.memorySnapshots.map(\.snapshotID) == [1, 2, 3])
         #expect(controller.selectedMemorySnapshotID == 3)
-        #expect(controller.memoryComparison == nil)
+        // The card drawn as selected has its heap loaded against the previous one (#1115).
+        #expect(controller.baselineMemorySnapshotID == 2)
+        #expect(controller.memoryComparison?.snapshotID == 3)
         #expect(controller.removedMemorySnapshotID == nil)
 
         // At the cap Rust names the snapshot it dropped; the list and baseline follow.
@@ -5530,7 +5532,7 @@ struct DebugControllerAdvancedTests {
         }
         controller.takeMemorySnapshot()
         #expect(controller.memorySnapshots.map(\.snapshotID) == [2, 3, 4])
-        #expect(controller.baselineMemorySnapshotID == nil)
+        #expect(controller.baselineMemorySnapshotID == 3)
         #expect(controller.removedMemorySnapshotID == 1)
         #expect(
             DiagnosticFormatting.removedSnapshotNotice(1)
