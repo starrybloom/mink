@@ -431,6 +431,14 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
         locked { stepOutCallsStorage.append(sessionID) }
     }
 
+    private var runToFrameCallsStorage: [Int64] = []
+    var runToFrameCalls: [Int64] { locked { runToFrameCallsStorage } }
+
+    func runToFrame(sessionID: UInt64, frameID: Int64) -> DebugStartResult {
+        locked { runToFrameCallsStorage.append(frameID) }
+        return DebugStartResult(started: true, sessionID: sessionID, errorState: nil, message: "")
+    }
+
     func runToLocation(
         sessionID: UInt64,
         canonicalPath: String,
@@ -3289,6 +3297,46 @@ struct DebugControllerLifecycleTests {
         #expect(idleBackend.runToLocationCalls.count == 1)
         #expect(idleBackend.runToLocationCalls[0].line == 55)
         #expect(idleController.activeSessionID == 30)
+    }
+
+    @Test("Run to Cursor on a caller frame runs to the frame; on the top frame, to its line (#1055)")
+    func runToCursorFromCallStack() async {
+        let backend = MockDebugBackend()
+        let snapshot = makeSnapshot(stage: .paused, stopGeneration: 1)
+        let top = makeFrame(stopGeneration: 1, frameID: 100)
+        let caller = makeFrame(stopGeneration: 1, frameID: 101)
+        backend.setSession(snapshot)
+        backend.setThreads([DebugThreadInfo(id: 10, name: "Main", isActive: true)])
+        backend.setCallStack([top, caller], forThread: 10)
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.emit(.sessionUpdated(snapshot))
+        await settleMainActor()
+        #expect(controller.callStack.map(\.frameID) == [100, 101])
+
+        controller.runToCursor(frame: caller)
+        await settleMainActor()
+        #expect(backend.runToFrameCalls == [101])
+        #expect(backend.runToLocationCalls.isEmpty)
+    }
+
+    @Test("Run to Cursor on the top frame keeps using its line (#1055)")
+    func runToCursorOnTopFrame() async {
+        let backend = MockDebugBackend()
+        let snapshot = makeSnapshot(stage: .paused, stopGeneration: 1)
+        let top = makeFrame(stopGeneration: 1, frameID: 100)
+        backend.setSession(snapshot)
+        backend.setThreads([DebugThreadInfo(id: 10, name: "Main", isActive: true)])
+        backend.setCallStack([top], forThread: 10)
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.emit(.sessionUpdated(snapshot))
+        await settleMainActor()
+
+        controller.runToCursor(frame: top)
+        await settleMainActor()
+        #expect(backend.runToFrameCalls.isEmpty)
+        #expect(backend.runToLocationCalls.map(\.line) == [top.sourceLine])
     }
 
     @Test("run to cursor works after an ended session and pending transient stops are owned and cleared (#847)")
@@ -6600,6 +6648,80 @@ struct DebugSessionCacheTests {
         backend.emit(.sessionUpdated(makeSnapshot(sessionID: 1, stage: .running)))
         await settle()
         #expect(controller.isMissingHistoricalSnapshot(latest))
+    }
+
+    @Test("Attaching replaces the previous session's events before anything new happens (#1061)")
+    func attachShowsTheNewSessionsEvents() async {
+        let backend = MockDebugBackend()
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.emit(.sessionUpdated(makeSnapshot(sessionID: 1, stage: .running)))
+        let old = makeTimelineEvent(id: 1, sessionID: 1, category: .lifecycle, title: "Debug session exited")
+        backend.setTimelineEvents([old], for: 1)
+        backend.emit(.timelineEventAppended(old))
+        backend.emit(.sessionUpdated(makeSnapshot(sessionID: 1, stage: .exited)))
+        await settle()
+        #expect(controller.timelineEvents.map(\.title) == ["Debug session exited"])
+
+        // Rust announces the start row before the session itself.
+        let started = makeTimelineEvent(id: 1, sessionID: 2, relativeMs: 0, category: .lifecycle, title: "Debug session started")
+        backend.setTimelineEvents([started], for: 2)
+        backend.emit(.timelineEventAppended(started))
+        backend.emit(.sessionUpdated(makeSnapshot(sessionID: 2, stage: .running)))
+        await settle()
+
+        #expect(controller.activeSessionID == 2)
+        #expect(controller.timelineEvents.map(\.title) == ["Debug session started"])
+    }
+
+    @Test("Attaching shows the start row even though its event was never delivered (#1061)")
+    func attachQueriesTheStartRow() async {
+        let backend = MockDebugBackend()
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        // The live backend drops events for a session it does not know yet.
+        let started = makeTimelineEvent(id: 1, sessionID: 2, relativeMs: 0, category: .lifecycle, title: "Debug session started")
+        backend.setTimelineEvents([started], for: 2)
+        backend.setSession(makeSnapshot(sessionID: 2, stage: .running))
+
+        controller.attachToProcess(pid: 42, processName: "App")
+        for _ in 0..<2_000 where controller.timelineEvents.isEmpty { await Task.yield() }
+
+        #expect(controller.activeSessionID == 2)
+        #expect(controller.timelineEvents.map(\.title) == ["Debug session started"])
+    }
+
+    @Test("An apply while running shows its file count until the next stop (#1066)")
+    func appliedFileCountInStatus() async {
+        let backend = MockDebugBackend()
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.emit(.sessionUpdated(makeSnapshot(sessionID: 1, stage: .running)))
+        await settle()
+
+        func applied(_ text: String) async {
+            for _ in 0..<2_000 where controller.statusNotice != text { await Task.yield() }
+        }
+        controller.applyCodeChanges(updatedFiles: [DebugEnvVar(key: "/work/A.cs", value: "a")])
+        await applied("Running · Hot Reload applied · 1 file")
+        #expect(controller.statusNotice == "Running · Hot Reload applied · 1 file")
+
+        // Hot Reload on File Save takes the same path.
+        controller.hotReloadOnFileSave = true
+        controller.handleDocumentSaved(filePath: "/work/B.cs", text: "b")
+        await settle()
+        #expect(controller.statusNotice == "Running · Hot Reload applied · 1 file")
+
+        controller.applyCodeChanges(updatedFiles: [
+            DebugEnvVar(key: "/work/A.cs", value: "a"), DebugEnvVar(key: "/work/B.cs", value: "b"),
+        ])
+        await applied("Running · Hot Reload applied · 2 files")
+        #expect(controller.statusNotice == "Running · Hot Reload applied · 2 files")
+
+        backend.emit(.sessionUpdated(makeSnapshot(sessionID: 1, stage: .paused)))
+        backend.emit(.sessionUpdated(makeSnapshot(sessionID: 1, stage: .running)))
+        await settle()
+        #expect(controller.statusNotice?.contains("Hot Reload applied") != true)
     }
 
     @Test("A new session reads as recording and one press pauses it (#1009)")

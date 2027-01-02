@@ -620,6 +620,8 @@ public final class DebugController {
 
     /// Sessions that applied code changes at the pause they are still in (#836).
     private var appliedWhilePausedSessionIDs: Set<UInt64> = []
+    /// Files applied to a running app, shown until it next stops (#1066).
+    private var appliedWhileRunningFileCounts: [UInt64: UInt32] = [:]
     private var dismissedAppliedWhilePausedSessionIDs: Set<UInt64> = []
     private var applyingCodeChangesSessionIDs: Set<UInt64> = []
     public var appliedWhilePausedAtCurrentStop: Bool {
@@ -1154,6 +1156,7 @@ public final class DebugController {
 
         upsertSession(snapshot)
         if snapshot.stage != .paused { appliedWhilePausedSessionIDs.remove(snapshot.sessionId) }
+        if snapshot.stage != .running { appliedWhileRunningFileCounts[snapshot.sessionId] = nil }
         if isStoppingLaunch, !launchExistingSessionIDs.contains(snapshot.sessionId),
            snapshot.ownership == .launched, !snapshot.stage.isTerminal, let backend {
             stopSessionOnce(snapshot.sessionId, backend: backend)
@@ -1477,6 +1480,15 @@ public final class DebugController {
             }
         }
 
+        if !refreshDiagnostics {
+            // Without a query, show what this session has already sent, so the
+            // previous session's rows and samples never stay up (#1061).
+            timelineEvictedCount = 0
+            timelineRetainedFromMs = nil
+            timelineOutputEvictedCount = 0
+            applyTimelineFilters(sessionID: sessionID)
+            telemetrySamples = sessionCaches[sessionID]?.telemetry ?? []
+        }
         if refreshDiagnostics && backend != nil {
             refreshTimeline()
             refreshTelemetry()
@@ -1727,6 +1739,9 @@ public final class DebugController {
                     queryConsoleFromBackend: false,
                     refreshDiagnostics: false
                 )
+                // Rust records "Debug session started" before it announces the
+                // session, so the live backend drops that batch (#1061).
+                controller.refreshTimeline()
             }
             controller.notifyRunStateIfChanged()
         }
@@ -2051,6 +2066,30 @@ public final class DebugController {
         runToLocation(filePath: filePath, line: line)
     }
 
+    /// Run to Cursor from a Call Stack row. A caller's line is already partly
+    /// run, so a breakpoint on it would not fire on return (#1055).
+    public func runToCursor(frame: DebugStackFrame) {
+        guard frame.frameID != callStack.first?.frameID else {
+            if let file = frame.sourceFile, let line = frame.sourceLine {
+                runToCursor(filePath: file, line: line)
+            }
+            return
+        }
+        guard backend != nil else {
+            lastErrorMessage = "The debugger is unavailable."
+            return
+        }
+        if isHistoricalMode { exitHistoricalModeForExecution() }
+        guard let current = activeSession, current.stage == .paused else {
+            lastErrorMessage = "Run to cursor requires a paused debug session."
+            return
+        }
+        guard effectiveInFlightCommand(for: current) == nil else { return }
+        let sessionID = current.sessionId
+        let frameID = frame.frameID
+        dispatchRunTo(sessionID: sessionID) { $0.runToFrame(sessionID: sessionID, frameID: frameID) }
+    }
+
     private func runToLocation(filePath: String, line: UInt32) {
         guard line > 0 else {
             lastErrorMessage = "Run to cursor line must be 1 or greater."
@@ -2097,13 +2136,20 @@ public final class DebugController {
     }
 
     private func dispatchRunToLocation(sessionID: UInt64, canonicalPath: String, line: UInt32) {
+        dispatchRunTo(sessionID: sessionID) {
+            $0.runToLocation(sessionID: sessionID, canonicalPath: canonicalPath, line: line)
+        }
+    }
+
+    private func dispatchRunTo(
+        sessionID: UInt64,
+        _ start: @escaping @Sendable (any DebugBackend) -> DebugStartResult
+    ) {
         localInFlightCommand = "runToLocation"
         localInFlightSessionID = sessionID
         clearInspectionForResume()
         markAIContextPreviewStale()
-        perform(.control(sessionID), {
-            $0.runToLocation(sessionID: sessionID, canonicalPath: canonicalPath, line: line)
-        }) { controller, result in
+        perform(.control(sessionID), start) { controller, result in
             guard controller.activeSessionID == sessionID else { return }
             if result.started {
                 controller.lastErrorMessage = nil
@@ -4179,6 +4225,9 @@ public final class DebugController {
         if appliedWhilePausedAtCurrentStop {
             return "Paused · Code changes applied · Next call runs the new code"
         }
+        if !isPaused, let count = appliedWhileRunningFileCounts[session.sessionId] {
+            return "Running · Hot Reload applied · \(count) \(count == 1 ? "file" : "files")"
+        }
         if let failure = memorySnapshotFailure {
             if failure.requiresRunningApp {
                 return "\(stage) · Heap capture unavailable until the app runs"
@@ -4275,8 +4324,16 @@ public final class DebugController {
         updateCache(sessionID) { cache in
             cache.hotReload = result
             recordAppliedWhilePaused(result, for: sessionID)
+            recordAppliedWhileRunning(result, for: sessionID)
             if result.outcome.turnsHotReloadOff { hotReloadOffSessionIDs.insert(sessionID) }
         }
+    }
+
+    private func recordAppliedWhileRunning(_ result: HotReloadApplyResult, for sessionID: UInt64) {
+        guard result.outcome != .noChanges else { return }
+        let isRunning = sessions.first(where: { $0.sessionId == sessionID })?.stage == .running
+        appliedWhileRunningFileCounts[sessionID] =
+            result.outcome == .applied && result.applied && isRunning ? result.appliedFileCount : nil
     }
 
     /// A later update that did not apply takes the success wording back.

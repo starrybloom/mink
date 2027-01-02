@@ -5,12 +5,14 @@ use std::env;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use mink_runtime::debug::model::{
     CpuFrameSourceUnavailableReason, DebugAttachRequest, DebugConsoleCategory, DebugEnvVar,
-    DebugLaunchRequest, DebugStopReason, ExceptionCapabilities, FunctionBreakpointSpec,
-    SourceBreakpointSpec,
+    DebugLaunchRequest, DebugSessionSnapshot, DebugSessionStage, DebugStopReason,
+    ExceptionCapabilities, FunctionBreakpointSpec, SourceBreakpointSpec,
 };
 use mink_runtime::tools::WorkspaceTools;
 
@@ -42,6 +44,175 @@ impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.path);
     }
+}
+
+fn find_live_netcoredbg() -> Option<PathBuf> {
+    let candidates = [
+        env::var_os("NETCOREDBG_PATH").map(PathBuf::from),
+        env::var_os("MINK_PATCHED_NETCOREDBG_DIR")
+            .map(|dir| PathBuf::from(dir).join("netcoredbg")),
+        env::var_os("HOME").map(|home| PathBuf::from(home).join(".mink/tools/netcoredbg/netcoredbg")),
+        env::var_os("HOME")
+            .map(|home| PathBuf::from(home).join(".mink/tools/netcoredbg/netcoredbg/netcoredbg")),
+        Some(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../src/desktop/features/Resources/netcoredbg/netcoredbg"),
+        ),
+    ];
+    for candidate in candidates.into_iter().flatten() {
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        let nested = candidate.join("netcoredbg");
+        if nested.is_file() {
+            return Some(nested);
+        }
+    }
+    None
+}
+
+fn live_dotnet_framework() -> Option<String> {
+    let output = Command::new("dotnet").arg("--version").output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let version = String::from_utf8_lossy(&output.stdout);
+    let major = version.trim().split('.').next()?;
+    if major.is_empty() || !major.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    Some(format!("net{major}.0"))
+}
+
+fn build_live_app(
+    temp: &TempDir,
+    framework: &str,
+    project_name: &str,
+    files: &[(&str, &str)],
+) -> (PathBuf, PathBuf) {
+    let workspace = temp.path().join("workspace");
+    fs::create_dir_all(&workspace).unwrap();
+    let project = workspace.join(format!("{project_name}.csproj"));
+    fs::write(
+        &project,
+        format!(
+            r#"<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>{framework}</TargetFramework>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <DebugType>portable</DebugType>
+  </PropertyGroup>
+</Project>
+"#
+        ),
+    )
+    .unwrap();
+    fs::write(
+        workspace.join("NuGet.config"),
+        "<configuration><packageSources><clear /></packageSources></configuration>",
+    )
+    .unwrap();
+    for (name, body) in files {
+        fs::write(workspace.join(name), body).unwrap();
+    }
+    let build = Command::new("dotnet")
+        .args([
+            "build",
+            "-c",
+            "Debug",
+            "--nologo",
+            "-v:q",
+            "-p:RestoreIgnoreFailedSources=true",
+        ])
+        .current_dir(&workspace)
+        .env("DOTNET_CLI_TELEMETRY_OPTOUT", "1")
+        .env("DOTNET_NOLOGO", "1")
+        .env("DOTNET_SKIP_FIRST_TIME_EXPERIENCE", "1")
+        .output()
+        .expect("run dotnet build");
+    assert!(
+        build.status.success(),
+        "dotnet build failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let program = workspace
+        .join("bin")
+        .join("Debug")
+        .join(framework)
+        .join(format!("{project_name}.dll"));
+    assert!(program.is_file(), "missing {}", program.display());
+    (project, program)
+}
+
+fn live_launch_request(
+    project: &Path,
+    program: &Path,
+    netcoredbg: &Path,
+    framework: &str,
+) -> DebugLaunchRequest {
+    let workspace = project.parent().unwrap();
+    let mut request = launch_request(&program.to_string_lossy());
+    request.project_path = project.to_string_lossy().into_owned();
+    request.target_path = request.project_path.clone();
+    request.working_dir = workspace.to_string_lossy().into_owned();
+    request.framework = Some(framework.to_string());
+    request.just_my_code = true;
+    request.hot_reload_enabled = false;
+    request.diagnostic_tools_enabled = false;
+    request.bundled_debugger_dir = netcoredbg
+        .parent()
+        .map(|dir| dir.to_string_lossy().into_owned());
+    request.bundled_hot_reload_dir = None;
+    request
+}
+
+fn wait_for_live_session(
+    tools: &WorkspaceTools,
+    session_id: u64,
+    timeout: Duration,
+    predicate: impl Fn(&DebugSessionSnapshot) -> bool,
+) -> DebugSessionSnapshot {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(snapshot) = tools
+            .debug_list_sessions()
+            .into_iter()
+            .find(|snapshot| snapshot.session_id == session_id && predicate(snapshot))
+        {
+            return snapshot;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for debug session {session_id}; last: {:?}",
+            tools
+                .debug_list_sessions()
+                .into_iter()
+                .find(|snapshot| snapshot.session_id == session_id)
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+fn live_variable_value(
+    tools: &WorkspaceTools,
+    session_id: u64,
+    stop_generation: u64,
+    frame_id: i64,
+    name: &str,
+) -> String {
+    let variables = tools
+        .debug_get_variables(session_id, stop_generation, frame_id, None, None, None)
+        .unwrap_or_else(|| panic!("no variables snapshot for frame {frame_id}"));
+    variables
+        .locals
+        .iter()
+        .chain(variables.autos.iter())
+        .find(|variable| variable.name == name)
+        .map(|variable| variable.value.clone())
+        .unwrap_or_else(|| panic!("missing variable {name} in {variables:?}"))
 }
 
 fn launch_request(program: &str) -> DebugLaunchRequest {
@@ -312,6 +483,10 @@ fn debug_persistence_surfaces_work_while_restricted_and_round_trip() {
     let trusted_restart = tools.debug_restart(12345);
     assert!(!trusted_restart.started);
     assert!(trusted_restart.message.contains("not found"));
+    let missing_frame = tools.debug_run_to_frame(12345, 1);
+    assert!(!missing_frame.started);
+    assert_eq!(missing_frame.error_state.as_deref(), Some("failed"));
+    assert!(missing_frame.message.contains("not found"));
 }
 
 #[test]
@@ -1193,4 +1368,347 @@ class Program {
 
     assert_eq!(helper.exception_type, "System.AggregateException");
     assert!(stopped.is_some(), "the caught throw did not stop");
+}
+
+#[test]
+fn live_run_to_frame_loop_caller_stops_before_rest_of_line_with_jmc_external_frame() {
+    let Some(framework) = live_dotnet_framework() else {
+        eprintln!("skipping live run-to-frame test: dotnet is not available");
+        return;
+    };
+    let Some(netcoredbg) = find_live_netcoredbg() else {
+        eprintln!("skipping live run-to-frame test: netcoredbg is not available");
+        return;
+    };
+    let temp = TempDir::new("run-to-frame-loop");
+    let program_source = r#"using System;
+using System.Linq;
+using System.Threading;
+
+class Program
+{
+    static void Main()
+    {
+        for (int i = 0; i < 1000; i++)
+        {
+            int after = -1;
+            var text = string.Join(",", new[] { i }.Select(Greeter.Greet)); after = i;
+            Console.WriteLine("AFTER:" + text + ":" + after);
+            Thread.Sleep(50);
+        }
+    }
+}
+"#;
+    let greeter_source = r#"static class Greeter
+{
+    public static string Greet(int value)
+    {
+        var label = "G" + value;
+        return label;
+    }
+}
+"#;
+    let breakpoint_line = greeter_source
+        .lines()
+        .position(|line| line.contains("return label;"))
+        .unwrap() as u32
+        + 1;
+    let caller_line = program_source
+        .lines()
+        .position(|line| line.contains("var text ="))
+        .unwrap() as u32
+        + 1;
+    let (project, program) = build_live_app(
+        &temp,
+        &framework,
+        "App",
+        &[("Program.cs", program_source), ("Greeter.cs", greeter_source)],
+    );
+    let workspace = project.parent().unwrap();
+
+    let tools = WorkspaceTools::new(
+        workspace.to_string_lossy().into_owned(),
+        temp.path().join("storage").to_string_lossy().into_owned(),
+    );
+    assert!(tools.grant());
+    let greeter_path = mink_runtime::debug::breakpoints::canonicalize_or_normalize(
+        &workspace.join("Greeter.cs").to_string_lossy(),
+    );
+    tools.debug_upsert_source_breakpoint(SourceBreakpointSpec {
+        id: None,
+        canonical_path: greeter_path,
+        requested_line: breakpoint_line,
+        enabled: true,
+        condition: None,
+        hit_count_operator: None,
+        hit_count_value: None,
+    }, None);
+    let launch = tools.debug_launch(live_launch_request(
+        &project,
+        &program,
+        &netcoredbg,
+        &framework,
+    ));
+    assert!(launch.started, "launch failed: {}", launch.message);
+    let session_id = launch.session_id.expect("session id");
+    let initial = wait_for_live_session(&tools, session_id, Duration::from_secs(20), |snapshot| {
+        snapshot.stage == DebugSessionStage::Paused
+            && snapshot.stop_reason == Some(DebugStopReason::Breakpoint)
+            && snapshot.current_line == Some(breakpoint_line)
+    });
+    let thread_id = initial.active_thread_id.expect("active thread");
+
+    let frames = tools.debug_get_call_stack(
+        session_id,
+        initial.stop_generation,
+        thread_id,
+        true,
+        false,
+    );
+    let main_index = frames
+        .iter()
+        .position(|frame| frame.method_signature.contains("Main"))
+        .unwrap_or_else(|| panic!("missing caller frame in {frames:#?}"));
+    let external_between = frames[1..main_index].iter().any(|frame| {
+        frame.is_external_code
+            && frame.method_signature == "[External Code]"
+            && frame.collapsed_frame_count > 0
+    });
+    assert!(
+        external_between,
+        "expected folded external frame between Greet and Main, got {frames:#?}"
+    );
+    let main_frame = &frames[main_index];
+    assert!(
+        main_frame
+            .source_file
+            .as_deref()
+            .is_some_and(|path| path.ends_with("Program.cs")),
+        "{frames:#?}"
+    );
+    assert_eq!(main_frame.source_line, Some(caller_line), "{frames:#?}");
+    let initial_i = live_variable_value(
+        &tools,
+        session_id,
+        initial.stop_generation,
+        main_frame.frame_id,
+        "i",
+    );
+    let initial_after = live_variable_value(
+        &tools,
+        session_id,
+        initial.stop_generation,
+        main_frame.frame_id,
+        "after",
+    );
+    assert_eq!(initial_after, "-1");
+
+    let started = tools.debug_run_to_frame(session_id, main_frame.frame_id);
+    assert!(started.started, "run_to_frame failed: {}", started.message);
+    let stopped = wait_for_live_session(&tools, session_id, Duration::from_secs(10), |snapshot| {
+        snapshot.stage == DebugSessionStage::Paused
+            && snapshot.stop_reason == Some(DebugStopReason::RunToCursor)
+            && snapshot.stop_generation > initial.stop_generation
+    });
+    assert_eq!(stopped.current_line, Some(caller_line), "{stopped:?}");
+    assert!(
+        stopped
+            .current_file
+            .as_deref()
+            .is_some_and(|path| path.ends_with("Program.cs")),
+        "{stopped:?}"
+    );
+    let final_frames = tools.debug_get_call_stack(
+        session_id,
+        stopped.stop_generation,
+        stopped.active_thread_id.unwrap_or(thread_id),
+        true,
+        false,
+    );
+    let top = final_frames.first().expect("caller top frame");
+    assert!(top.method_signature.contains("Main"), "{final_frames:#?}");
+    assert_eq!(top.source_line, Some(caller_line), "{final_frames:#?}");
+    let final_i = live_variable_value(
+        &tools,
+        session_id,
+        stopped.stop_generation,
+        top.frame_id,
+        "i",
+    );
+    let final_after = live_variable_value(
+        &tools,
+        session_id,
+        stopped.stop_generation,
+        top.frame_id,
+        "after",
+    );
+    assert_eq!(final_i, initial_i, "loop counter advanced past the caller frame");
+    assert_eq!(
+        final_after, initial_after,
+        "the rest of the caller line ran before stopping"
+    );
+
+    tools.debug_stop(session_id);
+    let _ = wait_for_live_session(&tools, session_id, Duration::from_secs(5), |snapshot| {
+        snapshot.stage == DebugSessionStage::Exited
+    });
+    tools.close();
+}
+
+#[test]
+fn live_run_to_frame_recursive_caller_stops_at_selected_depth() {
+    let Some(framework) = live_dotnet_framework() else {
+        eprintln!("skipping live recursive run-to-frame test: dotnet is not available");
+        return;
+    };
+    let Some(netcoredbg) = find_live_netcoredbg() else {
+        eprintln!("skipping live recursive run-to-frame test: netcoredbg is not available");
+        return;
+    };
+    let temp = TempDir::new("run-to-frame-recursion");
+    let program_source = r#"using System;
+using System.Threading;
+
+class Program
+{
+    static int Rec(int n)
+    {
+        if (n == 0)
+        {
+            return 0;
+        }
+        int value = Rec(n - 1);
+        int sum = value + n;
+        return sum;
+    }
+
+    static void Main()
+    {
+        var result = Rec(3);
+        Console.WriteLine("RESULT:" + result);
+        Thread.Sleep(100);
+    }
+}
+"#;
+    let breakpoint_line = program_source
+        .lines()
+        .position(|line| line.contains("return 0;"))
+        .unwrap() as u32
+        + 1;
+    let call_line = program_source
+        .lines()
+        .position(|line| line.contains("int value = Rec(n - 1);"))
+        .unwrap() as u32
+        + 1;
+    let (project, program) = build_live_app(
+        &temp,
+        &framework,
+        "App",
+        &[("Program.cs", program_source)],
+    );
+    let workspace = project.parent().unwrap();
+    let tools = WorkspaceTools::new(
+        workspace.to_string_lossy().into_owned(),
+        temp.path().join("storage").to_string_lossy().into_owned(),
+    );
+    assert!(tools.grant());
+    let program_path = mink_runtime::debug::breakpoints::canonicalize_or_normalize(
+        &workspace.join("Program.cs").to_string_lossy(),
+    );
+    tools.debug_upsert_source_breakpoint(SourceBreakpointSpec {
+        id: None,
+        canonical_path: program_path,
+        requested_line: breakpoint_line,
+        enabled: true,
+        condition: None,
+        hit_count_operator: None,
+        hit_count_value: None,
+    }, None);
+    let launch = tools.debug_launch(live_launch_request(
+        &project,
+        &program,
+        &netcoredbg,
+        &framework,
+    ));
+    assert!(launch.started, "launch failed: {}", launch.message);
+    let session_id = launch.session_id.expect("session id");
+    let initial = wait_for_live_session(&tools, session_id, Duration::from_secs(20), |snapshot| {
+        snapshot.stage == DebugSessionStage::Paused
+            && snapshot.stop_reason == Some(DebugStopReason::Breakpoint)
+            && snapshot.current_line == Some(breakpoint_line)
+    });
+    let thread_id = initial.active_thread_id.expect("active thread");
+    let frames = tools.debug_get_call_stack(
+        session_id,
+        initial.stop_generation,
+        thread_id,
+        true,
+        false,
+    );
+    let rec_indices: Vec<usize> = frames
+        .iter()
+        .enumerate()
+        .filter_map(|(index, frame)| frame.method_signature.contains("Rec(").then_some(index))
+        .collect();
+    assert!(
+        rec_indices.len() >= 4,
+        "expected four Rec frames in {frames:#?}"
+    );
+    assert_eq!(rec_indices[0], 0, "{frames:#?}");
+    let targets = [(rec_indices[1], "1"), (rec_indices[2], "2"), (rec_indices[3], "3")];
+    for (index, expected_n) in targets {
+        assert_eq!(
+            live_variable_value(
+                &tools,
+                session_id,
+                initial.stop_generation,
+                frames[index].frame_id,
+                "n",
+            ),
+            expected_n,
+            "{frames:#?}"
+        );
+    }
+    let target = &frames[rec_indices[2]];
+    assert_eq!(target.source_line, Some(call_line), "{frames:#?}");
+
+    let started = tools.debug_run_to_frame(session_id, target.frame_id);
+    assert!(started.started, "run_to_frame failed: {}", started.message);
+    let stopped = wait_for_live_session(&tools, session_id, Duration::from_secs(10), |snapshot| {
+        snapshot.stage == DebugSessionStage::Paused
+            && snapshot.stop_reason == Some(DebugStopReason::RunToCursor)
+            && snapshot.stop_generation > initial.stop_generation
+    });
+    let final_frames = tools.debug_get_call_stack(
+        session_id,
+        stopped.stop_generation,
+        stopped.active_thread_id.unwrap_or(thread_id),
+        true,
+        false,
+    );
+    assert_eq!(
+        final_frames.len(),
+        frames.len() - 2,
+        "should step out exactly to the selected recursive depth: {final_frames:#?}"
+    );
+    let top = final_frames.first().expect("recursive caller frame");
+    assert!(top.method_signature.contains("Rec("), "{final_frames:#?}");
+    assert_eq!(top.source_line, Some(call_line), "{final_frames:#?}");
+    assert_eq!(
+        live_variable_value(
+            &tools,
+            session_id,
+            stopped.stop_generation,
+            top.frame_id,
+            "n",
+        ),
+        "2",
+        "must stop in Rec(2), not the same-named Rec(1) or outer Rec(3): {final_frames:#?}"
+    );
+
+    tools.debug_stop(session_id);
+    let _ = wait_for_live_session(&tools, session_id, Duration::from_secs(5), |snapshot| {
+        snapshot.stage == DebugSessionStage::Exited
+    });
+    tools.close();
 }

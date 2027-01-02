@@ -714,6 +714,17 @@ impl DebugState {
                 None,
             );
         }
+        // A clean apply has no per-module line, so say it happened (#1066).
+        if result.applied {
+            sink.append_console(
+                session_id,
+                DebugConsoleCategory::HotReload,
+                result.summary.clone(),
+                0,
+                false,
+                None,
+            );
+        }
         if was_paused && result.applied {
             sink.append_console(
                 session_id,

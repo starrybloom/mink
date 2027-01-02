@@ -19,6 +19,8 @@ public protocol DebugBackend: AnyObject, Sendable {
     func stepOver(sessionID: UInt64)
     func stepOut(sessionID: UInt64)
     func runToLocation(sessionID: UInt64, canonicalPath: String, line: UInt32) -> DebugStartResult
+    /// Resumes until execution returns to a caller frame (#1055).
+    func runToFrame(sessionID: UInt64, frameID: Int64) -> DebugStartResult
     func listSessions() -> [DebugSessionSnapshot]
     func selectSession(sessionID: UInt64) -> DebugSessionSnapshot?
 
@@ -461,6 +463,10 @@ public final class LiveDebugBackend: DebugBackend, @unchecked Sendable {
 
     public func stepOut(sessionID: UInt64) {
         tools.debugStepOut(sessionId: sessionID)
+    }
+
+    public func runToFrame(sessionID: UInt64, frameID: Int64) -> DebugStartResult {
+        Self.convert(startResult: tools.debugRunToFrame(sessionId: sessionID, frameId: frameID))
     }
 
     public func runToLocation(
