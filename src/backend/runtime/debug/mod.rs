@@ -25,6 +25,7 @@ pub mod format;
 pub mod history;
 pub mod hot_reload;
 pub mod hot_reload_project;
+mod line_diff;
 pub mod inspection;
 pub mod memory_snapshot;
 pub mod model;

@@ -1786,3 +1786,89 @@ class Program {
     );
     tools.debug_stop(session_id);
 }
+
+#[test]
+fn live_patched_debugger_keeps_a_breakpoint_on_its_edited_line() {
+    let Some(hot_reload_dir) = bundled_hot_reload_dir() else {
+        return;
+    };
+    let Some(patched_debugger) = patched_netcoredbg_dir() else {
+        eprintln!("skipping live edited-line Hot Reload test: no netcoredbg directory");
+        return;
+    };
+    let temp = TempDir::new("live-edited-line");
+    let workspace = temp.path().join("app");
+    fs::create_dir_all(&workspace).unwrap();
+    let source = r#"using System;
+using System.Threading;
+class Program {
+    static string Value(int i) {
+        var n = i;
+        return "yo-" + n;
+    }
+    static void Main() {
+        for (int i = 0; i < 1000; i++) {
+            Console.WriteLine(Value(i));
+            Thread.Sleep(50);
+        }
+    }
+}
+"#;
+    let line = source
+        .lines()
+        .position(|line| line.contains("return"))
+        .unwrap() as u32
+        + 1;
+    let (source_path, app_dll) = build_project_in(&workspace, source);
+    let path = source_path.to_string_lossy().into_owned();
+    let tools = WorkspaceTools::new(
+        workspace.to_string_lossy().into_owned(),
+        temp.path().join("storage").to_string_lossy().into_owned(),
+    );
+    assert!(tools.grant());
+    tools.debug_toggle_source_breakpoint(path.clone(), line, None);
+    let launch = tools.debug_launch(launch_request(
+        &workspace,
+        &workspace.join("App.csproj"),
+        &app_dll,
+        Vec::new(),
+        true,
+        &patched_debugger,
+        &hot_reload_dir,
+    ));
+    assert!(launch.started, "launch failed: {}", launch.message);
+    let session_id = launch.session_id.expect("session id");
+    let paused = wait_for_stage(
+        &tools,
+        session_id,
+        DebugSessionStage::Paused,
+        Duration::from_secs(20),
+    );
+    if !paused.hot_reload_supported {
+        eprintln!("skipping live edited-line test: adapter lacks capability");
+        tools.debug_stop(session_id);
+        return;
+    }
+    let updated = source
+        .replace("        var n = i;", "        // note\n        var n = i;")
+        .replace("\"yo-\"", "\"yo2-\"");
+    let result = tools.debug_apply_hot_reload(
+        session_id,
+        vec![DebugEnvVar {
+            key: path.clone(),
+            value: updated,
+        }],
+    );
+    assert!(result.applied, "apply failed: {}", result.summary);
+    let breakpoints = tools.debug_list_breakpoints(None);
+    assert_eq!(
+        breakpoints[0].requested_line,
+        Some(line + 1),
+        "{breakpoints:?}"
+    );
+    tools.debug_continue(session_id);
+    // The running call finishes the old code; the next one stops in the new.
+    let stopped = wait_for_paused_line(&tools, session_id, Duration::from_secs(10));
+    assert_eq!(stopped.current_line, Some(line + 1), "{stopped:?}");
+    tools.debug_stop(session_id);
+}

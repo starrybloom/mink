@@ -1700,7 +1700,10 @@ impl DebugSessionManager {
     ) {
         let paths = {
             let mut store = lock(&self.breakpoints);
-            let paths = store.shift_source_breakpoints(updates, &hot_reload.edited_breakpoints());
+            // The helper's updates come first: they follow a method that moved.
+            let mut updates = updates.to_vec();
+            updates.extend(hot_reload.committed_line_updates(session_id));
+            let paths = store.shift_source_breakpoints(&updates, &hot_reload.edited_breakpoints());
             let committed: Vec<String> = hot_reload
                 .committed_paths(session_id)
                 .iter()
