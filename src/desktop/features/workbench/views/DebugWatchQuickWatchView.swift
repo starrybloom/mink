@@ -764,7 +764,7 @@ public struct DebugQuickWatchDialogView: View {
                        !error.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         HStack(spacing: 6) {
                             MinkIcon(.triangleAlert, size: 13, tint: MinkPalette.fail.color)
-                            Text(error)
+                            Text(DebugWatchSupport.failureReason(error))
                                 .font(MinkTypography.font(for: .meta))
                                 .foregroundStyle(MinkPalette.fail.color)
                                 .fixedSize(horizontal: false, vertical: true)

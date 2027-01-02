@@ -7134,6 +7134,29 @@ struct DebugSessionCacheTests {
         #expect(backend.editorLineMainThreadCalls == 0)
     }
 
+    @Test("A saved Break All stop in library code shows the user frame (#1126)")
+    func historicalBreakInLibraryCodeShowsTheUserFrame() async {
+        let backend = MockDebugBackend()
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        var opened: [UInt32] = []
+        controller.onOpenLocation = { _, line, _ in opened.append(line) }
+        backend.setSession(makeSnapshot(sessionID: 1))
+        let library = makeFrame(
+            frameID: 0, sourceFile: nil, sourceLine: nil, isExternalCode: true, hasSource: false)
+        backend.setHistoricalSnapshots(
+            [makeHistoricalSnapshot(
+                reason: .pause, frames: [library, makeFrame(frameID: 3, sourceLine: 15)])],
+            for: 1)
+        controller.selectSession(sessionID: 1)
+        opened.removeAll()
+        controller.activateHistoricalSnapshot(snapshotID: 1)
+        await settle()
+        #expect(controller.selectedFrameID == 3)
+        #expect(controller.shownCallerFrame?.sourceLine == 15)
+        #expect(opened == [15])
+    }
+
     @Test("A new session reads as recording and one press pauses it (#1009)")
     func newSessionIsRecording() async {
         let backend = MockDebugBackend()
