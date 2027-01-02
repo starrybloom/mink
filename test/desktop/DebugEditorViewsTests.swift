@@ -1302,7 +1302,38 @@ struct DebugEditorViewsTests {
         #expect(idleLine.tooltip?.contains("Breakpoint") == true)
     }
 
+    @Test("Breakpoints return to solid red when the session ends (#1080)", arguments: [DebugSessionStage.exited, .failed])
+    func breakpointsAreSolidAfterTheSessionEnds(ending: DebugSessionStage) async throws {
+        _ = NSApplication.shared
+        let file = "/workspace/Program.cs"
+        let backend = MockDebugBackend()
+        backend.setBreakpoints([
+            Self.makeSourceBreakpoint(id: "bp-13", path: file, requestedLine: 13, boundLine: nil, state: .pending),
+        ])
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/workspace")
+        let hosted = hostEditorForTest(filePath: file, text: Self.makeFortyLineCSharpFixture(), controller: controller)
+        defer {
+            hosted.coordinator.dismantle(scrollView: hosted.scrollView)
+            hosted.window.close()
+        }
+        func glyph(after stage: DebugSessionStage) async -> DebugGutterGlyphKind? {
+            backend.emit(.sessionUpdated(Self.makeSession(stage: stage)))
+            for _ in 0..<20 { await Task.yield() }
+            #expect(controller.activeSession?.stage == stage)
+            hosted.coordinator.updateDebugState(
+                controller: controller, documentPath: file, hoveredGutterLine: nil, geometry: hosted.geometry
+            )
+            return hosted.ruler.debugStateProvider?(13)?.breakpointGlyph
+        }
+
+        // Live, with nothing bound by this session.
+        #expect(await glyph(after: .running) == .warning)
+        #expect(await glyph(after: ending) == .verified)
+    }
+
     @Test("Renders idle source breakpoints in LineNumberRulerView in Light and Dark modes including lines with diagnostics")
+
     func idleBreakpointsRenderInRulerBitmap() throws {
         _ = NSApplication.shared
         let file = "/ws/ExtensionTests.cs"

@@ -190,6 +190,14 @@ public final class DebugController {
         isHistoricalMode && !isToolbarTransitioning
     }
 
+    /// The PID the toolbar shows. While the next process is still being built or
+    /// launched, the ended session is still the active one and its PID is stale.
+    public var toolbarSessionPID: UInt32? {
+        guard let session = activeSession else { return nil }
+        if session.stage.isTerminal, isLaunchHookPending || isLaunchingSession { return nil }
+        return session.pid
+    }
+
     public var toolbarDisplayState: DebugToolbarDisplayState {
         if isStoppingLaunch { return .stopping }
         if let session = activeSession, !session.stage.isTerminal,
@@ -1716,6 +1724,15 @@ public final class DebugController {
         return progress.started
     }
 
+    /// A first launch can reach the backend before the adapter check has
+    /// answered, so a failed start checks again before it gives up.
+    private func presentDiagnosticIfAdapterMissing() {
+        perform(.workspace, { $0.resolveAdapter(bundledDebuggerDir: nil, bundledHotReloadDir: nil) }) {
+            $0.adapterResolution = $1
+            if !$1.available { $0.presentUnavailableDiagnostic() }
+        }
+    }
+
     @discardableResult
     private func applyLaunchResult(_ result: DebugStartResult) -> Bool {
         guard result.started else {
@@ -1724,6 +1741,7 @@ public final class DebugController {
                 ?? "Could not start debugging."
             pendingTransientStop = nil
             notifyRunStateIfChanged()
+            presentDiagnosticIfAdapterMissing()
             return false
         }
         lastErrorMessage = nil

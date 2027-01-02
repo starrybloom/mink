@@ -2820,6 +2820,47 @@ struct DebugControllerLifecycleTests {
         #expect(backend.launchCalls.count == 1)
     }
 
+    @Test("A failed first start shows the unavailable card when the debugger is missing (#1077)", arguments: [false, true])
+    func firstLaunchWithoutDebugger(debuggerAvailable: Bool) {
+        let backend = MockDebugBackend()
+        backend.setResolution(DebugAdapterResolution(
+            available: debuggerAvailable,
+            programPath: nil,
+            source: "none",
+            version: nil,
+            hotReloadDir: nil,
+            state: debuggerAvailable ? "ready" : "missing",
+            message: "netcoredbg was not found."
+        ))
+        backend.setLaunchResult(DebugStartResult(started: false, sessionID: nil, message: "Could not start."))
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        // The build finishes after trust is granted; nothing has checked the adapter.
+        var completions: [@MainActor (Bool, String?) -> Void] = []
+        controller.onRequestBuildForLaunch = { _, _, _, done in completions.append(done) }
+        let request = DebugLaunchRequest(projectPath: "/work/App.csproj", targetPath: "/work/App.csproj", programPath: "/work/App.dll", workingDir: "/work")
+        #expect(controller.startDebugging(request: request))
+        #expect(!controller.isUnavailableDiagnosticOpen)
+        completions[0](true, nil)
+        #expect(controller.isUnavailableDiagnosticOpen == !debuggerAvailable)
+    }
+
+    @Test("The toolbar shows no PID while the next session is starting (#1078)")
+    func noStalePIDWhileStarting() async {
+        let backend = MockDebugBackend()
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.emit(.sessionUpdated(makeSnapshot(sessionID: 1, pid: 4321, stage: .running)))
+        backend.emit(.sessionUpdated(makeSnapshot(sessionID: 1, pid: 4321, stage: .exited)))
+        await settleMainActor()
+        #expect(controller.toolbarSessionPID == 4321)
+        controller.onRequestBuildForLaunch = { _, _, _, _ in }
+        let request = DebugLaunchRequest(projectPath: "/work/App.csproj", targetPath: "/work/App.csproj", programPath: "/work/App.dll", workingDir: "/work")
+        #expect(controller.startDebugging(request: request))
+        #expect(controller.toolbarDisplayState == .starting)
+        #expect(controller.toolbarSessionPID == nil)
+    }
+
     @Test("Stop during adapter connection stops a late created session exactly once")
     func stopLateLaunch() async {
         let backend = MockDebugBackend()

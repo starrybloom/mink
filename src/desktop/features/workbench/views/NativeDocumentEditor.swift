@@ -3951,6 +3951,8 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         }
         let filePath = documentPath ?? ""
         let isDebugActive = controller.activeSession != nil || controller.isHistoricalMode
+        // An ended session stays selected for review; it no longer binds breakpoints.
+        let isSessionLive = controller.activeSession.map { !$0.stage.isTerminal } ?? false
         let fileBreakpoints = renderSignature?.fileBreakpoints
             ?? (filePath.isEmpty ? [] : controller.breakpointsForFile(filePath))
         var breakpointsByLine: [UInt32: SessionBreakpoint] = [:]
@@ -3985,7 +3987,7 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
                 activeException: isDebugActive ? controller.activeExceptionHelper : nil,
                 isPaused: isPaused,
                 hoveredLine: self.debugHoveredGutterLine,
-                isSessionActive: isDebugActive
+                isSessionActive: isSessionLive
             )
         }
         if let textView = session?.textView {
