@@ -2416,6 +2416,47 @@ struct DebugPinnedDataTipStackingTests {
         #expect(origins([Card(id: "b", anchor: anchor, height: 96)])["b"] == anchor)
     }
 }
+
+@Suite(.serialized)
+@MainActor
+struct DebugDiagnosticColumnTests {
+    @Test("CPU figures stay on one line in a narrow panel (#1095)")
+    func cpuFiguresStayOnOneLine() async throws {
+        let backend = MockDebugBackend()
+        let paused = makeSnapshot(stage: .paused, stopGeneration: 1)
+        backend.setSession(paused)
+        backend.setCPUProfileHandler { session, _, _, _, _ in
+            CpuProfileSnapshot(
+                sessionID: session, isRecording: false, rangeStartMs: 0, rangeEndMs: 45_000,
+                totalSamples: 19_000, hotPaths: [],
+                callTree: [CpuProfileNode(
+                    id: "root", functionName: "Program.<Main>$", totalCpuMs: 45_000, totalCpuPercent: 100,
+                    selfCpuMs: 12_345, selfCpuPercent: 27.4
+                )]
+            )
+        }
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        defer { controller.detachBackend() }
+        backend.emit(.sessionUpdated(paused))
+        await settleMainActor()
+        controller.activeDiagnosticTab = .cpuUsage
+        controller.refreshCPUProfile()
+        await settleMainActor()
+        try #require(controller.cpuProfileSnapshot != nil)
+
+        let elements = AccessibilityAuditHelper.audit(
+            DebugDiagnosticToolsView(controller: controller), size: CGSize(width: 470, height: 600)
+        )
+        for figure in ["100.0% · 45000 ms", "27.4% · 12345 ms"] {
+            let cell = try #require(elements.first { ($0.value ?? $0.label) == figure },
+                                    "\(elements.compactMap { $0.value ?? $0.label })")
+            #expect(cell.frame.height < 20, "\(figure) is \(cell.frame.height) pt tall")
+        }
+        let name = try #require(elements.first { ($0.value ?? $0.label) == "Program.<Main>$" })
+        #expect(name.frame.width >= 90, "\(name.frame.width)")
+    }
+}
 }
 
 @Suite("Debug controller lifecycle, toolbar and sessions (#116, #117, #126)")
