@@ -431,6 +431,14 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
         locked { stepOutCallsStorage.append(sessionID) }
     }
 
+    private var runToFrameCallsStorage: [Int64] = []
+    var runToFrameCalls: [Int64] { locked { runToFrameCallsStorage } }
+
+    func runToFrame(sessionID: UInt64, frameID: Int64) -> DebugStartResult {
+        locked { runToFrameCallsStorage.append(frameID) }
+        return DebugStartResult(started: true, sessionID: sessionID, errorState: nil, message: "")
+    }
+
     func runToLocation(
         sessionID: UInt64,
         canonicalPath: String,
@@ -3285,6 +3293,46 @@ struct DebugControllerLifecycleTests {
         #expect(idleBackend.runToLocationCalls.count == 1)
         #expect(idleBackend.runToLocationCalls[0].line == 55)
         #expect(idleController.activeSessionID == 30)
+    }
+
+    @Test("Run to Cursor on a caller frame runs to the frame; on the top frame, to its line (#1055)")
+    func runToCursorFromCallStack() async {
+        let backend = MockDebugBackend()
+        let snapshot = makeSnapshot(stage: .paused, stopGeneration: 1)
+        let top = makeFrame(stopGeneration: 1, frameID: 100)
+        let caller = makeFrame(stopGeneration: 1, frameID: 101)
+        backend.setSession(snapshot)
+        backend.setThreads([DebugThreadInfo(id: 10, name: "Main", isActive: true)])
+        backend.setCallStack([top, caller], forThread: 10)
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.emit(.sessionUpdated(snapshot))
+        await settleMainActor()
+        #expect(controller.callStack.map(\.frameID) == [100, 101])
+
+        controller.runToCursor(frame: caller)
+        await settleMainActor()
+        #expect(backend.runToFrameCalls == [101])
+        #expect(backend.runToLocationCalls.isEmpty)
+    }
+
+    @Test("Run to Cursor on the top frame keeps using its line (#1055)")
+    func runToCursorOnTopFrame() async {
+        let backend = MockDebugBackend()
+        let snapshot = makeSnapshot(stage: .paused, stopGeneration: 1)
+        let top = makeFrame(stopGeneration: 1, frameID: 100)
+        backend.setSession(snapshot)
+        backend.setThreads([DebugThreadInfo(id: 10, name: "Main", isActive: true)])
+        backend.setCallStack([top], forThread: 10)
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.emit(.sessionUpdated(snapshot))
+        await settleMainActor()
+
+        controller.runToCursor(frame: top)
+        await settleMainActor()
+        #expect(backend.runToFrameCalls.isEmpty)
+        #expect(backend.runToLocationCalls.map(\.line) == [top.sourceLine])
     }
 
     @Test("run to cursor works after an ended session and pending transient stops are owned and cleared (#847)")

@@ -643,9 +643,7 @@ public struct DebugCallStackView: View {
         .disabled(!canOpenSource || controller.isHistoricalMode)
 
         Button("Run to Cursor") {
-            if let file = frame.sourceFile, let line = frame.sourceLine {
-                controller.runToCursor(filePath: file, line: line)
-            }
+            controller.runToCursor(frame: frame)
         }
         .keyboardShortcut(KeyEquivalent("\u{F70D}"), modifiers: .control)
         .disabled(!canOpenSource || controller.isHistoricalMode)

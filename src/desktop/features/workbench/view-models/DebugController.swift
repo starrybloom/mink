@@ -2039,6 +2039,30 @@ public final class DebugController {
         runToLocation(filePath: filePath, line: line)
     }
 
+    /// Run to Cursor from a Call Stack row. A caller's line is already partly
+    /// run, so a breakpoint on it would not fire on return (#1055).
+    public func runToCursor(frame: DebugStackFrame) {
+        guard frame.frameID != callStack.first?.frameID else {
+            if let file = frame.sourceFile, let line = frame.sourceLine {
+                runToCursor(filePath: file, line: line)
+            }
+            return
+        }
+        guard backend != nil else {
+            lastErrorMessage = "The debugger is unavailable."
+            return
+        }
+        if isHistoricalMode { exitHistoricalModeForExecution() }
+        guard let current = activeSession, current.stage == .paused else {
+            lastErrorMessage = "Run to cursor requires a paused debug session."
+            return
+        }
+        guard effectiveInFlightCommand(for: current) == nil else { return }
+        let sessionID = current.sessionId
+        let frameID = frame.frameID
+        dispatchRunTo(sessionID: sessionID) { $0.runToFrame(sessionID: sessionID, frameID: frameID) }
+    }
+
     private func runToLocation(filePath: String, line: UInt32) {
         guard line > 0 else {
             lastErrorMessage = "Run to cursor line must be 1 or greater."
@@ -2085,13 +2109,20 @@ public final class DebugController {
     }
 
     private func dispatchRunToLocation(sessionID: UInt64, canonicalPath: String, line: UInt32) {
+        dispatchRunTo(sessionID: sessionID) {
+            $0.runToLocation(sessionID: sessionID, canonicalPath: canonicalPath, line: line)
+        }
+    }
+
+    private func dispatchRunTo(
+        sessionID: UInt64,
+        _ start: @escaping @Sendable (any DebugBackend) -> DebugStartResult
+    ) {
         localInFlightCommand = "runToLocation"
         localInFlightSessionID = sessionID
         clearInspectionForResume()
         markAIContextPreviewStale()
-        perform(.control(sessionID), {
-            $0.runToLocation(sessionID: sessionID, canonicalPath: canonicalPath, line: line)
-        }) { controller, result in
+        perform(.control(sessionID), start) { controller, result in
             guard controller.activeSessionID == sessionID else { return }
             if result.started {
                 controller.lastErrorMessage = nil
