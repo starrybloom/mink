@@ -427,7 +427,7 @@ struct WorkbenchShellSourceEditorCanvas: View {
 
     private static let gutterX: CGFloat = 24
     private static let foldChevronX: CGFloat = 47
-    private static let codeLeadingX: CGFloat = 73
+    private static let codeLeadingX: CGFloat = 80
 
     var body: some View {
         GeometryReader { proxy in
@@ -462,10 +462,10 @@ struct WorkbenchShellSourceEditorCanvas: View {
                         Rectangle()
                             .fill(MinkPalette.sub.color)
                             .frame(width: 1, height: 12)
-                            .offset(x: 168, y: item.y + 2)
+                            .offset(x: 175, y: item.y + 2)
                         WorkbenchIcon(
                             .circleCheck,
-                            x: 186,
+                            x: 193,
                             y: item.y,
                             width: 14,
                             height: 14,
@@ -473,7 +473,7 @@ struct WorkbenchShellSourceEditorCanvas: View {
                         )
                         WorkbenchLabel(
                             text: passed,
-                            x: 206,
+                            x: 213,
                             y: item.y,
                             font: WorkbenchNSFonts.ui12Regular,
                             color: MinkPalette.sub.color
