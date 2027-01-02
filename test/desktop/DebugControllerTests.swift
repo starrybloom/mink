@@ -2256,6 +2256,110 @@ struct DebugAutosBufferTests {
 
 }
 
+extension DesktopAppKitTestSuite {
+@Suite(.serialized)
+@MainActor
+struct DebugPinnedDataTipReloadTests {
+    @Test("An expanded pinned DataTip reloads its members when its frame is shown again (#1086)",
+          arguments: [false, true])
+    func expandedPinReloadsAfterFrameSwitch(collapsedMeanwhile: Bool) async throws {
+        _ = NSApplication.shared
+        let file = "/workspace/Program.cs"
+        let backend = MockDebugBackend()
+        let controller = DebugController()
+        backend.setCallStack([
+            makeFrame(frameID: 100, sourceFile: file),
+            makeFrame(frameID: 101, sourceFile: file),
+        ])
+        controller.attachBackend(backend, workspaceRoot: "/workspace")
+        defer { controller.detachBackend() }
+        func pin(available: Bool, collapsed: Bool = false) -> PinnedDataTipRecord {
+            PinnedDataTipRecord(
+                id: "pin-list", canonicalPath: file, line: 2, expression: "orders", collapsed: collapsed,
+                value: "Count = 1", variablesReference: available ? 7 : 0,
+                hasChildren: available, isAvailable: available
+            )
+        }
+        backend.setPinnedDataTips([pin(available: true)])
+        backend.setExpandResult(
+            [DebugVariableNode(id: "first", name: "[0]", value: "first-order")], forReference: 7
+        )
+        backend.emit(.sessionUpdated(makeSnapshot()))
+        await settleMainActor()
+        try #require(controller.selectedFrameID == 100)
+
+        let helper = AccessibilityAuditHelper(
+            rootView: DebugEditorOverlayHostView(
+                controller: controller, filePath: file, lineYPosition: { _ in 20 }, showModalSheets: false
+            ),
+            size: CGSize(width: 800, height: 600)
+        )
+        defer {
+            helper.window.close()
+            AccessibilityAuditHelper.drainMainRunLoopStop()
+        }
+        func element(_ identifier: String, in object: NSObject) -> NSObject? {
+            var visited = Set<ObjectIdentifier>()
+            var pending: [NSObject] = [object]
+            while let next = pending.popLast() {
+                guard visited.insert(ObjectIdentifier(next)).inserted else { continue }
+                let selector = NSSelectorFromString("accessibilityIdentifier")
+                if next.responds(to: selector),
+                   next.perform(selector)?.takeUnretainedValue() as? String == identifier {
+                    return next
+                }
+                let children = NSSelectorFromString("accessibilityChildren")
+                if next.responds(to: children),
+                   let found = next.perform(children)?.takeUnretainedValue() as? [NSObject] {
+                    pending += found
+                }
+                if let view = next as? NSView { pending += view.subviews }
+            }
+            return nil
+        }
+        func refresh() {
+            for _ in 0..<5 {
+                AccessibilityAuditHelper.drainMainRunLoopStop()
+                helper.hostingView.layoutSubtreeIfNeeded()
+            }
+        }
+        func shownText() -> String {
+            helper.snapshotElements()
+                .flatMap { [$0.label, $0.title, $0.value] }
+                .compactMap { $0 }
+                .joined(separator: "\n")
+        }
+        func press(_ identifier: String) throws {
+            _ = helper.snapshotElements()
+            let control = try #require(element(identifier, in: helper.hostingView))
+            control.perform(NSSelectorFromString("accessibilityPerformPress"))
+            refresh()
+        }
+
+        try press("debug.pinnedTip.expandChildren.pin-list")
+        #expect(shownText().contains("first-order"))
+
+        backend.setPinnedDataTips([pin(available: false)])
+        controller.selectFrame(101, navigateToSource: false)
+        refresh()
+        #expect(!shownText().contains("first-order"))
+        if collapsedMeanwhile {
+            controller.togglePinnedDataTipCollapsed(id: "pin-list")
+            refresh()
+        }
+
+        backend.setPinnedDataTips([pin(available: true, collapsed: collapsedMeanwhile)])
+        controller.selectFrame(100, navigateToSource: false)
+        refresh()
+        if collapsedMeanwhile {
+            controller.togglePinnedDataTipCollapsed(id: "pin-list")
+            refresh()
+        }
+        #expect(shownText().contains("first-order"))
+    }
+}
+}
+
 @Suite("Debug controller lifecycle, toolbar and sessions (#116, #117, #126)")
 @MainActor
 struct DebugControllerLifecycleTests {

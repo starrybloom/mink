@@ -181,6 +181,22 @@ public struct DebugPinnedDataTipCardView: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Pinned DataTip \(record.expression) at line \(record.line)")
         .accessibilityIdentifier("debug.pinnedTip.card.\(record.id)")
+        // A frame change or a stop drops the loaded rows while the card stays open (#1086).
+        .onChange(of: childrenToLoad, initial: true) { _, reference in
+            if let reference {
+                controller.expandVariable(reference: reference, ancestors: [])
+            }
+        }
+    }
+
+    /// The reference whose rows an open card is still missing.
+    private var childrenToLoad: UInt64? {
+        let reference = record.variablesReference
+        guard isChildrenExpanded, !record.collapsed, canExpandChildren,
+              controller.expandedVariableChildren[reference] == nil,
+              controller.variableExpansionErrors[reference] == nil,
+              !controller.expandingVariableRefs.contains(reference) else { return nil }
+        return reference
     }
 
     // MARK: - Header with Drag Handle
@@ -553,10 +569,6 @@ public struct DebugPinnedDataTipCardView: View {
             controller.collapseVariable(reference: record.variablesReference)
         } else {
             isChildrenExpanded = true
-            controller.expandVariable(
-                reference: record.variablesReference,
-                ancestors: []
-            )
         }
     }
 
