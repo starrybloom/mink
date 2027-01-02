@@ -1186,9 +1186,13 @@ impl DebugEventSink {
         }
         let session_id = snapshot.session_id;
         let stop_generation = snapshot.stop_generation;
-        let now = now_ms();
-        let perf_elapsed = lock(&self.perftip_tracker).on_stopped(session_id, now);
-        let elapsed_ms = perf_elapsed.or(snapshot.elapsed_since_resume_ms);
+        let elapsed_ms = snapshot.elapsed_since_resume_ms;
+        if let Some(elapsed) = elapsed_ms {
+            let _ = lock(&self.perftip_tracker)
+                .on_stopped_with_elapsed(session_id, elapsed);
+        } else {
+            let _ = lock(&self.perftip_tracker).on_stopped(session_id, now_ms());
+        }
         self.telemetry.set_paused(session_id, true);
 
         let reason = snapshot.stop_reason.unwrap_or(DebugStopReason::Other);
@@ -2097,6 +2101,59 @@ mod stop_inspection_tests {
             thread::sleep(Duration::from_millis(5));
         }
         assert!(predicate(), "timed out waiting for condition");
+    }
+
+    #[test]
+    fn timeline_stop_elapsed_matches_session_snapshot_duration() {
+        let _guard = test_lock();
+        let (server, client) = MockDapServer::spawn("");
+        let (state, session_id) = start_state(&server, client);
+        let session = state.sessions.get_session(session_id).unwrap();
+        // Force the tracker's separate wall clock far out of sync with the
+        // session's monotonic elapsed clock; the timeline must still use the
+        // duration reported by the session snapshot.
+        lock(&state.perftip_tracker).on_resumed(
+            session_id,
+            crate::debug::history::now_ms().saturating_sub(60_000),
+        );
+        server.emit_stopped(1);
+        let snapshot = session
+            .wait_for_snapshot(
+                |snapshot| snapshot.stage == DebugSessionStage::Paused,
+                Duration::from_secs(3),
+            )
+            .expect("session did not pause");
+        wait_until(Duration::from_secs(3), || {
+            lock(&state.timeline_store)
+                .query(session_id, None, None, None)
+                .events
+                .iter()
+                .any(|event| event.stop_generation == Some(snapshot.stop_generation))
+        });
+        let timeline = lock(&state.timeline_store).query(session_id, None, None, None);
+        let stop_event = timeline
+            .events
+            .iter()
+            .find(|event| event.stop_generation == Some(snapshot.stop_generation))
+            .expect("stop timeline event");
+        assert_eq!(
+            stop_event.elapsed_ms, snapshot.elapsed_since_resume_ms,
+            "timeline duration must match the session snapshot/PerfTip"
+        );
+        assert_eq!(
+            lock(&state.perftip_tracker).last_elapsed_ms(session_id),
+            snapshot.elapsed_since_resume_ms,
+            "PerfTip tracker duration must match the session snapshot"
+        );
+        wait_until(Duration::from_secs(3), || {
+            !lock(&state.history_store).list_snapshots(session_id).is_empty()
+        });
+        let snapshots = lock(&state.history_store).list_snapshots(session_id);
+        assert_eq!(
+            snapshots[0].elapsed_ms, snapshot.elapsed_since_resume_ms,
+            "historical stop duration must match the session snapshot"
+        );
+        drop(state);
     }
 
     #[test]
