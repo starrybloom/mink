@@ -221,7 +221,7 @@ public struct DebugCallStackView: View {
     private var displayItems: [DebugCallStackSupport.CallStackDisplayItem] {
         DebugCallStackSupport.buildDisplayItems(
             frames: controller.callStack,
-            activeFrame: controller.activeExecutionFrame,
+            activeFrame: controller.callStackMarkedFrame,
             selectedCallerFrame: controller.selectedCallerFrame,
             showExternalCode: controller.showExternalCode
         )
@@ -256,7 +256,7 @@ public struct DebugCallStackView: View {
     private func copyAllFrames() {
         DebugCallStackSupport.copyAllFramesToPasteboard(
             frames: controller.callStack.map { controller.shown($0) },
-            activeFrame: controller.shownExecutionFrame,
+            activeFrame: controller.callStackMarkedFrame.map { controller.shown($0) },
             selectedCallerFrame: controller.shownCallerFrame,
             showExternalCode: controller.showExternalCode
         )

@@ -366,6 +366,17 @@ public final class DebugController {
         return callStack.first
     }
 
+    /// The execution frame the Call Stack keeps unfolded. A saved stop in
+    /// library code with a user frame selected folds like the live one (#1130),
+    /// and keeps its marker while external code is shown.
+    public var callStackMarkedFrame: DebugStackFrame? {
+        if isHistoricalMode, !showExternalCode, activeExecutionFrame?.isExternalCode == true,
+           selectedCallerFrame?.isExternalCode == false {
+            return nil
+        }
+        return activeExecutionFrame
+    }
+
     // MARK: - Editor lines
 
     /// The editor line showing `line` of the running code. The debugger numbers
