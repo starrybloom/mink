@@ -133,7 +133,7 @@ enum DiagnosticSpellingUnderlineGeometry {
 /// underlying characters, layout metrics, undo stack, and save state are never
 /// modified (`#53`).
 final class DocumentEditorLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
-    private var lensStarts = Set<Int>()
+    private(set) var lensStarts = Set<Int>()
     private var lensHeight: CGFloat = 0
     /// Invoked after CodeLens spacing changes layout geometry (#994).
     var onLensSpacingChange: (() -> Void)?

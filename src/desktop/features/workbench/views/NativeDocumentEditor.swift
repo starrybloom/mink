@@ -1504,8 +1504,10 @@ final class NativeDocumentTextView: NSTextView {
                     y: origin.y + highlightRect.minY,
                     width: max(bounds.width, visibleRect.maxX),
                     height: highlightRect.height
-                ).intersection(rect)
-                if !washRect.isEmpty {
+                )
+                // Drawn whole: the edge bar sits at the rect's left, so a rect
+                // cut to a partial repaint puts a second bar mid-line (#1024).
+                if washRect.intersects(rect) {
                     DebugGutterAppKitDrawing.drawLineHighlight(highlight, in: washRect)
                 }
             }

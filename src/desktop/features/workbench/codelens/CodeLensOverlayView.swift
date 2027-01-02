@@ -51,7 +51,10 @@ public struct CodeLensOverlayView: View {
             scale: scale
         )
         let visibleSignature = geometry.rangeSignature
-        let documentTaskKey = "\(document.id)|\(document.fileURL?.path ?? "")|\(model.languageStatus.state)"
+        // A reload from disk replaces the editor session, even when no
+        // declaration moved (#1010).
+        let editor = ObjectIdentifier(session.textView)
+        let documentTaskKey = "\(document.id)|\(document.fileURL?.path ?? "")|\(model.languageStatus.state)|\(editor)"
         let matchedPopoverPlacement: CodeLensPlacement? = activePopover.flatMap { popover in
             geometry.placements.first { placement in
                 placement.annotation.testLens?.id == popover.lens.id
@@ -96,10 +99,10 @@ public struct CodeLensOverlayView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .clipped()
         .allowsHitTesting(!geometry.placements.isEmpty || (activePopover != nil && matchedPopoverPlacement != nil))
-        .onChange(of: offsets, initial: true) { _, value in
+        .onChange(of: LensSpacingTarget(editor: editor, offsets: offsets), initial: true) { _, target in
             let manager = session.textView.layoutManager as? DocumentEditorLayoutManager
-            manager?.setLensSpacing(at: value, height: CodeLensViewportGeometry.rowHeight * scale)
-            spacing = value
+            manager?.setLensSpacing(at: target.offsets, height: CodeLensViewportGeometry.rowHeight * scale)
+            spacing = target.offsets
         }
         .onChange(of: scale) { _, newScale in
             let manager = session.textView.layoutManager as? DocumentEditorLayoutManager
@@ -114,6 +117,11 @@ public struct CodeLensOverlayView: View {
         .onChange(of: visibleSignature, initial: true) { _, _ in
             controller.updateVisibleLines(geometry.visibleLines, in: model)
         }
+    }
+
+    private struct LensSpacingTarget: Equatable {
+        let editor: ObjectIdentifier
+        let offsets: Set<Int>
     }
 
     static func clampedPopoverOrigin(
