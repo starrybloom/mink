@@ -674,10 +674,9 @@ impl DebugState {
         }
         // Shift breakpoints for every module that applied with symbols, even
         // when a later module made the batch partial or uncertain.
-        if !updates.is_empty() {
-            self.sessions
-                .shift_source_breakpoints_after_hot_reload(&updates);
-        }
+        // An apply can also commit files without moving any line.
+        self.sessions
+            .shift_source_breakpoints_after_hot_reload(&updates, &self.hot_reload, session_id);
         if result.applied || applied_any {
             let _ = self.refresh_paused_stop_after_hot_reload(session_id);
         }
@@ -1601,6 +1600,7 @@ impl DebugEventSink {
         self.virtual_variables.clear_session(session_id);
         self.change_tracker.end_session(session_id);
         self.stop_cache.end_session(session_id);
+        self.hot_reload.cleanup_session(session_id);
         lock(&self.telemetry_pids).remove(&session_id);
     }
 

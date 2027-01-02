@@ -5,19 +5,23 @@
 //! deltas, line updates, or structured rude edits. Deltas are applied through
 //! the patched netcoredbg `minkApplyDeltas` DAP request.
 
-use std::collections::HashMap;
+use std::borrow::Cow;
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashMap, HashSet};
 use std::fs::OpenOptions;
+use std::hash::{Hash, Hasher};
 use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+use crate::debug::breakpoints::canonicalize_or_normalize;
 use crate::debug::dap::DapModuleEvent;
 use crate::debug::model::{
     DebugSessionStage, HotReloadApplyOutcome, HotReloadApplyResult,
@@ -377,6 +381,8 @@ struct HotReloadEntry {
     loaded_modules: HashMap<String, LoadedModuleRecord>,
     batch_id: u64,
     disabled: bool,
+    /// Sources the running apply committed.
+    committed: Vec<HotReloadSourceFile>,
 }
 
 impl Drop for HotReloadEntry {
@@ -406,6 +412,36 @@ fn create_private_session_dir(session_id: u64) -> Result<PathBuf, String> {
 pub struct HotReloadSession {
     /// Locked only to find a session; each apply holds just its own entry.
     sessions: Mutex<HashMap<u64, Arc<Mutex<HotReloadEntry>>>>,
+    /// Never held across an apply, so a breakpoint change does not wait on one.
+    applied: Arc<Mutex<AppliedSources>>,
+}
+
+/// What a breakpoint change needs to know about the code each process runs.
+#[derive(Default)]
+struct AppliedSources {
+    /// Hash of each source a process runs; `None` while its baseline loads.
+    sessions: HashMap<u64, Option<HashMap<String, u64>>>,
+    /// Sources a finished apply committed, waiting for the line shift.
+    committed: HashMap<u64, Vec<HotReloadSourceFile>>,
+    /// Breakpoints numbered for unapplied edits, which the next shift skips.
+    edited_breakpoints: HashSet<String>,
+}
+
+fn text_hash(text: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn source_hashes<'a>(
+    sources: impl IntoIterator<Item = &'a HotReloadSourceFile>,
+) -> impl Iterator<Item = (String, u64)> {
+    sources.into_iter().map(|source| {
+        (
+            canonicalize_or_normalize(&source.file_path),
+            text_hash(&source.text),
+        )
+    })
 }
 
 impl Default for HotReloadSession {
@@ -418,6 +454,67 @@ impl HotReloadSession {
     pub fn new() -> Self {
         Self {
             sessions: Mutex::new(HashMap::new()),
+            applied: Arc::default(),
+        }
+    }
+
+    fn applied(&self) -> MutexGuard<'_, AppliedSources> {
+        self.applied
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Records whether breakpoint `id` was placed on a line of edits that are
+    /// not applied yet: `buffer` (else the file on disk) differs from the code
+    /// a process runs.
+    pub(crate) fn note_breakpoint(&self, id: &str, path: &str, buffer: Option<&str>) {
+        let mut applied = self.applied();
+        if applied.sessions.is_empty() {
+            return;
+        }
+        let path = canonicalize_or_normalize(path);
+        let disk = || std::fs::read_to_string(&path).ok();
+        let Some(text) = buffer.map(Cow::Borrowed).or_else(|| disk().map(Cow::Owned)) else {
+            return;
+        };
+        let edited = applied.sessions.values().any(|sources| match sources {
+            Some(sources) => sources
+                .get(&path)
+                .is_some_and(|hash| *hash != text_hash(&text)),
+            // Still loading: the baseline is what is on disk.
+            None => disk().is_some_and(|disk| disk != *text),
+        });
+        if edited {
+            applied.edited_breakpoints.insert(id.to_string());
+        } else {
+            applied.edited_breakpoints.remove(id);
+        }
+    }
+
+    /// Breakpoints the next line shift must leave where they are.
+    pub(crate) fn edited_breakpoints(&self) -> HashSet<String> {
+        self.applied().edited_breakpoints.clone()
+    }
+
+    /// The sources the last apply of `session_id` committed, by canonical path.
+    pub(crate) fn committed_paths(&self, session_id: u64) -> Vec<String> {
+        self.applied()
+            .committed
+            .get(&session_id)
+            .map(|files| source_hashes(files).map(|(path, _)| path).collect())
+            .unwrap_or_default()
+    }
+
+    /// Makes the committed sources the applied ones and clears the marks of
+    /// their breakpoints. Called after the line shift.
+    pub(crate) fn finish_commit(&self, session_id: u64, breakpoint_ids: &[String]) {
+        let mut applied = self.applied();
+        let files = applied.committed.remove(&session_id).unwrap_or_default();
+        if let Some(Some(sources)) = applied.sessions.get_mut(&session_id) {
+            sources.extend(source_hashes(&files));
+        }
+        for id in breakpoint_ids {
+            applied.edited_breakpoints.remove(id);
         }
     }
 
@@ -466,15 +563,35 @@ impl HotReloadSession {
 
         let delta_dir = create_private_session_dir(session_id)?;
         let loader_dir = delta_dir.clone();
+        self.applied().sessions.insert(session_id, None);
+        let applied = Arc::clone(&self.applied);
         let loader = match thread::Builder::new()
             .name(format!("mink-hot-reload-load-{session_id}"))
             .spawn(move || {
-                let modules = load()?;
-                resolve_module_states(modules)
+                let states = load().and_then(resolve_module_states);
+                let mut applied = applied
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                match &states {
+                    Ok(states) => {
+                        if let Some(sources) = applied.sessions.get_mut(&session_id) {
+                            *sources = Some(
+                                source_hashes(states.iter().flat_map(|s| &s.module.sources))
+                                    .collect(),
+                            );
+                        }
+                    }
+                    // Nothing can be applied, so nothing will be shifted.
+                    Err(_) => {
+                        applied.sessions.remove(&session_id);
+                    }
+                }
+                states
             }) {
             Ok(loader) => loader,
             Err(error) => {
                 let _ = std::fs::remove_dir_all(&loader_dir);
+                self.applied().sessions.remove(&session_id);
                 return Err(format!("failed to spawn Hot Reload load thread: {error}"));
             }
         };
@@ -486,6 +603,7 @@ impl HotReloadSession {
             loaded_modules: HashMap::new(),
             batch_id: 0,
             disabled: false,
+            committed: Vec::new(),
         };
         self.sessions
             .lock()
@@ -574,6 +692,14 @@ impl HotReloadSession {
             apply_deltas,
         );
         result.batch_id = entry.batch_id;
+        let committed = std::mem::take(&mut entry.committed);
+        if !committed.is_empty() {
+            self.applied()
+                .committed
+                .entry(session_id)
+                .or_default()
+                .extend(committed);
+        }
         (result, updates)
     }
 
@@ -582,6 +708,12 @@ impl HotReloadSession {
     pub fn cleanup_session(&self, session_id: u64) {
         let entry = self.sessions.lock().unwrap().remove(&session_id);
         drop(entry);
+        let mut applied = self.applied();
+        applied.sessions.remove(&session_id);
+        applied.committed.remove(&session_id);
+        if applied.sessions.is_empty() {
+            applied.edited_breakpoints.clear();
+        }
     }
 }
 
@@ -1053,6 +1185,7 @@ impl HotReloadEntry {
         if let Modules::Ready(modules) = &mut self.modules {
             for module in pending {
                 files.extend(module.changed.iter().map(|file| file.file_path.clone()));
+                self.committed.extend(module.changed.iter().cloned());
                 let history = &mut modules[module.index].history;
                 history.push(module.changed);
                 generation = generation.max(history.len());
@@ -1596,6 +1729,7 @@ mod tests {
             loaded_modules: HashMap::new(),
             batch_id: 7,
             disabled: false,
+            committed: Vec::new(),
         }
     }
 

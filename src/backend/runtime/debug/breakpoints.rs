@@ -443,7 +443,12 @@ impl BreakpointStore {
 
     /// Shifts stored source breakpoint lines in the edited files after a Hot
     /// Reload apply and returns the canonical paths that changed.
-    pub(crate) fn shift_source_breakpoints(&mut self, updates: &[LineUpdateSource]) -> Vec<String> {
+    /// `keep` holds breakpoints already numbered for the new text.
+    pub(crate) fn shift_source_breakpoints(
+        &mut self,
+        updates: &[LineUpdateSource],
+        keep: &HashSet<String>,
+    ) -> Vec<String> {
         if updates.is_empty() {
             return Vec::new();
         }
@@ -460,7 +465,7 @@ impl BreakpointStore {
         let mut changed_ids = Vec::new();
         let mut changed_paths = std::collections::BTreeSet::new();
         for record in self.records.values_mut() {
-            if record.kind != BreakpointKind::Source {
+            if record.kind != BreakpointKind::Source || keep.contains(&record.id) {
                 continue;
             }
             let Some(path) = record.canonical_path.as_deref() else {
@@ -1972,7 +1977,7 @@ mod tests {
                 new_start: 8,
             }],
         }];
-        let changed = store.shift_source_breakpoints(&updates);
+        let changed = store.shift_source_breakpoints(&updates, &HashSet::new());
         assert_eq!(changed.len(), 1);
         assert!(store.binding(1, &moved).is_none());
         let lines: Vec<u32> = store

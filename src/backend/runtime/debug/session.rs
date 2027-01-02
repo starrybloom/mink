@@ -1695,10 +1695,20 @@ impl DebugSessionManager {
     pub(crate) fn shift_source_breakpoints_after_hot_reload(
         &self,
         updates: &[crate::debug::hot_reload::LineUpdateSource],
+        hot_reload: &crate::debug::hot_reload::HotReloadSession,
+        session_id: u64,
     ) {
         let paths = {
             let mut store = lock(&self.breakpoints);
-            store.shift_source_breakpoints(updates)
+            let paths = store.shift_source_breakpoints(updates, &hot_reload.edited_breakpoints());
+            let committed: Vec<String> = hot_reload
+                .committed_paths(session_id)
+                .iter()
+                .flat_map(|path| store.source_breakpoints_for_path(path))
+                .map(|record| record.id)
+                .collect();
+            hot_reload.finish_commit(session_id, &committed);
+            paths
         };
         if paths.is_empty() {
             return;
@@ -1749,11 +1759,26 @@ impl DebugSessionManager {
     }
 
     pub fn toggle_source_breakpoint(&self, path: &str, line: u32) -> BreakpointToggleResult {
+        self.toggle_source_breakpoint_noting(path, line, |_| {})
+    }
+
+    /// `added` runs for a new breakpoint while the store is still locked, so a
+    /// Hot Reload line shift cannot come between the two.
+    pub(crate) fn toggle_source_breakpoint_noting(
+        &self,
+        path: &str,
+        line: u32,
+        added: impl FnOnce(&BreakpointRecord),
+    ) -> BreakpointToggleResult {
         // Read before locking the store: the two locks are never nested here.
         let active_session_id = self.active_session_id();
         let result = {
             let mut store = lock(&self.breakpoints);
-            store.toggle_source_breakpoint(path, line, active_session_id)
+            let result = store.toggle_source_breakpoint(path, line, active_session_id);
+            if let BreakpointToggleResult::Added(record) = &result {
+                added(record);
+            }
+            result
         };
         let record = result.clone().into_record();
         let warning = record.validation_error.clone();
@@ -1765,9 +1790,26 @@ impl DebugSessionManager {
     }
 
     pub fn upsert_source_breakpoint(&self, spec: SourceBreakpointSpec) -> BreakpointRecord {
+        self.upsert_source_breakpoint_noting(spec, |_| {})
+    }
+
+    /// Like [`Self::toggle_source_breakpoint_noting`]; `placed` runs for a new
+    /// breakpoint and for one moved to another line.
+    pub(crate) fn upsert_source_breakpoint_noting(
+        &self,
+        spec: SourceBreakpointSpec,
+        placed: impl FnOnce(&BreakpointRecord),
+    ) -> BreakpointRecord {
         let record = {
             let mut store = lock(&self.breakpoints);
-            store.upsert_source_breakpoint(spec)
+            let before = store.source_breakpoints_for_path(&spec.canonical_path);
+            let record = store.upsert_source_breakpoint(spec);
+            if !before.iter().any(|previous| {
+                previous.id == record.id && previous.requested_line == record.requested_line
+            }) {
+                placed(&record);
+            }
+            record
         };
         let warning = record.validation_error.clone();
         self.emit_idle_breakpoints(warning);

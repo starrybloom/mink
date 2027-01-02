@@ -1278,8 +1278,8 @@ class Program {
         temp.path().join("storage").to_string_lossy().into_owned(),
     );
     assert!(tools.grant());
-    tools.debug_toggle_source_breakpoint(source_string.clone(), lambda_line);
-    tools.debug_toggle_source_breakpoint(source_string.clone(), local_line);
+    tools.debug_toggle_source_breakpoint(source_string.clone(), lambda_line, None);
+    tools.debug_toggle_source_breakpoint(source_string.clone(), local_line, None);
     let request = launch_request(
         &workspace,
         &workspace.join("App.csproj"),
@@ -1378,7 +1378,7 @@ class Program {
         temp.path().join("storage").to_string_lossy().into_owned(),
     );
     assert!(tools.grant());
-    tools.debug_toggle_source_breakpoint(source_string.clone(), console_line);
+    tools.debug_toggle_source_breakpoint(source_string.clone(), console_line, None);
     let request = launch_request(
         &workspace,
         &workspace.join("App.csproj"),
@@ -1470,7 +1470,7 @@ class Program {
         temp.path().join("storage").to_string_lossy().into_owned(),
     );
     assert!(tools.grant());
-    tools.debug_toggle_source_breakpoint(source_string.clone(), console_line);
+    tools.debug_toggle_source_breakpoint(source_string.clone(), console_line, None);
     let request = launch_request(
         &workspace,
         &workspace.join("App.csproj"),
@@ -1610,5 +1610,121 @@ class Program {
         variables.locals
     );
     unsubscribe(subscription);
+    tools.debug_stop(session_id);
+}
+
+#[test]
+fn live_patched_debugger_keeps_breakpoints_set_on_unapplied_lines() {
+    let Some(hot_reload_dir) = bundled_hot_reload_dir() else {
+        return;
+    };
+    let Some(patched_debugger) = patched_netcoredbg_dir() else {
+        eprintln!("skipping live edited-breakpoint Hot Reload test: no netcoredbg directory");
+        return;
+    };
+    let temp = TempDir::new("live-edited-breakpoint");
+    let workspace = temp.path().join("app");
+    fs::create_dir_all(&workspace).unwrap();
+    let source = r#"using System;
+using System.Threading;
+class Program {
+    static void Main() {
+        for (int i = 0; i < 1000; i++) {
+            var a = i;
+            var b = a + 1;
+            var c = b + 1;
+            Console.WriteLine(c);
+            Thread.Sleep(50);
+        }
+    }
+}
+"#;
+    let line_of = |needle: &str| {
+        source
+            .lines()
+            .position(|line| line.contains(needle))
+            .unwrap() as u32
+            + 1
+    };
+    let (source_path, app_dll) = build_project_in(&workspace, source);
+    let path = source_path.to_string_lossy().into_owned();
+    let tools = WorkspaceTools::new(
+        workspace.to_string_lossy().into_owned(),
+        temp.path().join("storage").to_string_lossy().into_owned(),
+    );
+    assert!(tools.grant());
+    tools.debug_toggle_source_breakpoint(path.clone(), line_of("var a"), None);
+    let launch = tools.debug_launch(launch_request(
+        &workspace,
+        &workspace.join("App.csproj"),
+        &app_dll,
+        Vec::new(),
+        true,
+        &patched_debugger,
+        &hot_reload_dir,
+    ));
+    assert!(launch.started, "launch failed: {}", launch.message);
+    let session_id = launch.session_id.expect("session id");
+    let paused = wait_for_stage(
+        &tools,
+        session_id,
+        DebugSessionStage::Paused,
+        Duration::from_secs(20),
+    );
+    if !paused.hot_reload_supported {
+        eprintln!("skipping live edited-breakpoint test: adapter lacks capability");
+        tools.debug_stop(session_id);
+        return;
+    }
+    let lines = || {
+        let mut lines: Vec<u32> = tools
+            .debug_list_breakpoints(None)
+            .iter()
+            .filter_map(|breakpoint| breakpoint.requested_line)
+            .collect();
+        lines.sort_unstable();
+        lines
+    };
+    let apply = |text: &str| {
+        let result = tools.debug_apply_hot_reload(
+            session_id,
+            vec![DebugEnvVar {
+                key: path.clone(),
+                value: text.to_string(),
+            }],
+        );
+        assert!(result.applied, "apply failed: {}", result.summary);
+    };
+
+    // Two lines inserted above, then one breakpoint set in the editor (new
+    // numbering) and one from a stack frame (running numbering).
+    let two = source.replace("    static void Main()", "\n\n    static void Main()");
+    tools.debug_toggle_source_breakpoint(
+        path.clone(),
+        line_of("Console.WriteLine") + 2,
+        Some(two.clone()),
+    );
+    tools.debug_toggle_source_breakpoint(path.clone(), line_of("var b"), None);
+    apply(&two);
+    assert_eq!(
+        lines(),
+        vec![
+            line_of("var a") + 2,
+            line_of("var b") + 2,
+            line_of("Console.WriteLine") + 2,
+        ]
+    );
+
+    // The mark is gone once applied: the next apply shifts all three.
+    let three = source.replace("    static void Main()", "\n\n\n    static void Main()");
+    apply(&three);
+    assert_eq!(
+        lines(),
+        vec![
+            line_of("var a") + 3,
+            line_of("var b") + 3,
+            line_of("Console.WriteLine") + 3,
+        ]
+    );
     tools.debug_stop(session_id);
 }

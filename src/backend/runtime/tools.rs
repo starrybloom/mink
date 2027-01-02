@@ -1290,25 +1290,48 @@ impl WorkspaceTools {
         }
     }
 
-    /// Toggles a source breakpoint at `path:line`.
+    /// Toggles a source breakpoint at `path:line`. An editor passes its
+    /// `buffer_text` when `line` is a line of that buffer; leave it out for a
+    /// line of the running code, such as a call stack frame's.
+    #[uniffi::method(default(buffer_text = None))]
     pub fn debug_toggle_source_breakpoint(
         &self,
         path: String,
         line: u32,
+        buffer_text: Option<String>,
     ) -> BreakpointUpdateEvent {
         let state = lock(&self.inner).debug.clone();
-        let result = state.sessions.toggle_source_breakpoint(&path, line);
+        let result = state
+            .sessions
+            .toggle_source_breakpoint_noting(&path, line, |record| {
+                if let Some(text) = &buffer_text {
+                    state
+                        .hot_reload
+                        .note_breakpoint(&record.id, &path, Some(text));
+                }
+            });
         let record = result.into_record();
         debug_breakpoint_update(&state, Some(&record))
     }
 
-    /// Creates or updates a source breakpoint.
+    /// Creates or updates a source breakpoint. `buffer_text` is the editor
+    /// buffer its line refers to; without it the file on disk is used.
+    #[uniffi::method(default(buffer_text = None))]
     pub fn debug_upsert_source_breakpoint(
         &self,
         spec: SourceBreakpointSpec,
+        buffer_text: Option<String>,
     ) -> BreakpointUpdateEvent {
         let state = lock(&self.inner).debug.clone();
-        let record = state.sessions.upsert_source_breakpoint(spec);
+        let record = state
+            .sessions
+            .upsert_source_breakpoint_noting(spec, |record| {
+                if let Some(path) = record.canonical_path.as_deref() {
+                    state
+                        .hot_reload
+                        .note_breakpoint(&record.id, path, buffer_text.as_deref());
+                }
+            });
         debug_breakpoint_update(&state, Some(&record))
     }
 

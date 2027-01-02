@@ -138,7 +138,7 @@ fn debug_persistence_surfaces_work_while_restricted_and_round_trip() {
     fs::write(&source_path, "class Program { static void Main() {} }\n").unwrap();
     let canonical_source = source_path.to_string_lossy().into_owned();
 
-    let toggled = tools.debug_toggle_source_breakpoint(canonical_source.clone(), 1);
+    let toggled = tools.debug_toggle_source_breakpoint(canonical_source.clone(), 1, None);
     assert_eq!(toggled.breakpoints.len(), 1);
     let breakpoint_id = toggled.breakpoints[0].id.clone();
     assert!(toggled.breakpoints[0].enabled);
@@ -156,7 +156,7 @@ fn debug_persistence_surfaces_work_while_restricted_and_round_trip() {
         condition: Some("true".to_string()),
         hit_count_operator: None,
         hit_count_value: None,
-    });
+    }, None);
     assert!(upserted.breakpoints.iter().any(|bp| bp.condition.as_deref() == Some("true")));
 
     let function = tools.debug_upsert_function_breakpoint(FunctionBreakpointSpec {
@@ -452,7 +452,7 @@ class Program {
     let canonical = mink_runtime::debug::breakpoints::canonicalize_or_normalize(
         &source_path.to_string_lossy(),
     );
-    let bp = tools.debug_toggle_source_breakpoint(canonical, breakpoint_line);
+    let bp = tools.debug_toggle_source_breakpoint(canonical, breakpoint_line, None);
     assert_eq!(bp.breakpoints.len(), 1);
 
     let events: Arc<Mutex<Vec<Event>>> = Arc::new(Mutex::new(Vec::new()));

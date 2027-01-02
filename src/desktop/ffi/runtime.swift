@@ -1476,9 +1476,11 @@ public protocol WorkspaceToolsProtocol: AnyObject, Sendable {
     func debugTimelineEvictionInfo(sessionId: UInt64)  -> DebugTimelineEvictionInfo
     
     /**
-     * Toggles a source breakpoint at `path:line`.
+     * Toggles a source breakpoint at `path:line`. An editor passes its
+     * `buffer_text` when `line` is a line of that buffer; leave it out for a
+     * line of the running code, such as a call stack frame's.
      */
-    func debugToggleSourceBreakpoint(path: String, line: UInt32)  -> BreakpointUpdateEvent
+    func debugToggleSourceBreakpoint(path: String, line: UInt32, bufferText: String?)  -> BreakpointUpdateEvent
     
     /**
      * Removes one pinned DataTip.
@@ -1501,9 +1503,10 @@ public protocol WorkspaceToolsProtocol: AnyObject, Sendable {
     func debugUpsertFunctionBreakpoint(spec: FunctionBreakpointSpec)  -> BreakpointUpdateEvent
     
     /**
-     * Creates or updates a source breakpoint.
+     * Creates or updates a source breakpoint. `buffer_text` is the editor
+     * buffer its line refers to; without it the file on disk is used.
      */
-    func debugUpsertSourceBreakpoint(spec: SourceBreakpointSpec)  -> BreakpointUpdateEvent
+    func debugUpsertSourceBreakpoint(spec: SourceBreakpointSpec, bufferText: String?)  -> BreakpointUpdateEvent
     
     /**
      * Discovers .NET solutions and projects offline in this workspace.
@@ -2792,15 +2795,18 @@ open func debugTimelineEvictionInfo(sessionId: UInt64) -> DebugTimelineEvictionI
 }
     
     /**
-     * Toggles a source breakpoint at `path:line`.
+     * Toggles a source breakpoint at `path:line`. An editor passes its
+     * `buffer_text` when `line` is a line of that buffer; leave it out for a
+     * line of the running code, such as a call stack frame's.
      */
-open func debugToggleSourceBreakpoint(path: String, line: UInt32) -> BreakpointUpdateEvent  {
+open func debugToggleSourceBreakpoint(path: String, line: UInt32, bufferText: String? = nil) -> BreakpointUpdateEvent  {
     return try!  FfiConverterTypeBreakpointUpdateEvent_lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_mink_runtime_fn_method_workspacetools_debug_toggle_source_breakpoint(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(path),
-        FfiConverterUInt32.lower(line),uniffiCallStatus
+        FfiConverterUInt32.lower(line),
+        FfiConverterOptionString.lower(bufferText),uniffiCallStatus
     )
 })
 }
@@ -2863,14 +2869,16 @@ open func debugUpsertFunctionBreakpoint(spec: FunctionBreakpointSpec) -> Breakpo
 }
     
     /**
-     * Creates or updates a source breakpoint.
+     * Creates or updates a source breakpoint. `buffer_text` is the editor
+     * buffer its line refers to; without it the file on disk is used.
      */
-open func debugUpsertSourceBreakpoint(spec: SourceBreakpointSpec) -> BreakpointUpdateEvent  {
+open func debugUpsertSourceBreakpoint(spec: SourceBreakpointSpec, bufferText: String? = nil) -> BreakpointUpdateEvent  {
     return try!  FfiConverterTypeBreakpointUpdateEvent_lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_mink_runtime_fn_method_workspacetools_debug_upsert_source_breakpoint(
             self.uniffiCloneHandle(),
-        FfiConverterTypeSourceBreakpointSpec_lower(spec),uniffiCallStatus
+        FfiConverterTypeSourceBreakpointSpec_lower(spec),
+        FfiConverterOptionString.lower(bufferText),uniffiCallStatus
     )
 })
 }
