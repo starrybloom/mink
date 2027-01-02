@@ -1317,6 +1317,37 @@ public final class WorkbenchViewModel {
         URL(fileURLWithPath: url.path).standardizedFileURL.resolvingSymlinksInPath()
     }
 
+    /// The path bar for a file that no explorer node has described, such as one
+    /// in a folder that has not been expanded yet (#1133).
+    func fileBreadcrumbs(for url: URL) -> [BreadcrumbSegment] {
+        let path = DiagnosticTargetIdentity.canonicalPath(url.path)
+        let relative = explorerRevealWorkspaceDirectory.flatMap { root -> String? in
+            let prefix = DiagnosticTargetIdentity.canonicalPath(root) + "/"
+            return path.hasPrefix(prefix) ? String(path.dropFirst(prefix.count)) : nil
+        }
+        let parent = url.deletingLastPathComponent().lastPathComponent
+        return Self.fileBreadcrumbs(
+            for: url,
+            title: relative == nil || workspaceTitle.isEmpty ? parent : workspaceTitle,
+            folders: relative?.split(separator: "/").dropLast().map(String.init) ?? [],
+            baseID: "file-\(path)")
+    }
+
+    private static func fileBreadcrumbs(
+        for url: URL, title: String, folders: [String], baseID: String
+    ) -> [BreadcrumbSegment] {
+        var segments = [BreadcrumbSegment(id: "\(baseID)-project", icon: .project, title: title)]
+        for (index, folder) in folders.enumerated() {
+            segments.append(BreadcrumbSegment(id: "\(baseID)-folder-\(index)", icon: .folder, title: folder))
+        }
+        segments.append(BreadcrumbSegment(
+            id: "\(baseID)-file",
+            icon: url.pathExtension.lowercased() == "json" ? .braces : .fileCode,
+            title: url.lastPathComponent,
+            isCurrent: true))
+        return segments
+    }
+
     private func makeReviewedDocument(for target: EditorReviewDiskTarget) -> WorkbenchDocument {
         let url = target.canonicalURL
         let file = target.file
@@ -1340,28 +1371,8 @@ public final class WorkbenchViewModel {
             let title = workspaceTitle.isEmpty
                 ? url.deletingLastPathComponent().lastPathComponent
                 : workspaceTitle
-            let baseID = "review-\(url.path)"
-            var segments = [
-                BreadcrumbSegment(
-                    id: "\(baseID)-project",
-                    icon: .project,
-                    title: title
-                ),
-            ]
-            for (index, folder) in folders.enumerated() {
-                segments.append(BreadcrumbSegment(
-                    id: "\(baseID)-folder-\(index)",
-                    icon: .folder,
-                    title: folder
-                ))
-            }
-            segments.append(BreadcrumbSegment(
-                id: "\(baseID)-file",
-                icon: url.pathExtension.lowercased() == "json" ? .braces : .fileCode,
-                title: fileName,
-                isCurrent: true
-            ))
-            breadcrumbs = segments
+            breadcrumbs = Self.fileBreadcrumbs(
+                for: url, title: title, folders: folders, baseID: "review-\(url.path)")
         }
         let resolvedLanguage = DocumentLanguage(fileName: fileName, iconKind: iconKind)
         let effective = effectiveLanguage(for: resolvedLanguage)

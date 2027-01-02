@@ -666,6 +666,26 @@ struct SymbolNavigationTests {
         #expect(model.activeDocument?.cursorLine == 3)
     }
 
+    @Test func fileInAnUnexpandedFolderGetsItsPathBar() async throws {
+        let fixture = try Fixture.make(service: NavigationTestService())
+        defer { fixture.cleanup() }
+        let folder = fixture.root.appendingPathComponent("App", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = folder.appendingPathComponent("Far.cs")
+        try "class Far {}\n".write(to: url, atomically: true, encoding: .utf8)
+        // No loader: the explorer has not listed the folder yet.
+        let model = WorkbenchViewModel(lspService: NavigationTestService())
+        model.workspaceTitle = "far"
+        model.workspaceLocationPath = fixture.root.path
+
+        let target = NavigationTarget(
+            uri: url.absoluteString, path: url.path, fileName: "Far.cs",
+            line: 0, character: 0, symbol: "Far")
+        #expect(await model.openLocation(target, recordingHistory: false))
+        #expect(model.activeDocument?.breadcrumbs.map(\.title) == ["far", "App", "Far.cs"])
+        #expect(model.activeDocument?.breadcrumbs.map(\.icon) == [.project, .folder, .fileCode])
+    }
+
     @Test func backThenNewJumpClearsForwardBranch() async throws {
         let fixture = try Fixture.make(service: NavigationTestService())
         defer { fixture.cleanup() }

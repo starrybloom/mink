@@ -434,10 +434,11 @@ public final class NavigationController {
             let url = URL(fileURLWithPath: expanded).standardizedFileURL.resolvingSymlinksInPath()
             guard FileManager.default.fileExists(atPath: url.path) else { return nil }
             do {
-                let loaded = try await Task.detached(priority: .userInitiated) {
+                var loaded = try await Task.detached(priority: .userInitiated) {
                     try Self.loadDocumentFromDisk(at: url)
                 }.value
                 guard !Task.isCancelled, token == nil || token == generation else { return nil }
+                loaded.breadcrumbs = model.fileBreadcrumbs(for: url)
                 model.presentDocument(loaded)
                 return model.activeDocumentId
             } catch {
