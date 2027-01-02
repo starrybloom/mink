@@ -889,6 +889,71 @@ fn a_saved_library_edit_survives_a_failed_batch() {
 }
 
 #[test]
+fn saved_revert_of_unsaved_applied_library_is_sent_when_not_active() {
+    let Some(hot_reload_dir) = bundled_hot_reload_dir() else {
+        return;
+    };
+    let temp = TempDir::new("reverted-library");
+    let (project, program) = build_solution(&temp);
+    let session = HotReloadSession::new();
+    prepare_solution(&session, 61, &hot_reload_dir, &project, &program);
+    let calls = Arc::new(Mutex::new(Vec::<PathBuf>::new()));
+    let recorded = Arc::clone(&calls);
+    let apply = move |files: &HotReloadApplyFiles,
+                      _: Duration|
+          -> Result<HotReloadApplyResponse, HotReloadTransportError> {
+        observe_files(files);
+        recorded.lock().unwrap().push(files.module_path.clone());
+        Ok(HotReloadApplyResponse {
+            symbols_applied: true,
+            handlers_run: true,
+            resumed: true,
+            message: None,
+        })
+    };
+    let middle = temp.path().join("Lib/Middle.cs");
+    let launch_text = fs::read_to_string(&middle).unwrap();
+    // Wait for the baseline to load before anything on disk changes.
+    let initial = session.apply_code_changes_checked(61, Vec::new(), None, &|| true, &apply);
+    assert_eq!(initial.outcome, HotReloadApplyOutcome::NoChanges, "{initial:?}");
+    assert!(calls.lock().unwrap().is_empty());
+
+    // Apply an unsaved library edit: the file on disk is still the launch text.
+    let unsaved = edited_text(&middle, "\"M1\"", "\"M2\"");
+    let applied = session.apply_code_changes_checked(
+        61,
+        vec![unsaved.clone()],
+        None,
+        &|| true,
+        &apply,
+    );
+    assert!(applied.applied, "{applied:?}");
+    assert_eq!(calls.lock().unwrap().len(), 1);
+    assert!(calls.lock().unwrap()[0].ends_with("Lib.dll"));
+
+    // Discarding the unsaved buffer (no disk write) must not revert the running code.
+    let discarded = session.apply_code_changes_checked(61, Vec::new(), None, &|| true, &apply);
+    assert_eq!(discarded.outcome, HotReloadApplyOutcome::NoChanges, "{discarded:?}");
+    assert_eq!(calls.lock().unwrap().len(), 1);
+
+    // Save the applied buffer, then another editor reverts the saved file to its
+    // launch text while a different document is active. The next Apply must send
+    // the reverted source even though it matches what was on disk at the first apply.
+    std::thread::sleep(Duration::from_millis(25));
+    fs::write(&middle, &unsaved.text).unwrap();
+    fs::write(&middle, &launch_text).unwrap();
+    let reverted = session.apply_code_changes_checked(61, Vec::new(), None, &|| true, &apply);
+    assert!(reverted.applied, "{reverted:?}");
+    assert_eq!(calls.lock().unwrap().len(), 2, "{reverted:?}");
+    assert!(calls.lock().unwrap()[1].ends_with("Lib.dll"));
+
+    let again = session.apply_code_changes_checked(61, Vec::new(), None, &|| true, &apply);
+    assert_eq!(again.outcome, HotReloadApplyOutcome::NoChanges, "{again:?}");
+    assert_eq!(calls.lock().unwrap().len(), 2);
+    session.cleanup_session(61);
+}
+
+#[test]
 fn multi_project_validation_fails_before_apply_and_partial_response_disables() {
     let Some(hot_reload_dir) = bundled_hot_reload_dir() else {
         return;
