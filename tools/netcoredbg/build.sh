@@ -15,7 +15,7 @@ RUNTIME_COMMIT=6aa72daa24f66c01c3d7b6a32519e9d21396deec
 DOTNET_SDK_VERSION=10.0.402
 # Matches the app (src/desktop/Package.swift).
 DEPLOYMENT_TARGET=14.0
-MINK_PATCH=1
+MINK_PATCH=2
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 OUT="${1:-$ROOT/dist/netcoredbg}"

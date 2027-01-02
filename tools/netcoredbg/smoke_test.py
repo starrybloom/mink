@@ -38,6 +38,7 @@ static class Program
 {
     static void Main()
     {
+        System.Diagnostics.Debug.WriteLine("mink-debugger-log");
         while (true)
         {
             Console.WriteLine(Message() + " " + Environment.ProcessId);
@@ -93,6 +94,7 @@ class Adapter:
         )
         self.messages = queue.Queue()
         self.output = ""
+        self.log_category = None
         self.sequence = 0
         threading.Thread(target=self.read, daemon=True).start()
 
@@ -106,7 +108,11 @@ class Adapter:
     def pump(self, deadline):
         message = self.messages.get(timeout=max(0.0, deadline - time.monotonic()))
         if message.get("event") == "output":
-            self.output += message["body"].get("output", "")
+            text = message["body"].get("output", "")
+            if "mink-debugger-log" in text:
+                self.log_category = message["body"].get("category")
+            else:
+                self.output += text
         return message
 
     def request(self, command, arguments=None):
@@ -178,6 +184,7 @@ def main():
             )
             adapter.request("configurationDone")
             adapter.wait_output("before-apply")
+            assert adapter.log_category == "console", adapter.log_category
             app_pid = int(adapter.output.split()[1])
 
             delta = make_delta(work / "helper/MinkHotReloadDelta.dll", roslyn, assembly, work / "App/Program.cs")
