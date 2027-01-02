@@ -213,6 +213,8 @@ struct ModuleState {
     module: HotReloadModule,
     /// Files changed by each applied generation, replayed by the delta helper.
     history: Vec<Vec<HotReloadSourceFile>>,
+    /// What was on disk when a source was last applied, if not at launch.
+    disk_at_apply: HashMap<String, String>,
     module_version_id: Result<String, String>,
 }
 
@@ -234,6 +236,30 @@ impl ModuleState {
             .chain(&self.module.sources)
             .find(|source| source.file_path == path)
             .map(|source| source.text.as_str())
+    }
+
+    /// Sources saved to disk that the editor did not send and the process does
+    /// not run yet, such as a file saved before a batch that failed (#1053). A
+    /// file unchanged on disk since it was applied from a buffer is left alone.
+    fn saved_changes(&self, sent: &HashSet<&str>) -> Vec<HotReloadSourceFile> {
+        self.module
+            .sources
+            .iter()
+            .filter(|source| !sent.contains(source.file_path.as_str()))
+            // Build output changes with every build.
+            .filter(|source| {
+                !Path::new(&source.file_path)
+                    .components()
+                    .any(|part| part.as_os_str() == "obj")
+            })
+            .filter_map(|source| {
+                let path = source.file_path.as_str();
+                let disk = std::fs::read_to_string(path).ok()?;
+                let seen = self.disk_at_apply.get(path).unwrap_or(&source.text);
+                (disk != *seen && self.committed_text(path) != Some(disk.as_str()))
+                    .then(|| HotReloadSourceFile::new(path, disk))
+            })
+            .collect()
     }
 
     /// Files in `updated` that differ from what the process currently runs.
@@ -331,6 +357,7 @@ fn resolve_module_states(modules: Vec<HotReloadModule>) -> Result<Vec<ModuleStat
             ModuleState {
                 module,
                 history: Vec::new(),
+                disk_at_apply: HashMap::new(),
                 module_version_id,
             }
         })
@@ -723,6 +750,8 @@ struct PendingModule {
     name: String,
     module_path: PathBuf,
     changed: Vec<HotReloadSourceFile>,
+    /// Disk content of `changed` when it was read for this batch.
+    on_disk: Vec<(String, String)>,
     delta: Value,
 }
 
@@ -842,6 +871,18 @@ impl HotReloadEntry {
             }
         };
         let loaded_modules = self.loaded_modules.clone();
+        let mut updated_sources = updated_sources;
+        let sent: HashSet<&str> = updated_sources
+            .iter()
+            .map(|source| source.file_path.as_str())
+            .collect();
+        // Linked files belong to several modules; each is listed once.
+        let saved: HashMap<String, HotReloadSourceFile> = modules
+            .iter()
+            .flat_map(|state| state.saved_changes(&sent))
+            .map(|source| (source.file_path.clone(), source))
+            .collect();
+        updated_sources.extend(saved.into_values());
         let owners: HashMap<&str, PathBuf> = updated_sources
             .iter()
             .filter(|file| file.file_path.ends_with(".cs"))
@@ -906,6 +947,13 @@ impl HotReloadEntry {
                     index,
                     name,
                     module_path,
+                    on_disk: changed
+                        .iter()
+                        .filter_map(|file| {
+                            let disk = std::fs::read_to_string(&file.file_path).ok()?;
+                            Some((file.file_path.clone(), disk))
+                        })
+                        .collect(),
                     changed,
                     delta,
                 }),
@@ -1186,6 +1234,7 @@ impl HotReloadEntry {
             for module in pending {
                 files.extend(module.changed.iter().map(|file| file.file_path.clone()));
                 self.committed.extend(module.changed.iter().cloned());
+                modules[module.index].disk_at_apply.extend(module.on_disk);
                 let history = &mut modules[module.index].history;
                 history.push(module.changed);
                 generation = generation.max(history.len());
@@ -1704,6 +1753,7 @@ mod tests {
             name: name.to_string(),
             module_path: PathBuf::from(format!("/tmp/{name}.dll")),
             changed: vec![HotReloadSourceFile::new(path, "updated")],
+            on_disk: Vec::new(),
             delta,
         }
     }
@@ -1719,6 +1769,7 @@ mod tests {
                     sources: Vec::new(),
                 },
                 history: Vec::new(),
+                disk_at_apply: HashMap::new(),
                 module_version_id: Ok(format!("mvid-{index}")),
             })
             .collect();

@@ -831,6 +831,64 @@ fn edited_text(path: &Path, from: &str, to: &str) -> HotReloadSourceFile {
 }
 
 #[test]
+fn a_saved_library_edit_survives_a_failed_batch() {
+    let Some(hot_reload_dir) = bundled_hot_reload_dir() else {
+        return;
+    };
+    let temp = TempDir::new("saved-after-failure");
+    let (project, program) = build_solution(&temp);
+    let session = HotReloadSession::new();
+    prepare_solution(&session, 60, &hot_reload_dir, &project, &program);
+    let calls = Arc::new(Mutex::new(Vec::<PathBuf>::new()));
+    let recorded = Arc::clone(&calls);
+    let apply = move |files: &HotReloadApplyFiles,
+                      _: Duration|
+          -> Result<HotReloadApplyResponse, HotReloadTransportError> {
+        recorded.lock().unwrap().push(files.module_path.clone());
+        Ok(HotReloadApplyResponse {
+            symbols_applied: true,
+            handlers_run: true,
+            resumed: true,
+            message: None,
+        })
+    };
+    let app = temp.path().join("App/Program.cs");
+    let original = fs::read_to_string(&app).unwrap();
+    let middle = temp.path().join("Lib/Middle.cs");
+    // Wait for the baseline to load before anything on disk changes.
+    session.apply_code_changes_checked(60, Vec::new(), None, &|| true, &apply);
+    // The library edit is saved, so the editor only sends the broken app file.
+    let saved = edited_text(&middle, "\"M1\"", "\"M2\"");
+    fs::write(&middle, &saved.text).unwrap();
+    let broken = edited_text(&app, "\"A1\"", "Missing");
+    let rejected =
+        session.apply_code_changes_checked(60, vec![broken], None, &|| true, &apply);
+    assert!(!rejected.applied, "{rejected:?}");
+    assert!(calls.lock().unwrap().is_empty());
+
+    let fixed = HotReloadSourceFile::new(
+        fs::canonicalize(&app).unwrap().to_string_lossy().into_owned(),
+        original,
+    );
+    let applied = session.apply_code_changes_checked(
+        60,
+        vec![fixed.clone()],
+        None,
+        &|| true,
+        &apply,
+    );
+    assert!(applied.applied, "{applied:?}");
+    assert_eq!(calls.lock().unwrap().len(), 1, "{applied:?}");
+    assert!(calls.lock().unwrap()[0].ends_with("Lib.dll"));
+
+    // Applied once; nothing is pending any more.
+    let again =
+        session.apply_code_changes_checked(60, vec![fixed], None, &|| true, &apply);
+    assert!(!again.applied, "{again:?}");
+    assert_eq!(calls.lock().unwrap().len(), 1);
+}
+
+#[test]
 fn multi_project_validation_fails_before_apply_and_partial_response_disables() {
     let Some(hot_reload_dir) = bundled_hot_reload_dir() else {
         return;
