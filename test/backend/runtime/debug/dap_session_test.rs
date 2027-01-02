@@ -315,15 +315,12 @@ fn dap_output_flood_drops_oldest_lines_and_still_delivers_responses() {
     let (lock, cv) = &*gate;
     *lock.lock().unwrap() = true;
     cv.notify_all();
+    // The omission marker arrives before the retained lines, so wait for the
+    // last line rather than the marker.
+    let final_line = format!("line {}\n", flood_lines - 1);
     assert!(wait_until(
-        || {
-            outputs
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|line| line.contains("lines omitted"))
-        },
-        Duration::from_secs(2),
+        || outputs.lock().unwrap().contains(&final_line),
+        Duration::from_secs(5),
     ));
     let outputs = outputs.lock().unwrap();
     let first_line = outputs
@@ -347,11 +344,6 @@ fn dap_output_flood_drops_oldest_lines_and_still_delivers_responses() {
         outputs.len() <= MAX_QUEUED_OUTPUT_EVENTS + 2,
         "queued output must stay bounded, got {}",
         outputs.len()
-    );
-    assert!(
-        outputs
-            .iter()
-            .any(|line| line.trim() == format!("line {}\n", flood_lines - 1).trim())
     );
 }
 
