@@ -1158,14 +1158,15 @@ fn processes_detect_dotnet_sockets_heuristics_filters_and_sorting() {
     assert!(!sockets.contains_key(&child_pid));
 
     let ps_output = format!(
-        "  {current_pid} islam            myapp           /opt/my app/myapp --serve\n  400 islam            worker          /usr/bin/worker --serve\n  450 islam            worker          /usr/bin/worker2 --serve\n  500 islam            tool            tool /tmp/Tool.dll\n  {child_pid} islam            sleep           sleep 30\n"
+        "  {current_pid} islam            myapp           /opt/my app/myapp --serve\n  400 islam            worker          /usr/bin/worker --serve\n  450 islam            worker          /usr/bin/worker2 --serve\n  500 islam            dotnet          dotnet /tmp/Tool.dll\n  600 islam            zsh             /bin/zsh -c sleep 300; echo App.dll\n  {child_pid} islam            sleep           sleep 30\n"
     );
     let parsed = parse_ps_output(&ps_output);
-    assert_eq!(parsed.len(), 5);
+    assert_eq!(parsed.len(), 6);
     let processes = build_process_infos(&parsed, &sockets, &|process| match process.pid {
         pid if pid == current_pid => ("myapp".to_string(), "arm64".to_string()),
         400 | 450 => ("worker".to_string(), "arm64".to_string()),
         500 => ("tool".to_string(), "x86_64".to_string()),
+        600 => ("zsh".to_string(), "arm64".to_string()),
         _ => ("sleep".to_string(), "arm64".to_string()),
     });
     let by_pid = |pid: u32| processes.iter().find(|process| process.pid == pid).unwrap();
@@ -1203,6 +1204,10 @@ fn processes_detect_dotnet_sockets_heuristics_filters_and_sorting() {
     assert!(
         tool.is_dotnet,
         ".dll host heuristic should badge managed app"
+    );
+    assert!(
+        !by_pid(600).is_dotnet,
+        "a .dll mentioned in a shell's command line is not a .NET process"
     );
     assert!(tool.diagnostic_socket_path.is_none());
 

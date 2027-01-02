@@ -349,11 +349,9 @@ pub fn is_dotnet_heuristic(process: &ParsedProcess) -> bool {
         .file_name()
         .map(|name| name.to_string_lossy().to_lowercase())
         .unwrap_or_else(|| first.to_string());
-    if first_base == "dotnet" || first_base == "dotnet.exe" {
-        return true;
-    }
-    args.split_whitespace()
-        .any(|token| token.ends_with(".dll") || token.contains(".dll\"") || token.contains(".dll'"))
+    // A `.dll` later in the command line says nothing about the process itself
+    // (#1048). Apphosts are found by their diagnostics socket.
+    first_base == "dotnet" || first_base == "dotnet.exe"
 }
 
 pub fn fallback_process_name(process: &ParsedProcess) -> String {
