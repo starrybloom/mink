@@ -65,6 +65,12 @@ private struct UnorderedDebugCallExecutor: DebugCallExecutor {
 }
 
 final class MockDebugBackend: DebugBackend, @unchecked Sendable {
+    /// Lines the buffer has gained above the paused statement (#1090).
+    nonisolated(unsafe) var editorLineOffset: UInt32 = 0
+    func editorLine(sessionID: UInt64, sourceFile: String, line: UInt32, bufferText: String) -> UInt32 {
+        bufferText.hasPrefix("\n") ? line + editorLineOffset : line
+    }
+
     final class Token: @unchecked Sendable {
         let id: UInt64
         init(id: UInt64) { self.id = id }
@@ -2256,6 +2262,240 @@ struct DebugAutosBufferTests {
 
 }
 
+extension DesktopAppKitTestSuite {
+@Suite(.serialized)
+@MainActor
+struct DebugPinnedDataTipReloadTests {
+    @Test("An expanded pinned DataTip reloads its members when its frame is shown again (#1086)",
+          arguments: [false, true])
+    func expandedPinReloadsAfterFrameSwitch(collapsedMeanwhile: Bool) async throws {
+        _ = NSApplication.shared
+        let file = "/workspace/Program.cs"
+        let backend = MockDebugBackend()
+        let controller = DebugController()
+        backend.setCallStack([
+            makeFrame(frameID: 100, sourceFile: file),
+            makeFrame(frameID: 101, sourceFile: file),
+        ])
+        controller.attachBackend(backend, workspaceRoot: "/workspace")
+        defer { controller.detachBackend() }
+        func pin(available: Bool, collapsed: Bool = false) -> PinnedDataTipRecord {
+            PinnedDataTipRecord(
+                id: "pin-list", canonicalPath: file, line: 2, expression: "orders", collapsed: collapsed,
+                value: "Count = 1", variablesReference: available ? 7 : 0,
+                hasChildren: available, isAvailable: available
+            )
+        }
+        backend.setPinnedDataTips([pin(available: true)])
+        backend.setExpandResult(
+            [DebugVariableNode(id: "first", name: "[0]", value: "first-order")], forReference: 7
+        )
+        backend.emit(.sessionUpdated(makeSnapshot()))
+        await settleMainActor()
+        try #require(controller.selectedFrameID == 100)
+
+        let helper = AccessibilityAuditHelper(
+            rootView: DebugEditorOverlayHostView(
+                controller: controller, filePath: file, lineYPosition: { _ in 20 }, showModalSheets: false
+            ),
+            size: CGSize(width: 800, height: 600)
+        )
+        defer {
+            helper.window.close()
+            AccessibilityAuditHelper.drainMainRunLoopStop()
+        }
+        func element(_ identifier: String, in object: NSObject) -> NSObject? {
+            var visited = Set<ObjectIdentifier>()
+            var pending: [NSObject] = [object]
+            while let next = pending.popLast() {
+                guard visited.insert(ObjectIdentifier(next)).inserted else { continue }
+                let selector = NSSelectorFromString("accessibilityIdentifier")
+                if next.responds(to: selector),
+                   next.perform(selector)?.takeUnretainedValue() as? String == identifier {
+                    return next
+                }
+                let children = NSSelectorFromString("accessibilityChildren")
+                if next.responds(to: children),
+                   let found = next.perform(children)?.takeUnretainedValue() as? [NSObject] {
+                    pending += found
+                }
+                if let view = next as? NSView { pending += view.subviews }
+            }
+            return nil
+        }
+        func refresh() {
+            for _ in 0..<5 {
+                AccessibilityAuditHelper.drainMainRunLoopStop()
+                helper.hostingView.layoutSubtreeIfNeeded()
+            }
+        }
+        func shownText() -> String {
+            helper.snapshotElements()
+                .flatMap { [$0.label, $0.title, $0.value] }
+                .compactMap { $0 }
+                .joined(separator: "\n")
+        }
+        func press(_ identifier: String) throws {
+            _ = helper.snapshotElements()
+            let control = try #require(element(identifier, in: helper.hostingView))
+            control.perform(NSSelectorFromString("accessibilityPerformPress"))
+            refresh()
+        }
+
+        try press("debug.pinnedTip.expandChildren.pin-list")
+        #expect(shownText().contains("first-order"))
+
+        backend.setPinnedDataTips([pin(available: false)])
+        controller.selectFrame(101, navigateToSource: false)
+        refresh()
+        #expect(!shownText().contains("first-order"))
+        if collapsedMeanwhile {
+            controller.togglePinnedDataTipCollapsed(id: "pin-list")
+            refresh()
+        }
+
+        backend.setPinnedDataTips([pin(available: true, collapsed: collapsedMeanwhile)])
+        controller.selectFrame(100, navigateToSource: false)
+        refresh()
+        if collapsedMeanwhile {
+            controller.togglePinnedDataTipCollapsed(id: "pin-list")
+            refresh()
+        }
+        #expect(shownText().contains("first-order"))
+    }
+}
+
+@Suite(.serialized)
+@MainActor
+struct DebugPinnedDataTipStackingTests {
+    @Test("Pinned DataTip cards on the same or nearby lines do not cover each other (#1087)",
+          arguments: [(UInt32(8), UInt32(8)), (8, 12), (24, 24)])
+    func pinnedCardsDoNotOverlap(first: UInt32, second: UInt32) throws {
+        _ = NSApplication.shared
+        let file = "/workspace/Program.cs"
+        let backend = MockDebugBackend()
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/workspace")
+        defer { controller.detachBackend() }
+        controller.pinDataTip(filePath: file, line: first, expression: "subtotal")
+        controller.pinDataTip(filePath: file, line: second, expression: "tax")
+        try #require(controller.pinnedDataTips.count == 2)
+
+        // Line 24 sits at the bottom of the viewport, so its cards can only stack upwards.
+        let helper = AccessibilityAuditHelper(
+            rootView: DebugEditorOverlayHostView(
+                controller: controller, filePath: file,
+                lineYPosition: { CGFloat($0 - 1) * 21 }, showModalSheets: false
+            ),
+            size: CGSize(width: 800, height: 520)
+        )
+        defer {
+            helper.window.close()
+            AccessibilityAuditHelper.drainMainRunLoopStop()
+        }
+        for _ in 0..<5 {
+            AccessibilityAuditHelper.drainMainRunLoopStop()
+            helper.hostingView.layoutSubtreeIfNeeded()
+        }
+        let elements = helper.snapshotElements()
+        let frames = try controller.pinnedDataTips.map { tip in
+            try #require(elements.first { $0.identifier == "debug.pinnedTip.card.\(tip.id)" }).frame
+        }
+        #expect(!frames[0].intersects(frames[1]), "\(frames)")
+        let window = helper.window.frame
+        #expect(window.contains(frames[0]) && window.contains(frames[1]), "\(frames) in \(window)")
+    }
+
+    @Test("A dragged card keeps its place and a new pin stacks clear of it (#1087)")
+    func draggedCardIsAnObstacle() {
+        typealias Card = DebugEditorOverlayHostLayout.PinnedDataTipCard
+        let anchor = CGPoint(x: 400, y: 100)
+        let viewport = CGSize(width: 800, height: 600)
+        func origins(_ cards: [Card]) -> [String: CGPoint] {
+            DebugEditorOverlayHostLayout.pinnedDataTipOrigins(cards, width: 292, viewportSize: viewport)
+        }
+        let dragged = Card(id: "a", anchor: anchor, height: 96, savedOffset: CGPoint(x: -10, y: 20))
+        let placed = origins([dragged, Card(id: "b", anchor: anchor, height: 96)])
+        #expect(placed["a"] == CGPoint(x: 390, y: 120))
+        #expect(placed["b"] == CGPoint(x: 400, y: 222))
+        // With nothing in the way a card stays on its line.
+        #expect(origins([Card(id: "b", anchor: anchor, height: 96)])["b"] == anchor)
+    }
+}
+
+@Suite(.serialized)
+@MainActor
+struct DebugDiagnosticColumnTests {
+    @Test("CPU figures stay on one line in a narrow panel (#1095)")
+    func cpuFiguresStayOnOneLine() async throws {
+        let backend = MockDebugBackend()
+        let paused = makeSnapshot(stage: .paused, stopGeneration: 1)
+        backend.setSession(paused)
+        backend.setCPUProfileHandler { session, _, _, _, _ in
+            CpuProfileSnapshot(
+                sessionID: session, isRecording: false, rangeStartMs: 0, rangeEndMs: 45_000,
+                totalSamples: 19_000, hotPaths: [],
+                callTree: [CpuProfileNode(
+                    id: "root", functionName: "Program.<Main>$", totalCpuMs: 45_000, totalCpuPercent: 100,
+                    selfCpuMs: 12_345, selfCpuPercent: 27.4
+                )]
+            )
+        }
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        defer { controller.detachBackend() }
+        backend.emit(.sessionUpdated(paused))
+        await settleMainActor()
+        controller.activeDiagnosticTab = .cpuUsage
+        controller.refreshCPUProfile()
+        await settleMainActor()
+        try #require(controller.cpuProfileSnapshot != nil)
+
+        let elements = AccessibilityAuditHelper.audit(
+            DebugDiagnosticToolsView(controller: controller), size: CGSize(width: 470, height: 600)
+        )
+        for figure in ["100.0% · 45000 ms", "27.4% · 12345 ms"] {
+            let cell = try #require(elements.first { ($0.value ?? $0.label) == figure },
+                                    "\(elements.compactMap { $0.value ?? $0.label })")
+            #expect(cell.frame.height < 20, "\(figure) is \(cell.frame.height) pt tall")
+        }
+        let name = try #require(elements.first { ($0.value ?? $0.label) == "Program.<Main>$" })
+        #expect(name.frame.width >= 90, "\(name.frame.width)")
+    }
+
+    @Test("Memory Usage type names stay readable in a narrow panel (#1096)")
+    func memoryTypeNamesAreReadable() async throws {
+        let backend = MockDebugBackend()
+        let paused = makeSnapshot(stage: .paused, stopGeneration: 1)
+        backend.setSession(paused)
+        backend.setMemorySnapshots([makeMemorySnapshot(snapshotID: 1)], for: 1)
+        backend.setCompareMemoryHandler { session, snapshotID, baselineID, _, _ in
+            MemorySnapshotComparison(sessionID: session, snapshotID: snapshotID, baselineSnapshotID: baselineID,
+                rows: ["System.Byte[]", "System.String", "System.Reflection.RuntimeParameterInfo"].map {
+                    MemoryHeapTypeRow(typeName: $0, count: 10, shallowSizeBytes: 1000, isSystemType: true)
+                })
+        }
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        defer { controller.detachBackend() }
+        backend.emit(.sessionUpdated(paused))
+        await settleMainActor()
+        controller.refreshMemorySnapshots()
+        controller.compareMemorySnapshots(snapshotID: 1, baselineID: nil)
+        controller.activeDiagnosticTab = .memoryUsage
+
+        let elements = AccessibilityAuditHelper.audit(
+            DebugDiagnosticToolsView(controller: controller), size: CGSize(width: 470, height: 600)
+        )
+        let shown = elements.compactMap { $0.value ?? $0.label }
+        #expect(shown.contains("byte[]"), "\(shown)")
+        #expect(shown.contains("string"), "\(shown)")
+        let long = try #require(elements.first { ($0.value ?? $0.label) == "RuntimeParameterInfo" }, "\(shown)")
+        #expect(long.frame.height > 20, "a long name wraps instead of being cut: \(long.frame.height)")
+    }
+}
+}
+
 @Suite("Debug controller lifecycle, toolbar and sessions (#116, #117, #126)")
 @MainActor
 struct DebugControllerLifecycleTests {
@@ -2843,6 +3083,29 @@ struct DebugControllerLifecycleTests {
         #expect(!controller.isUnavailableDiagnosticOpen)
         completions[0](true, nil)
         #expect(controller.isUnavailableDiagnosticOpen == !debuggerAvailable)
+    }
+
+    @Test("Break All in a framework call shows the nearest user frame (#1084)")
+    func breakAllInFrameworkCode() async {
+        let backend = MockDebugBackend()
+        backend.setCallStack([
+            makeFrame(frameID: -1, methodSignature: "[External Code]", sourceFile: nil, sourceLine: nil, isExternalCode: true, hasSource: false),
+            makeFrame(frameID: 101, sourceFile: "/work/Program.cs", sourceLine: 15),
+        ])
+        let controller = DebugController()
+        var opened: [String] = []
+        controller.onOpenLocation = { path, line, _ in opened.append("\(path):\(line)") }
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.emit(.sessionUpdated(makeSnapshot(
+            stopReason: .pause, activeFrameID: 1000, currentFile: nil, currentLine: nil, currentColumn: nil
+        )))
+        await settleMainActor()
+
+        #expect(controller.selectedFrameID == 101)
+        #expect(controller.selectedCallerFrame?.frameID == 101)
+        #expect(opened == ["/work/Program.cs:15"])
+        controller.showNextStatement()
+        #expect(opened == ["/work/Program.cs:15", "/work/Program.cs:15"])
     }
 
     @Test("The toolbar shows no PID while the next session is starting (#1078)")
@@ -5316,6 +5579,12 @@ struct DebugControllerAdvancedTests {
         #expect(banner.frame.maxX <= left + width + 1, "banner ends at \(banner.frame.maxX - left)")
     }
 
+    @Test("A recording CPU profile says when its samples appear (#1094)")
+    func cpuRecordingCopy() {
+        let copy = DiagnosticFormatting.emptyStateCopy(tab: .cpuUsage, state: .nothingCollectedYet)
+        #expect(copy.detail == "CPU profiling is recording. Samples appear after you click Stop CPU Profile.")
+    }
+
     @Test("The heap table leaves room for an always-visible scroll bar (#1011, #996)")
     func memoryHeapTableMakesRoomForScroller() {
         let overlay = DebugDiagnosticToolsView.memoryHeapTableWidth(scrollerStyle: .overlay)
@@ -6059,7 +6328,7 @@ struct DebugControllerAdvancedTests {
         let controller = DebugController()
 
         #expect(controller.aiProviderStatus == .notConfigured)
-        #expect(controller.aiProviderStatusReason == "No AI provider is configured in Settings.")
+        #expect(controller.aiProviderStatusReason == "AI debugging assistance is not available yet.")
         #expect(controller.activeAIContextPreview == nil)
         #expect(controller.handedOffAgentContext == nil)
 
@@ -6141,7 +6410,7 @@ struct DebugControllerAdvancedTests {
         controller.onRequestAgentHandoff = { handedOff.append($0) }
         #expect(!controller.sendReviewedAIContextToAgent())
         #expect(handedOff.isEmpty)
-        #expect(controller.aiContextErrorMessage == "No AI provider is configured in Settings.")
+        #expect(controller.aiContextErrorMessage == "AI debugging assistance is not available yet.")
 
         controller.configureAIProvider(.available)
         #expect(controller.aiProviderStatus == .available)
@@ -6789,6 +7058,30 @@ struct DebugSessionCacheTests {
         backend.emit(.sessionUpdated(makeSnapshot(sessionID: 1, stage: .running)))
         await settle()
         #expect(controller.statusNotice?.contains("Hot Reload applied") != true)
+    }
+
+    @Test("Unapplied lines above the stop move the marker with its statement (#1090)")
+    func executionMarkerFollowsUnsavedLines() async {
+        let backend = MockDebugBackend()
+        backend.editorLineOffset = 2
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        var buffer = "class A {}"
+        controller.sourceTextForFile = { _ in buffer }
+        var opened: [UInt32] = []
+        controller.onOpenLocation = { _, line, _ in opened.append(line) }
+        backend.setCallStack([makeFrame(threadID: 10, frameID: 800, sourceLine: 28)], forThread: 10)
+        backend.emit(.sessionUpdated(makeSnapshot(sessionID: 1, stage: .paused, activeFrameID: 800)))
+        await settle()
+        #expect(controller.shownExecutionFrame?.sourceLine == 28)
+
+        buffer = "\n\n" + buffer
+        #expect(controller.shownExecutionFrame?.sourceLine == 30)
+        // The debugger's own line is untouched: Autos and requests still use it.
+        #expect(controller.activeExecutionFrame?.sourceLine == 28)
+        opened.removeAll()
+        controller.showNextStatement()
+        #expect(opened == [30])
     }
 
     @Test("A new session reads as recording and one press pauses it (#1009)")

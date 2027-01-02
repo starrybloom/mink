@@ -62,6 +62,8 @@ public struct DebugPinnedDataTipCardView: View {
     public let viewportSize: CGSize?
     public let baseOrigin: CGPoint?
     public let overlaySize: CGSize
+    /// Where the host drew the card, relative to `baseOrigin`, if it moved it.
+    public let drawnOffset: CGPoint?
 
     @State private var liveDragOffset: CGSize = .zero
     @State private var isChildrenExpanded = false
@@ -76,8 +78,10 @@ public struct DebugPinnedDataTipCardView: View {
         onCopy: ((String) -> Void)? = nil,
         viewportSize: CGSize? = nil,
         baseOrigin: CGPoint? = nil,
-        overlaySize: CGSize? = nil
+        overlaySize: CGSize? = nil,
+        drawnOffset: CGPoint? = nil
     ) {
+        self.drawnOffset = drawnOffset
         self.controller = controller
         self.record = record
         self.onCopy = onCopy
@@ -181,6 +185,22 @@ public struct DebugPinnedDataTipCardView: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Pinned DataTip \(record.expression) at line \(record.line)")
         .accessibilityIdentifier("debug.pinnedTip.card.\(record.id)")
+        // A frame change or a stop drops the loaded rows while the card stays open (#1086).
+        .onChange(of: childrenToLoad, initial: true) { _, reference in
+            if let reference {
+                controller.expandVariable(reference: reference, ancestors: [])
+            }
+        }
+    }
+
+    /// The reference whose rows an open card is still missing.
+    private var childrenToLoad: UInt64? {
+        let reference = record.variablesReference
+        guard isChildrenExpanded, !record.collapsed, canExpandChildren,
+              controller.expandedVariableChildren[reference] == nil,
+              controller.variableExpansionErrors[reference] == nil,
+              !controller.expandingVariableRefs.contains(reference) else { return nil }
+        return reference
     }
 
     // MARK: - Header with Drag Handle
@@ -491,7 +511,7 @@ public struct DebugPinnedDataTipCardView: View {
     }
 
     private var dragStartOffset: CGPoint {
-        clampedOffset(savedOffset) ?? savedOffset
+        drawnOffset ?? clampedOffset(savedOffset) ?? savedOffset
     }
 
     private var dragGesture: some Gesture {
@@ -553,10 +573,6 @@ public struct DebugPinnedDataTipCardView: View {
             controller.collapseVariable(reference: record.variablesReference)
         } else {
             isChildrenExpanded = true
-            controller.expandVariable(
-                reference: record.variablesReference,
-                ancestors: []
-            )
         }
     }
 

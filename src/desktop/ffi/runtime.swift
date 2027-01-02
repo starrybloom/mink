@@ -1188,6 +1188,13 @@ public protocol WorkspaceToolsProtocol: AnyObject, Sendable {
     func debugDetach(sessionId: UInt64) 
     
     /**
+     * The line of `buffer_text` that shows `line` of the code session
+     * `session_id` runs, as the debugger numbers it. Returns `line` when the
+     * running source is not known.
+     */
+    func debugEditorLine(sessionId: UInt64, sourceFile: String, line: UInt32, bufferText: String)  -> UInt32
+    
+    /**
      * Evaluates a hover DataTip expression bound to the active stop.
      */
     func debugEvaluateHoverDatatip(sessionId: UInt64, stopGeneration: UInt64, frameId: Int64, expression: String)  -> DebugEvaluateResult?
@@ -2013,6 +2020,24 @@ open func debugDetach(sessionId: UInt64)  {try! rustCall() {
         FfiConverterUInt64.lower(sessionId),uniffiCallStatus
     )
 }
+}
+    
+    /**
+     * The line of `buffer_text` that shows `line` of the code session
+     * `session_id` runs, as the debugger numbers it. Returns `line` when the
+     * running source is not known.
+     */
+open func debugEditorLine(sessionId: UInt64, sourceFile: String, line: UInt32, bufferText: String) -> UInt32  {
+    return try!  FfiConverterUInt32.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_editor_line(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(sessionId),
+        FfiConverterString.lower(sourceFile),
+        FfiConverterUInt32.lower(line),
+        FfiConverterString.lower(bufferText),uniffiCallStatus
+    )
+})
 }
     
     /**

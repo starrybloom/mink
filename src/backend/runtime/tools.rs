@@ -1549,6 +1549,20 @@ impl WorkspaceTools {
             .unwrap_or_default()
     }
 
+    /// The line of `buffer_text` that shows `line` of the code session
+    /// `session_id` runs, as the debugger numbers it. Returns `line` when the
+    /// running source is not known.
+    pub fn debug_editor_line(
+        &self,
+        session_id: u64,
+        source_file: String,
+        line: u32,
+        buffer_text: String,
+    ) -> u32 {
+        let state = lock(&self.inner).debug.clone();
+        state.editor_line(session_id, &source_file, line, &buffer_text)
+    }
+
     /// Fetches locals and autos for one frame. `source_text` is the live open
     /// editor buffer; `None` lets the backend fall back to reading the file.
     pub fn debug_get_variables(
@@ -1564,6 +1578,12 @@ impl WorkspaceTools {
         let session = state.sessions.get_session(session_id)?;
         let thread_id = session.snapshot().active_thread_id.unwrap_or(0);
         let inspector = crate::debug::SessionDapInspector::new(session);
+        // `paused_line` numbers the running source, which unapplied edits in
+        // the buffer do not match (#1090).
+        let running = source_file
+            .as_deref()
+            .and_then(|path| state.running_source(session_id, path));
+        let source_text = running.as_deref().or(source_text.as_deref());
         let mut snapshot = state
             .stop_cache
             .load_variables(
@@ -1573,7 +1593,7 @@ impl WorkspaceTools {
                 frame_id,
                 source_file.as_deref(),
                 paused_line.unwrap_or(0),
-                source_text.as_deref(),
+                source_text,
                 &state.change_tracker,
                 &inspector,
             )

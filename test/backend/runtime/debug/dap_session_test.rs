@@ -315,15 +315,12 @@ fn dap_output_flood_drops_oldest_lines_and_still_delivers_responses() {
     let (lock, cv) = &*gate;
     *lock.lock().unwrap() = true;
     cv.notify_all();
+    // The omission marker arrives before the retained lines, so wait for the
+    // last line rather than the marker.
+    let final_line = format!("line {}\n", flood_lines - 1);
     assert!(wait_until(
-        || {
-            outputs
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|line| line.contains("lines omitted"))
-        },
-        Duration::from_secs(2),
+        || outputs.lock().unwrap().contains(&final_line),
+        Duration::from_secs(5),
     ));
     let outputs = outputs.lock().unwrap();
     let first_line = outputs
@@ -347,11 +344,6 @@ fn dap_output_flood_drops_oldest_lines_and_still_delivers_responses() {
         outputs.len() <= MAX_QUEUED_OUTPUT_EVENTS + 2,
         "queued output must stay bounded, got {}",
         outputs.len()
-    );
-    assert!(
-        outputs
-            .iter()
-            .any(|line| line.trim() == format!("line {}\n", flood_lines - 1).trim())
     );
 }
 
@@ -4838,4 +4830,44 @@ fn session_ids_are_unique_across_managers() {
     );
     let _ = first.stop_session(first_id);
     let _ = second.stop_session(second_id);
+}
+
+#[test]
+fn a_bare_adapter_code_is_explained_and_other_errors_are_kept() {
+    let (client_reader, mut server_writer) = io::pipe().expect("pipe");
+    let (mut server_reader, client_writer) = io::pipe().expect("pipe");
+    let client = DapClient::from_streams(client_reader, client_writer);
+    let replies = ["error: 0x80070057", "error CS0103: The name 'orders' does not exist"];
+    let server = thread::spawn(move || {
+        for reply in replies {
+            let request = read_frame(&mut server_reader).expect("request");
+            write_frame(
+                &mut server_writer,
+                &json!({
+                    "type": "response",
+                    "request_seq": request["seq"],
+                    "command": request["command"],
+                    "success": false,
+                    "message": reply,
+                }),
+                "\r\n\r\n",
+            )
+            .unwrap();
+        }
+    });
+    let mut messages = Vec::new();
+    for _ in 0..replies.len() {
+        let error = client
+            .request_with_timeout("evaluate", Some(json!({})), Duration::from_secs(5))
+            .expect_err("failed reply");
+        messages.push(error.to_string());
+    }
+    server.join().expect("server join");
+    assert_eq!(
+        messages,
+        [
+            "Debug adapter request 'evaluate' failed: error: The debugger cannot evaluate this here (0x80070057).",
+            "Debug adapter request 'evaluate' failed: error CS0103: The name 'orders' does not exist",
+        ]
+    );
 }

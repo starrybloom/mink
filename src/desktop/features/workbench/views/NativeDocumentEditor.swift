@@ -2675,9 +2675,9 @@ struct DebugEditorRenderSignature: Equatable {
     ) -> DebugEditorRenderSignature {
         let breakpoints = prefilteredBreakpoints ?? (filePath.isEmpty ? [] : controller.breakpointsForFile(filePath))
         let activeSession = controller.activeSession
-        let executionFrame = controller.activeExecutionFrame
-        let callerFrame = controller.selectedCallerFrame
-        let exception = controller.activeExceptionHelper
+        let executionFrame = controller.shownExecutionFrame
+        let callerFrame = controller.shownCallerFrame
+        let exception = controller.shownExceptionHelper
         return DebugEditorRenderSignature(
             filePath: filePath,
             fileBreakpoints: breakpoints,
@@ -3119,7 +3119,9 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         }
         if !restoresScroll, adoptedExternalSelection || revealsNavigationRange {
             let visibleSize = Self.visibleViewportSize(of: scrollView.contentView)
-            if visibleSize.width > 0 || visibleSize.height > 0 {
+            // A newly opened document is attached on the next main-loop turn;
+            // revealing before then does nothing (#1082).
+            if pendingDocumentViewSession == nil, visibleSize.width > 0 || visibleSize.height > 0 {
                 revealSelectedRange(
                     in: textView,
                     session: newSession,
@@ -3303,6 +3305,10 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
                 self.needsScrollRestore = true
                 self.updateDocumentViewSize()
                 self.restoreScrollIfNeeded()
+                if self.pendingSelectionReveal, self.isReady {
+                    self.pendingSelectionReveal = false
+                    self.revealSelectedRange(in: textView, session: newSession, scrollView: scrollView)
+                }
                 self.syncFocusIfNeeded()
                 self.notifyDebugGeometryChanged()
                 self.updateAssistanceGeometry()
@@ -3982,9 +3988,9 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
                 for: filePath,
                 line: line,
                 breakpoints: matchingBreakpoint.map { [$0] } ?? [],
-                activeExecutionFrame: isDebugActive ? controller.activeExecutionFrame : nil,
-                selectedCallerFrame: isDebugActive ? controller.selectedCallerFrame : nil,
-                activeException: isDebugActive ? controller.activeExceptionHelper : nil,
+                activeExecutionFrame: isDebugActive ? controller.shownExecutionFrame : nil,
+                selectedCallerFrame: isDebugActive ? controller.shownCallerFrame : nil,
+                activeException: isDebugActive ? controller.shownExceptionHelper : nil,
                 isPaused: isPaused,
                 hoveredLine: self.debugHoveredGutterLine,
                 isSessionActive: isSessionLive
@@ -4282,9 +4288,9 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         controller: DebugController, filePath: String
     ) -> [UInt32: DebugLineHighlightKind] {
         guard !filePath.isEmpty else { return [:] }
-        let frame = controller.activeExecutionFrame
-        let caller = controller.selectedCallerFrame
-        let exception = controller.activeExceptionHelper
+        let frame = controller.shownExecutionFrame
+        let caller = controller.shownCallerFrame
+        let exception = controller.shownExceptionHelper
         var result: [UInt32: DebugLineHighlightKind] = [:]
         for line in [frame?.sourceLine, caller?.sourceLine, exception?.sourceLine].compactMap({ $0 }) {
             let kind = DebugGutterOverlayHelpers.lineHighlight(

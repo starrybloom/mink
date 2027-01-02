@@ -22,7 +22,7 @@ public enum DebugWatchSupport {
     public static func displayValue(for entry: DebugWatchEntry, hexadecimal: Bool = false) -> String {
         if let error = entry.errorMessage?.trimmingCharacters(in: .whitespacesAndNewlines),
            !error.isEmpty {
-            return error
+            return failureReason(error)
         }
         if !entry.value.isEmpty {
             return DebugValueFormatting.formatDisplayValue(
@@ -32,6 +32,15 @@ public enum DebugWatchSupport {
             )
         }
         return entry.isStale ? "<unavailable>" : ""
+    }
+
+    /// The adapter's own reason, without the request and compiler prefixes
+    /// that push it out of a narrow Value column (#1088).
+    public static func failureReason(_ message: String) -> String {
+        message
+            .replacingOccurrences(of: "^Debug adapter request 'evaluate' failed: ", with: "", options: .regularExpression)
+            .replacingOccurrences(of: "^error( CS[0-9]+)?: ", with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     public static func filterEntries(
@@ -366,7 +375,7 @@ public struct DebugWatchView: View {
                 }
                 .padding(.horizontal, 8)
                 .frame(width: columns.value, alignment: .leading)
-                .help(entry.errorMessage ?? entry.value)
+                .help(entry.errorMessage.map(DebugWatchSupport.failureReason) ?? entry.value)
 
                 // Type column
                 DebugVariableSearch.text(DebugValueFormatting.conciseTypeName(entry.typeName), query: filterQuery)

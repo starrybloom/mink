@@ -715,8 +715,9 @@ impl DebugState {
                 None,
             );
         }
-        // A clean apply has no per-module line, so say it happened (#1066).
-        if result.applied {
+        // A clean apply and one that found nothing have no per-module line, so
+        // say what happened (#1066, #1017).
+        if result.applied || result.outcome == HotReloadApplyOutcome::NoChanges {
             sink.append_console(
                 session_id,
                 DebugConsoleCategory::HotReload,
@@ -762,6 +763,18 @@ impl DebugState {
             None,
         );
         result
+    }
+
+    /// The source the session runs for `path`, if it can still be told.
+    pub(crate) fn running_source(&self, session_id: u64, path: &str) -> Option<Arc<str>> {
+        let session = self.sessions.get_session(session_id)?;
+        self.hot_reload
+            .running_source(session_id, path, session.origin_ms())
+    }
+
+    pub(crate) fn editor_line(&self, session_id: u64, path: &str, line: u32, buffer: &str) -> u32 {
+        self.running_source(session_id, path)
+            .map_or(line, |running| line_diff::map_line(&running, buffer, line))
     }
 
     fn apply_hot_reload_checked(
