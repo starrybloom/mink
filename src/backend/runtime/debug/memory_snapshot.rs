@@ -7,16 +7,18 @@
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Read;
+use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::debug::diagnostics_ipc::{
-    EventPipeProviderConfig, NettraceStreamParser, connect_and_start_eventpipe_for_pid,
-    send_stop_tracing,
+    EventPipeProviderConfig, NettraceStreamParser, connect_and_start_eventpipe,
+    connect_and_start_eventpipe_for_pid, find_live_diagnostic_socket, send_stop_tracing,
 };
 use crate::debug::model::{
     MemoryHeapTypeRow, MemorySnapshotComparison, MemorySnapshotSummary,
 };
+use crate::debug::resolver::{HOT_RELOAD_DELTA_DLL, HOT_RELOAD_HOOK_DLL};
 
 pub const GC_KEYWORD: u64 = 0x1;
 pub const TYPE_KEYWORD: u64 = 0x80_000;
@@ -42,20 +44,38 @@ pub const MAX_SNAPSHOTS_PER_SESSION: usize = 10;
 const MAX_PATH_CANDIDATES_PER_TYPE: usize = 64;
 const NO_NODE: u32 = u32::MAX;
 const CAPTURE_IN_PROGRESS: &str = "A memory snapshot capture is already in progress for this session.";
+const RUNDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeapSnapshotObject {
     pub address: u64,
     pub type_name: String,
     pub size_bytes: u64,
+    pub is_system_type: bool,
 }
 
 impl HeapSnapshotObject {
     pub fn new(address: u64, type_name: impl Into<String>, size_bytes: u64) -> Self {
+        let type_name = type_name.into();
+        Self {
+            address,
+            is_system_type: is_system_type_name(&type_name),
+            type_name,
+            size_bytes,
+        }
+    }
+
+    pub fn new_with_system_type(
+        address: u64,
+        type_name: impl Into<String>,
+        size_bytes: u64,
+        is_system_type: bool,
+    ) -> Self {
         Self {
             address,
             type_name: type_name.into(),
             size_bytes,
+            is_system_type,
         }
     }
 }
@@ -484,19 +504,28 @@ impl MemorySnapshotManager {
                 .map(|row| row.inclusive_size_bytes)
                 .unwrap_or(0);
             let inclusive_is_partial = current_row.is_some_and(|row| row.inclusive_is_partial);
-            let baseline_count = baseline_row.map(|row| row.count).unwrap_or(0);
-            let baseline_shallow = baseline_row
-                .map(|row| row.shallow_size_bytes)
-                .unwrap_or(0);
-            let is_new_type = current_count > 0 && baseline_row.is_none();
+            let (count_diff, size_diff, is_new_type) = if baseline.is_some() {
+                let baseline_count = baseline_row.map(|row| row.count).unwrap_or(0);
+                let baseline_shallow = baseline_row
+                    .map(|row| row.shallow_size_bytes)
+                    .unwrap_or(0);
+                (
+                    current_count as i64 - baseline_count as i64,
+                    current_shallow as i64 - baseline_shallow as i64,
+                    current_count > 0 && baseline_row.is_none(),
+                )
+            } else {
+                // With no baseline the cards and rows agree on no change.
+                (0, 0, false)
+            };
             rows.push(MemoryHeapTypeRow {
                 type_name,
                 count: current_count,
                 shallow_size_bytes: current_shallow,
                 inclusive_size_bytes: current_inclusive,
                 inclusive_is_partial,
-                count_diff: current_count as i64 - baseline_count as i64,
-                size_diff: current_shallow as i64 - baseline_shallow as i64,
+                count_diff,
+                size_diff,
                 is_new_type,
                 is_system_type,
                 paths_to_root: current_row
@@ -550,6 +579,70 @@ fn is_system_type_name(type_name: &str) -> bool {
         || name.starts_with("System.Private.CoreLib")
 }
 
+fn normalize_module_path(path: &str) -> String {
+    path.replace('\\', "/").to_ascii_lowercase()
+}
+
+fn shared_framework_root_from_path(path: &str) -> Option<String> {
+    let normalized = normalize_module_path(path);
+    let index = normalized.find("/shared/")?;
+    let after = &normalized[index + "/shared/".len()..];
+    let framework = after.split('/').next().unwrap_or("");
+    framework
+        .starts_with("microsoft.")
+        .then(|| normalized[..index + "/shared/".len()].to_string())
+}
+
+/// Derives the shared framework root (for example `/usr/local/share/dotnet/shared/`)
+/// from the managed modules reported by EventPipe rundown.
+fn framework_shared_root(modules: &HashMap<u64, String>) -> Option<String> {
+    if let Some(root) = modules
+        .values()
+        .filter(|path| {
+            normalize_module_path(path)
+                .rsplit('/')
+                .next()
+                .is_some_and(|name| name == "system.private.corelib.dll")
+        })
+        .find_map(|path| shared_framework_root_from_path(path))
+    {
+        return Some(root);
+    }
+    modules
+        .values()
+        .find_map(|path| shared_framework_root_from_path(path))
+}
+
+fn module_is_system(path: &str, shared_root: Option<&str>) -> bool {
+    let normalized = normalize_module_path(path);
+    let file_name = normalized.rsplit('/').next().unwrap_or("");
+    // Mink injects these helper assemblies into the debuggee; their
+    // compiler-generated closure types are not app code (#1030).
+    if file_name == "system.private.corelib.dll"
+        || file_name.eq_ignore_ascii_case(HOT_RELOAD_HOOK_DLL)
+        || file_name.eq_ignore_ascii_case(HOT_RELOAD_DELTA_DLL)
+    {
+        return true;
+    }
+    shared_root.is_some_and(|root| normalized.starts_with(root))
+}
+
+fn is_system_type_with_module(
+    type_name: &str,
+    module_path: Option<&str>,
+    shared_root: Option<&str>,
+) -> bool {
+    // The defining shared-framework module catches unnamespaced framework
+    // types; the name rule keeps hiding System.*/Microsoft.* types from app-folder
+    // packages (for example Microsoft.Extensions.*).
+    if let Some(path) = module_path.map(str::trim).filter(|path| !path.is_empty())
+        && module_is_system(path, shared_root)
+    {
+        return true;
+    }
+    is_system_type_name(type_name)
+}
+
 #[derive(Default)]
 struct TypeNodes<'a> {
     nodes: Vec<u32>,
@@ -557,6 +650,7 @@ struct TypeNodes<'a> {
     paths: Vec<String>,
     path_candidates: usize,
     name: &'a str,
+    is_system_type: bool,
 }
 
 /// Object graph addressed by dense `u32` indexes, with edges stored flat.
@@ -645,6 +739,7 @@ fn build_type_rows(
         entry.name = &object.type_name;
         entry.nodes.push(index[&object.address]);
         entry.shallow_size_bytes = entry.shallow_size_bytes.saturating_add(object.size_bytes);
+        entry.is_system_type |= object.is_system_type;
     }
 
     // Breadth first from all roots: `order` doubles as the queue and lists
@@ -742,7 +837,7 @@ fn build_type_rows(
                 // Never report less than the type's own objects.
                 inclusive_size_bytes: inclusive_size_bytes.max(entry.shallow_size_bytes),
                 inclusive_is_partial,
-                is_system_type: is_system_type_name(entry.name),
+                is_system_type: entry.is_system_type,
                 paths_to_root: entry.paths,
             },
         );
@@ -782,7 +877,13 @@ fn read_utf16z_at(bytes: &[u8], start: usize) -> Option<(String, usize)> {
     None
 }
 
-fn parse_bulk_types(payload: &[u8], types: &mut HashMap<u64, String>) -> Result<(), String> {
+#[derive(Debug, Clone)]
+struct BulkTypeEntry {
+    name: String,
+    module_id: u64,
+}
+
+fn parse_bulk_types(payload: &[u8], types: &mut HashMap<u64, BulkTypeEntry>) -> Result<(), String> {
     if payload.len() < 6 {
         return Err("truncated BulkType event".to_string());
     }
@@ -796,7 +897,7 @@ fn parse_bulk_types(payload: &[u8], types: &mut HashMap<u64, String>) -> Result<
             return Err("truncated BulkType value".to_string());
         }
         let type_id = u64::from_le_bytes(payload[pos..pos + 8].try_into().unwrap());
-        let _module_id = u64::from_le_bytes(payload[pos + 8..pos + 16].try_into().unwrap());
+        let module_id = u64::from_le_bytes(payload[pos + 8..pos + 16].try_into().unwrap());
         let _type_name_id = u32::from_le_bytes(payload[pos + 16..pos + 20].try_into().unwrap());
         let flags = i32::from_le_bytes(payload[pos + 20..pos + 24].try_into().unwrap());
         pos += 25; // includes CorElementType byte at +24
@@ -820,7 +921,20 @@ fn parse_bulk_types(payload: &[u8], types: &mut HashMap<u64, String>) -> Result<
         if flags & 0x8 != 0 && !name.ends_with("[]") {
             name.push_str("[]");
         }
-        types.insert(type_id, name);
+        types.insert(type_id, BulkTypeEntry { name, module_id });
+    }
+    Ok(())
+}
+
+fn parse_module_event(payload: &[u8], modules: &mut HashMap<u64, String>) -> Result<(), String> {
+    if payload.len() < 24 {
+        return Err("truncated module event".to_string());
+    }
+    let module_id = u64::from_le_bytes(payload[0..8].try_into().unwrap());
+    let (path, _) = read_utf16z_at(payload, 24)
+        .ok_or_else(|| "truncated module event path".to_string())?;
+    if !path.is_empty() {
+        modules.insert(module_id, path);
     }
     Ok(())
 }
@@ -941,6 +1055,25 @@ fn parse_static_roots(
     Ok(())
 }
 
+/// Makes the runtime forget which types it has already named, so the next heap
+/// dump sends every `BulkType` name again. While another session keeps this
+/// provider on (live telemetry), ending a dump does not reset that list and
+/// later snapshots arrive without names (#995). Enabling a session without the
+/// type keyword does. Best effort: a failure only costs the names.
+fn reset_logged_types(socket_path: &Path) {
+    let providers = [EventPipeProviderConfig::new(
+        "Microsoft-Windows-DotNETRuntime",
+        GC_KEYWORD,
+        5,
+        "",
+    )];
+    if let Ok((_stream, session_id)) =
+        connect_and_start_eventpipe(socket_path, &providers, 1, false, Duration::from_secs(2))
+    {
+        let _ = send_stop_tracing(socket_path, session_id);
+    }
+}
+
 fn capture_live_heap(pid: u32) -> Result<CapturedHeap, String> {
     let providers = vec![EventPipeProviderConfig::new(
         "Microsoft-Windows-DotNETRuntime",
@@ -948,17 +1081,21 @@ fn capture_live_heap(pid: u32) -> Result<CapturedHeap, String> {
         5,
         "",
     )];
+    if let Some(socket_path) = find_live_diagnostic_socket(pid) {
+        reset_logged_types(&socket_path);
+    }
     let (mut stream, session_id, socket_path) = connect_and_start_eventpipe_for_pid(
         pid,
         &providers,
         512,
-        false,
+        true,
         Duration::from_secs(2),
     )?;
     let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
 
     let mut parser = NettraceStreamParser::new();
-    let mut types: HashMap<u64, String> = HashMap::new();
+    let mut types: HashMap<u64, BulkTypeEntry> = HashMap::new();
+    let mut modules: HashMap<u64, String> = HashMap::new();
     let mut nodes: Vec<RawNode> = Vec::new();
     let mut raw_edges: Vec<u64> = Vec::new();
     let mut roots: Vec<HeapSnapshotRoot> = Vec::new();
@@ -1022,10 +1159,14 @@ fn capture_live_heap(pid: u32) -> Result<CapturedHeap, String> {
     }
 
     let _ = send_stop_tracing(&socket_path, session_id);
-    // Drain any already-buffered tail blocks (best effort, bounded).
+    // Drain tail blocks and EventPipe rundown. Requesting rundown makes the
+    // runtime report the path of every loaded module, keyed by the same
+    // ModuleID that BulkType carries, so type classification uses the defining
+    // module instead of guessing from unnamespaced type names.
     let drain_started = Instant::now();
     let _ = stream.set_read_timeout(Some(Duration::from_millis(50)));
-    while drain_started.elapsed() < Duration::from_millis(300) {
+    let mut rundown_complete = false;
+    while !rundown_complete && drain_started.elapsed() < RUNDOWN_DRAIN_TIMEOUT {
         match stream.read(&mut buffer) {
             Ok(0) => break,
             Ok(count) => {
@@ -1034,17 +1175,34 @@ fn capture_live_heap(pid: u32) -> Result<CapturedHeap, String> {
                         let Some(metadata) = parser.metadata().get(&event.metadata_id) else {
                             continue;
                         };
-                        if metadata.provider != "Microsoft-Windows-DotNETRuntime" {
-                            continue;
+                        match metadata.provider.as_str() {
+                            "Microsoft-Windows-DotNETRuntime" => {
+                                let _ = match metadata.event_id {
+                                    15 => parse_bulk_types(&event.payload, &mut types),
+                                    16 => parse_bulk_root_edges(&event.payload, &mut roots),
+                                    18 => parse_bulk_nodes(&event.payload, &mut nodes),
+                                    19 => parse_bulk_edges(&event.payload, &mut raw_edges),
+                                    38 => parse_static_roots(&event.payload, &mut roots),
+                                    149 | 150 | 152 | 153 => {
+                                        parse_module_event(&event.payload, &mut modules)
+                                    }
+                                    _ => Ok(()),
+                                };
+                            }
+                            "Microsoft-Windows-DotNETRuntimeRundown" => {
+                                match metadata.event_id {
+                                    146 => rundown_complete = true,
+                                    // ModuleDCStart/ModuleDCEnd (153/154) share the
+                                    // ModuleID + path prefix. Event 152 is the
+                                    // domain-module template with a different layout.
+                                    153 | 154 => {
+                                        let _ = parse_module_event(&event.payload, &mut modules);
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            _ => {}
                         }
-                        let _ = match metadata.event_id {
-                            15 => parse_bulk_types(&event.payload, &mut types),
-                            16 => parse_bulk_root_edges(&event.payload, &mut roots),
-                            18 => parse_bulk_nodes(&event.payload, &mut nodes),
-                            19 => parse_bulk_edges(&event.payload, &mut raw_edges),
-                            38 => parse_static_roots(&event.payload, &mut roots),
-                            _ => Ok(()),
-                        };
                     }
                 }
             }
@@ -1054,7 +1212,7 @@ fn capture_live_heap(pid: u32) -> Result<CapturedHeap, String> {
                     std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
                 ) =>
             {
-                if complete {
+                if rundown_complete {
                     break;
                 }
             }
@@ -1077,14 +1235,26 @@ fn capture_live_heap(pid: u32) -> Result<CapturedHeap, String> {
         });
     }
 
+    let shared_root = framework_shared_root(&modules);
     let objects: Vec<HeapSnapshotObject> = nodes
         .iter()
-        .map(|node| {
-            let type_name = types
-                .get(&node.type_id)
-                .cloned()
-                .unwrap_or_else(|| format!("Type#0x{:x}", node.type_id));
-            HeapSnapshotObject::new(node.address, type_name, node.size)
+        .map(|node| match types.get(&node.type_id) {
+            Some(entry) => {
+                let module_path = modules.get(&entry.module_id).map(String::as_str);
+                let is_system_type =
+                    is_system_type_with_module(&entry.name, module_path, shared_root.as_deref());
+                HeapSnapshotObject::new_with_system_type(
+                    node.address,
+                    entry.name.clone(),
+                    node.size,
+                    is_system_type,
+                )
+            }
+            None => HeapSnapshotObject::new(
+                node.address,
+                format!("Type#0x{:x}", node.type_id),
+                node.size,
+            ),
         })
         .collect();
 
@@ -1110,4 +1280,114 @@ fn capture_live_heap(pid: u32) -> Result<CapturedHeap, String> {
         edges,
         roots,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_framework_module_paths_classify_unnamespaced_types() {
+        let mut modules = HashMap::new();
+        modules.insert(
+            1,
+            "/usr/local/share/dotnet/shared/Microsoft.NETCore.App/10.0.13/System.Private.CoreLib.dll"
+                .to_string(),
+        );
+        modules.insert(2, "/private/tmp/app/bin/Release/net10.0/App.dll".to_string());
+        let root = framework_shared_root(&modules).expect("shared framework root");
+        assert_eq!(root, "/usr/local/share/dotnet/shared/");
+        let framework = modules.get(&1).map(String::as_str);
+        let app = modules.get(&2).map(String::as_str);
+        for name in [
+            "RuntimeTypeCache",
+            "OverrideEventProvider",
+            "Slot[System.Object][]",
+            "Entry[System.Int32,System.Diagnostics.Tracing.EventSource+EventMetadata][]",
+            "System.String",
+        ] {
+            assert!(
+                is_system_type_with_module(name, framework, Some(&root)),
+                "{name} should be classified as framework"
+            );
+        }
+        for name in [
+            "GlobalThing",
+            "GlobalThing[]",
+            "Box`1[System.Int32]",
+        ] {
+            assert!(
+                !is_system_type_with_module(name, app, Some(&root)),
+                "{name} should stay visible from an app module"
+            );
+        }
+        for name in [
+            "System.AppOwnedType",
+            "Microsoft.Extensions.DependencyInjection.ServiceProvider",
+        ] {
+            assert!(
+                is_system_type_with_module(name, app, Some(&root)),
+                "{name} should stay hidden by the name rule from an app module"
+            );
+        }
+        assert!(
+            !is_system_type_with_module("<>c__DisplayClass3_0", app, Some(&root)),
+            "an app closure type must stay visible"
+        );
+
+        let hook = Some("/private/tmp/mink/hot-reload/MinkHotReloadHook.dll");
+        for name in ["StartupHook", "<>c__DisplayClass2_0"] {
+            assert!(
+                is_system_type_with_module(name, hook, Some(&root)),
+                "{name} from MinkHotReloadHook.dll must be hidden"
+            );
+        }
+        let app_folder_hook = Some("/private/tmp/app/MinkHotReloadHook.dll");
+        assert!(is_system_type_with_module(
+            "<>c__DisplayClass2_0",
+            app_folder_hook,
+            Some(&root)
+        ));
+        assert!(!is_system_type_with_module(
+            "<>c__DisplayClass2_0",
+            app,
+            Some(&root)
+        ));
+
+        let mut windows = HashMap::new();
+        windows.insert(
+            7,
+            r"C:\Program Files\dotnet\shared\Microsoft.NETCore.App\10.0.0\System.Private.CoreLib.dll"
+                .to_string(),
+        );
+        let windows_root = framework_shared_root(&windows).expect("windows shared root");
+        assert_eq!(windows_root, "c:/program files/dotnet/shared/");
+        assert!(is_system_type_with_module(
+            "RuntimeTypeCache",
+            windows.get(&7).map(String::as_str),
+            Some(&windows_root)
+        ));
+    }
+
+    #[test]
+    fn parsed_heap_hide_system_types_uses_object_classification() {
+        let manager = MemorySnapshotManager::new();
+        let objects = vec![
+            HeapSnapshotObject::new_with_system_type(0x1000, "RuntimeTypeCache", 8, true),
+            HeapSnapshotObject::new_with_system_type(
+                0x1001,
+                "Entry[System.Int32,System.Object][]",
+                8,
+                true,
+            ),
+            HeapSnapshotObject::new_with_system_type(0x1002, "Box`1[System.Int32]", 8, false),
+            HeapSnapshotObject::new_with_system_type(0x1003, "GlobalThing[]", 8, false),
+        ];
+        let snapshot =
+            manager.record_parsed_heap_snapshot(1, 42, 0, objects, Vec::new(), Vec::new());
+        let hidden = manager.compare_snapshots(1, snapshot.snapshot_id, None, None, true);
+        let names: Vec<&str> = hidden.rows.iter().map(|row| row.type_name.as_str()).collect();
+        assert_eq!(names, vec!["Box`1[System.Int32]", "GlobalThing[]"]);
+        assert!(hidden.rows.iter().all(|row| !row.is_system_type));
+    }
 }

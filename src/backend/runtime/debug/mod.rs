@@ -33,6 +33,7 @@ pub mod processes;
 pub mod profiler;
 pub mod resolver;
 pub mod session;
+mod thread_cpu;
 mod web_launch;
 
 pub use app_input::{ApplicationInputResult, ApplicationInputState, ApplicationInputStatus};
@@ -253,9 +254,9 @@ fn raw_exception_info(info: DapExceptionInfo) -> RawDapExceptionInfo {
             .filter(|value| !value.is_empty())
             .map(str::to_string)
     };
-    let type_name = field("typeName")
+    let type_name = field("fullTypeName")
+        .or_else(|| field("typeName"))
         .or_else(|| field("exceptionType"))
-        .or_else(|| field("fullTypeName"))
         .or_else(|| Some(info.exception_id.clone()).filter(|id| id.contains('.')));
     let mut raw = RawDapExceptionInfo {
         break_mode: info.break_mode.clone().unwrap_or_default(),
@@ -296,7 +297,9 @@ fn parse_exception_detail(value: &serde_json::Value) -> Option<RawDapExceptionIn
             .filter(|text| !text.is_empty())
             .map(str::to_string)
     };
-    let type_name = field("typeName").or_else(|| field("exceptionType"));
+    let type_name = field("fullTypeName")
+        .or_else(|| field("typeName"))
+        .or_else(|| field("exceptionType"));
     let exception_id = field("exceptionId")
         .or_else(|| type_name.clone())
         .unwrap_or_default();
@@ -2430,8 +2433,11 @@ mod stop_inspection_tests {
         let events = lock(&state.timeline_store)
             .query(session_id, None, None, None)
             .events;
-        let linked = events.last().unwrap();
-        assert_eq!(linked.memory_snapshot_id, Some(4));
+        // The stop's own event may be recorded after this one (#992).
+        let linked = events
+            .iter()
+            .find(|event| event.memory_snapshot_id == Some(4))
+            .expect("memory snapshot event");
         assert_eq!(linked.snapshot_id, None);
     }
 

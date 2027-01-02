@@ -131,7 +131,7 @@ rm -rf "$APP/Contents/Resources/mink-native_MinkFeatures.bundle/hot-reload"
 
 # Copy single authoritative copies of Roslyn, companion servers, netcoredbg,
 # and the Hot Reload helpers.
-rsync -a --delete --exclude '.gitkeep' \
+rsync -a --delete --exclude '.gitkeep' --exclude '/cache/' \
     "$ROOT/src/desktop/features/Resources/roslyn-language-server/" \
     "$APP/Contents/Resources/roslyn-language-server/"
 rsync -a --delete --exclude '.gitkeep' \
@@ -146,6 +146,8 @@ rsync -a --delete --exclude '.gitkeep' \
 
 echo "==> Verifying self-contained bundle"
 for required in \
+    "$APP/Contents/Resources/mink-native_MinkDesignSystem.bundle" \
+    "$APP/Contents/Resources/mink-native_MinkFeatures.bundle" \
     "$APP/Contents/Resources/roslyn-language-server/Microsoft.CodeAnalysis.LanguageServer" \
     "$APP/Contents/Resources/companion-tools/tsgo/tsgo" \
     "$APP/Contents/Resources/companion-tools/tsgo/lib.es5.d.ts" \

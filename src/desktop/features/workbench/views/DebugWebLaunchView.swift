@@ -7,9 +7,14 @@ import SwiftUI
 @MainActor
 struct DebugWebLaunchView: View {
     let controller: DebugController
+    /// On a short panel the card folds into one row so output stays visible (#1013).
+    var compact = false
+    var isExpanded: Binding<Bool> = .constant(false)
 
     var body: some View {
-        if let state = controller.webLaunch {
+        if compact, !isExpanded.wrappedValue, let state = controller.webLaunch {
+            summaryRow(state)
+        } else if let state = controller.webLaunch {
             let tint = tint(state.phase)
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
@@ -21,6 +26,7 @@ struct DebugWebLaunchView: View {
                     Text(phaseLabel(state.phase))
                         .font(MinkTypography.font(for: .meta))
                         .foregroundStyle(tint ?? MinkPalette.sub.color)
+                    if compact { disclosureButton }
                 }
                 if let facts = facts(state) {
                     Text(facts)
@@ -38,6 +44,8 @@ struct DebugWebLaunchView: View {
                     .fixedSize(horizontal: false, vertical: true)
                 if let command = state.recoveryCommand {
                     recovery(command)
+                } else if Self.offersCheckAgain(state) {
+                    checkAgainButton
                 }
             }
             .padding(10)
@@ -47,6 +55,50 @@ struct DebugWebLaunchView: View {
                 AccessibilityNotification.Announcement("\(heading(state)). \(state.message)").post()
             }
         }
+    }
+
+    private func summaryRow(_ state: DebugWebLaunchSnapshot) -> some View {
+        HStack(spacing: 8) {
+            Text(heading(state))
+                .font(MinkTypography.font(for: .label))
+                .foregroundStyle(tint(state.phase) ?? MinkPalette.ink.color)
+                .lineLimit(1)
+                .help(state.message)
+            Spacer(minLength: 8)
+            if state.recoveryCommand == nil, Self.offersCheckAgain(state) { checkAgainButton }
+            disclosureButton
+        }
+        .controlSize(.small)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("debug.console.webLaunch")
+        .onChange(of: state.phase) { _, _ in
+            AccessibilityNotification.Announcement("\(heading(state)). \(state.message)").post()
+        }
+    }
+
+    private var disclosureButton: some View {
+        Button(isExpanded.wrappedValue ? "Hide Details" : "Show Details") {
+            isExpanded.wrappedValue.toggle()
+        }
+        .buttonStyle(.link)
+        .font(MinkTypography.font(for: .meta))
+        .accessibilityIdentifier("debug.console.webLaunch.disclosure")
+    }
+
+    /// A certificate check that could not finish has no command to run, only a retry (#1014).
+    static func offersCheckAgain(_ state: DebugWebLaunchSnapshot) -> Bool {
+        guard state.phase == .failed, !state.message.contains("ended before") else { return false }
+        return state.message.localizedCaseInsensitiveContains("certificate")
+            || state.message.contains("dev-certs")
+    }
+
+    private var checkAgainButton: some View {
+        Button("Check Again") { controller.recheckWebLaunchCertificate() }
+            .buttonStyle(.borderedProminent)
+            .disabled(controller.isRecheckingWebCertificate)
+            .accessibilityIdentifier("debug.console.webLaunch.checkAgain")
     }
 
     @ViewBuilder
@@ -66,10 +118,7 @@ struct DebugWebLaunchView: View {
             Button("Copy Command") { DebugVariableTreeSupport.copyToPasteboard(command) }
                 .buttonStyle(.bordered)
                 .accessibilityIdentifier("debug.console.webLaunch.copy")
-            Button("Check Again") { controller.recheckWebLaunchCertificate() }
-                .buttonStyle(.borderedProminent)
-                .disabled(controller.isRecheckingWebCertificate)
-                .accessibilityIdentifier("debug.console.webLaunch.checkAgain")
+            checkAgainButton
         }
     }
 

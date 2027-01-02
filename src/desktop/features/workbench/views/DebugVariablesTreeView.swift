@@ -130,6 +130,10 @@ public enum DebugVariableTreeSupport {
         return parts.joined(separator: ", ")
     }
 
+    @MainActor static func isTyping(_ responder: NSResponder?) -> Bool {
+        (responder as? NSTextView)?.isEditable == true
+    }
+
     public static func copyToPasteboard(_ text: String) {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
@@ -174,6 +178,8 @@ struct DebugVariableGrid<Rows: View>: View {
 
     private func key(_ press: KeyPress) -> KeyPress.Result {
         guard focused else { return .ignored }
+        // The add and edit fields sit inside the grid; while one is typing, the keys are its own.
+        if DebugVariableTreeSupport.isTyping(NSApp.keyWindow?.firstResponder) { return .ignored }
         if press.key == "e", press.modifiers == .control {
             navigation.focusSearch += 1
             return .handled

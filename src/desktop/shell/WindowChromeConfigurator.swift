@@ -197,6 +197,9 @@ public struct WindowChromeConfigurator: NSViewRepresentable {
             window.titlebarSeparatorStyle = .none
             window.titlebarAppearsTransparent = true
             window.titleVisibility = .hidden
+            // A saved "Show Tab Bar" lays the native tab bar over the editor tabs (#991).
+            NSWindow.allowsAutomaticWindowTabbing = false
+            window.tabbingMode = .disallowed
             window.isOpaque = true
 
             let observer = WindowKeyObserver()
@@ -290,14 +293,15 @@ public struct WindowChromeConfigurator: NSViewRepresentable {
                 }
             }
 
+            // Background dragging lets AppKit take over panel divider drags. Set on every
+            // pass, not only on a surface change (#988).
+            window.isMovableByWindowBackground = surface == .home
+
             let isInitialAttachment = lastSurface == nil
             let surfaceChanged = lastSurface != nil && lastSurface != surface
             let needsFrameUpdate = isInitialAttachment || surfaceChanged
 
             guard needsFrameUpdate else { return }
-            // Background dragging lets AppKit take over panel divider drags.
-            window.isMovableByWindowBackground = surface == .home
-
             // AppKit owns the frame in a full-screen Space and while zoomed.
             if window.styleMask.contains(.fullScreen) || (surfaceChanged && window.isZoomed) {
                 lastSurface = surface

@@ -341,13 +341,19 @@ mod tests {
         }
     }
 
-    fn probe(path: &Path) -> ToolStatus {
+    fn probe_with_timeout(path: &Path, timeout: Duration) -> ToolStatus {
         classify_probe(run_registered_probe(
             Command::new(path),
-            Duration::from_secs(1),
+            timeout,
             &Mutex::new(None),
             || {},
         ))
+    }
+
+    fn probe(path: &Path) -> ToolStatus {
+        // These scripts finish in milliseconds; allow a wide margin so a
+        // loaded host cannot turn normal completion into a probe timeout.
+        probe_with_timeout(path, Duration::from_secs(30))
     }
 
     #[test]
@@ -383,7 +389,10 @@ mod tests {
     #[test]
     fn hanging_host_is_stopped() {
         let dir = TempDir::new();
-        let status = probe(&dir.script("dotnet", "exec sleep 30"));
+        let status = probe_with_timeout(
+            &dir.script("dotnet", "exec sleep 30"),
+            Duration::from_millis(300),
+        );
         assert_eq!(status.state, STATE_FAILED);
         assert!(status.message.contains("timed out"));
     }

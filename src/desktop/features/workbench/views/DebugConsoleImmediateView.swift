@@ -97,6 +97,7 @@ public struct DebugConsoleImmediateView: View {
     nonisolated static let compactInputHeight: CGFloat = 320
 
     @State private var isShort = false
+    @State private var showsWebDetails = false
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -106,10 +107,15 @@ public struct DebugConsoleImmediateView: View {
             MinkHairlineDivider()
             if controller.webLaunch != nil {
                 // Scrolls on a short panel so the toolbar and input stay in view.
-                ViewThatFits(in: .vertical) {
-                    DebugWebLaunchView(controller: controller)
-                    ScrollView { DebugWebLaunchView(controller: controller) }
-                        .frame(minHeight: 60)
+                if isShort, !showsWebDetails {
+                    // One row, sized to itself, so output keeps the room.
+                    webLaunchCard.fixedSize(horizontal: false, vertical: true)
+                } else {
+                    ViewThatFits(in: .vertical) {
+                        webLaunchCard
+                        ScrollView { webLaunchCard }
+                            .frame(minHeight: 60)
+                    }
                 }
                 MinkHairlineDivider()
             }
@@ -129,6 +135,10 @@ public struct DebugConsoleImmediateView: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("debug.console.view")
         .showsClearedSession(controller)
+    }
+
+    private var webLaunchCard: some View {
+        DebugWebLaunchView(controller: controller, compact: isShort, isExpanded: $showsWebDetails)
     }
 
     // MARK: - Toolbar & category chips
@@ -528,7 +538,8 @@ public struct DebugConsoleImmediateView: View {
                 MinkHairlineDivider()
             }
 
-            if let disabledHint = promptDisabledText {
+            // A short panel keeps the reason in the prompt itself, so output keeps this row (#1013).
+            if let disabledHint = promptDisabledText, !isShort {
                 HStack(spacing: 6) {
                     MinkIcon(.info, size: 12, tint: MinkPalette.muted.color)
                     Text(disabledHint)
@@ -555,7 +566,7 @@ public struct DebugConsoleImmediateView: View {
                 TextField(
                     controller.isImmediatePromptAvailable
                         ? "Evaluate C# expression or ? expr"
-                        : "Pause execution to evaluate expressions",
+                        : promptDisabledText ?? "Pause execution to evaluate expressions",
                     text: $controller.immediateInput
                 )
                 .textFieldStyle(.plain)

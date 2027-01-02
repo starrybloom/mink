@@ -844,7 +844,8 @@ public struct DebugQuickWatchDialogView: View {
             .padding(.vertical, 10)
             .background(MinkPalette.bar.color)
         }
-        .frame(minWidth: 520, idealWidth: 580, minHeight: 340, idealHeight: 400)
+        // A centred sheet (`WxSPk`), not the whole window (#1005).
+        .frame(minWidth: 520, maxWidth: 720, minHeight: 340, maxHeight: 400)
         .background(MinkPalette.dialogSurface.color)
         .clipShape(RoundedRectangle(cornerRadius: MinkMetrics.dialogCornerRadius))
         .overlay(

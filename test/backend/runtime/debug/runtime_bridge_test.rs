@@ -653,7 +653,11 @@ class Program {
         .expect("input row must be in the console batch");
     let output_index = rows
         .iter()
-        .position(|entry| entry.seq == output.seq)
+        .position(|entry| {
+            entry.seq == output.seq
+                && entry.category == output.category
+                && entry.message == output.message
+        })
         .expect("returned result must be in the console batch");
     assert!(rows[input_index].seq < output.seq, "{rows:?} {output:?}");
     assert!(input_index < output_index, "{rows:?} {output:?}");
@@ -675,8 +679,12 @@ class Program {
         .expect("input row must be in the error console batch");
     let error_index = rows
         .iter()
-        .position(|entry| entry.seq == error.seq)
-        .expect("returned error must be in the console batch");
+        .position(|entry| {
+            entry.seq == error.seq
+                && entry.category == error.category
+                && entry.message == error.message
+        })
+        .expect("returned error must be in the error console batch");
     assert!(rows[input_index].seq < error.seq, "{rows:?} {error:?}");
     assert!(input_index < error_index, "{rows:?} {error:?}");
     let mut expected_history = history_before;
@@ -796,14 +804,24 @@ class Program {
     unsubscribe(subscription);
     let captured = events.lock().unwrap();
     assert!(
-        captured
-            .iter()
-            .any(|event| matches!(event, Event::DebugConsoleBatchAppended(_)))
+        captured.iter().any(|event| match event {
+            Event::DebugConsoleBatchAppended(batch) if batch.session_id == session_id => batch
+                .entries
+                .iter()
+                .any(|entry| {
+                    entry.message.contains("hello-out") || entry.message == "? count"
+                }),
+            _ => false,
+        })
     );
     assert!(
-        captured
-            .iter()
-            .any(|event| matches!(event, Event::DebugTimelineBatchAppended(_)))
+        captured.iter().any(|event| match event {
+            Event::DebugTimelineBatchAppended(batch) if batch.session_id == session_id => batch
+                .entries
+                .iter()
+                .any(|entry| entry.detail.contains("hello-debug")),
+            _ => false,
+        })
     );
 }
 
@@ -1067,4 +1085,112 @@ class Program {
     let (path, line) = location.unwrap_or_else(|| panic!("not resolved: {snapshot:?}"));
     assert!(path.ends_with("Greeter.cs"), "{path}");
     assert_eq!(Some(line), snapshot.current_line);
+}
+
+// #1004: the helper's checkbox writes a rule under the type the helper names,
+// and a rule only matches a full type name.
+#[test]
+fn live_exception_helper_checkbox_breaks_on_the_next_caught_throw() {
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+    use mink_runtime::debug::model::DebugSessionStage;
+
+    let temp = TempDir::new("thrown");
+    let workspace = temp.path().join("app");
+    fs::create_dir_all(&workspace).unwrap();
+    fs::write(
+        workspace.join("App.csproj"),
+        r#"<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net9.0</TargetFramework>
+  </PropertyGroup>
+</Project>
+"#,
+    )
+    .unwrap();
+    fs::write(
+        workspace.join("NuGet.config"),
+        "<configuration><packageSources><clear /></packageSources></configuration>",
+    )
+    .unwrap();
+    // Unhandled without the `catch` file, caught with it.
+    fs::write(
+        workspace.join("Program.cs"),
+        r#"using System;
+using System.IO;
+
+class Program {
+    static void Main() {
+        if (!File.Exists("catch")) throw new AggregateException("boom");
+        try { throw new AggregateException("boom"); }
+        catch (AggregateException) { }
+        System.Threading.Thread.Sleep(30000);
+    }
+}
+"#,
+    )
+    .unwrap();
+    let build = Command::new("dotnet")
+        .args(["build", "-c", "Debug", "--nologo", "-v:q"])
+        .current_dir(&workspace)
+        .env("DOTNET_CLI_TELEMETRY_OPTOUT", "1")
+        .output()
+        .expect("dotnet build");
+    assert!(build.status.success(), "dotnet build failed: {build:?}");
+
+    let tools = WorkspaceTools::new(
+        workspace.to_string_lossy().into_owned(),
+        temp.path().join("storage").to_string_lossy().into_owned(),
+    );
+    assert!(tools.grant());
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let launch = || {
+        let mut request =
+            launch_request(&workspace.join("bin/Debug/net9.0/App.dll").to_string_lossy());
+        request.project_path = workspace.join("App.csproj").to_string_lossy().into_owned();
+        request.target_path = request.project_path.clone();
+        request.working_dir = workspace.to_string_lossy().into_owned();
+        request.bundled_debugger_dir = Some(
+            repo_root
+                .join("src/desktop/features/Resources/netcoredbg")
+                .to_string_lossy()
+                .into_owned(),
+        );
+        let result = tools.debug_launch(request);
+        assert!(result.started, "launch failed: {}", result.message);
+        result.session_id.expect("session id")
+    };
+    let paused = |session_id| {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let snapshot = tools
+                .debug_list_sessions()
+                .into_iter()
+                .find(|session| {
+                    session.session_id == session_id && session.stage == DebugSessionStage::Paused
+                });
+            if snapshot.is_some() || Instant::now() >= deadline {
+                break snapshot;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+
+    let first = launch();
+    let snapshot = paused(first).expect("unhandled exception stop");
+    let helper = tools
+        .debug_get_exception_helper(first, snapshot.stop_generation)
+        .expect("exception helper");
+    // What the card's checkbox does.
+    tools.debug_set_exception_rule(helper.exception_type.clone(), true, true);
+    tools.debug_stop(first);
+
+    fs::write(workspace.join("catch"), "").unwrap();
+    let second = launch();
+    let stopped = paused(second);
+    tools.debug_stop(second);
+
+    assert_eq!(helper.exception_type, "System.AggregateException");
+    assert!(stopped.is_some(), "the caught throw did not stop");
 }

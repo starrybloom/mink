@@ -285,13 +285,18 @@ extension WorkspaceToolStatusPayload {
     )
 }
 
+/// The least any wait for an expected result lasts. In a full parallel run the
+/// main actor is busy for long stretches, so a few seconds of wall-clock time
+/// say nothing about the code under test (#1039). A met condition returns at once.
+let loadedRunTimeout: Duration = .seconds(180)
+
 /// Polls the main actor until a condition holds.
 @MainActor
 func waitForWorkspaceToolsCondition(
     timeout: Duration = .seconds(15),
     _ condition: @MainActor () -> Bool
 ) async -> Bool {
-    let deadline = ContinuousClock.now + timeout
+    let deadline = ContinuousClock.now + max(timeout, loadedRunTimeout)
     while ContinuousClock.now < deadline {
         if condition() { return true }
         try? await Task.sleep(for: .milliseconds(25))

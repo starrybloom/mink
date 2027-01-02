@@ -32,7 +32,7 @@ public enum MinkAssets {
     }
 
     private static func image(named name: String, withExtension fileExtension: String) -> NSImage? {
-        guard let url = Bundle.module.url(forResource: name, withExtension: fileExtension),
+        guard let url = Bundle.minkDesignSystem.url(forResource: name, withExtension: fileExtension),
               let image = NSImage(contentsOf: url)
         else {
             return nil
