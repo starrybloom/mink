@@ -29,6 +29,7 @@ public final class NavigationController {
     @ObservationIgnored private var requestTask: Task<Void, Never>?
     @ObservationIgnored private var previewTask: Task<Void, Never>?
     @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var jumpToken: Int?
     @ObservationIgnored private var pendingRequestDocumentID: String?
     @ObservationIgnored private var pickerCaller: NavigationLocation?
     @ObservationIgnored private var peekCallerDocumentID: String?
@@ -364,6 +365,8 @@ public final class NavigationController {
         in model: WorkbenchViewModel
     ) async -> Bool {
         guard token == generation else { return false }
+        jumpToken = token
+        defer { if jumpToken == token { jumpToken = nil } }
         guard let documentID = await resolveDocumentID(for: target, token: token, in: model) else {
             if token == generation { showFeedback(NavigationKind.unavailableMessage(fileName: target.fileName)) }
             return false
@@ -745,13 +748,16 @@ public final class NavigationController {
         requestTask?.cancel()
         requestTask = nil
         pendingRequestDocumentID = nil
-        generation += 1
+        // A jump under way already knows its destination, and opening that file
+        // can be what starts the service (#1082).
+        if jumpToken != generation { generation += 1 }
         dismissPicker(restoreFocus: false)
         dismissPeekWithoutFocus()
         feedback = nil
     }
 
     func reset() {
+        jumpToken = nil
         serviceDidChange()
         history.clear()
     }
