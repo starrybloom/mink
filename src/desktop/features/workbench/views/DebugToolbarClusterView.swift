@@ -542,7 +542,7 @@ public struct DebugToolbarClusterView: View {
                     .truncationMode(.tail)
                     .frame(maxWidth: 150, alignment: .leading)
 
-                if !isShort, let pid = session.pid {
+                if !isShort, let pid = controller.toolbarSessionPID {
                     Text("PID \(String(pid))")
                         .font(MinkTypography.font(size: 11, weight: .regular, family: .monospaced))
                         .foregroundStyle(MinkPalette.sub.color)
@@ -613,7 +613,7 @@ public struct DebugToolbarClusterView: View {
             return "Debug session switcher, no active session"
         }
         let name = sessionDisplayName(session)
-        let pidText = session.pid.map { ", PID \(String($0))" } ?? ""
+        let pidText = controller.toolbarSessionPID.map { ", PID \(String($0))" } ?? ""
         let ownership = session.ownership == .attached ? "Attached" : "Launched"
         return "Debug session: \(name)\(pidText), \(ownership), \(session.stage.displayName)"
     }
