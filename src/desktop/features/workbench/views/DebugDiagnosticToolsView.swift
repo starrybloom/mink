@@ -624,16 +624,19 @@ public struct DebugDiagnosticToolsView: View {
                 .foregroundStyle(MinkPalette.ink.color)
                 .fixedSize()
 
+            // An ended session has no samples to record.
+            let isRecording = controller.isTelemetryRecording
+                && controller.activeSession?.stage.isTerminal != true
             Button {
                 controller.toggleTelemetryRecording()
             } label: {
                 HStack(spacing: 4) {
                     MinkIcon(
-                        controller.isTelemetryRecording ? .pause : .play,
+                        isRecording ? .pause : .play,
                         size: 11,
-                        tint: controller.isTelemetryRecording ? MinkPalette.warn.color : MinkPalette.pass.color
+                        tint: isRecording ? MinkPalette.warn.color : MinkPalette.pass.color
                     )
-                    Text(controller.isTelemetryRecording ? "Pause Recording" : "Resume Recording")
+                    Text(isRecording ? "Pause Recording" : "Resume Recording")
                         .font(MinkTypography.font(for: .badge))
                         .foregroundStyle(MinkPalette.ink.color)
                 }
@@ -1430,16 +1433,18 @@ public struct DebugDiagnosticToolsView: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .help(event.title)
-                let isMissingSnapshot = controller.isMissingHistoricalSnapshot(event)
-                if !event.detail.isEmpty || isMissingSnapshot {
+                let snapshotNotice = controller.missingSnapshotNotice(for: event)
+                if !event.detail.isEmpty || snapshotNotice != nil {
                     HStack(spacing: 0) {
                         Text(event.detail)
                             .lineLimit(1)
                             .truncationMode(.tail)
                         // Keeps its width so the detail truncates first.
-                        if isMissingSnapshot {
-                            Text(event.detail.isEmpty ? "No snapshot available" : " · No snapshot available")
-                                .fixedSize()
+                        if let snapshotNotice {
+                            Text(event.detail.isEmpty ? snapshotNotice : " · \(snapshotNotice)")
+                                .lineLimit(1)
+                                .layoutPriority(1)
+                                .help(snapshotNotice)
                         }
                     }
                     .font(MinkTypography.font(size: 11, weight: .regular, family: .monospaced))
