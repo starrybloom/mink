@@ -7166,7 +7166,9 @@ struct DebugSessionCacheTests {
                     showExternalCode: showExternalCode))
         }
         #expect(rows(showExternalCode: false) == "1 frame · 1 external hidden")
+        controller.showExternalCode = true
         #expect(rows(showExternalCode: true) == "2 frames")
+        #expect(controller.callStackMarkedFrame?.frameID == controller.callStack.first?.frameID)
     }
 
     @Test("A new session reads as recording and one press pauses it (#1009)")
