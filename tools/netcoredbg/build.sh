@@ -1,7 +1,8 @@
 #!/bin/sh
 # Builds Mink's patched netcoredbg for macOS arm64 from pinned sources and
-# packages it as the release asset (#837). Every input is pinned here: change a
-# pin or a patch and bump MINK_PATCH, because a published asset is never replaced.
+# packages it as the zip checked in under prebuilt/ (#837). Every input is pinned
+# here: after changing this script or a patch, bump MINK_PATCH, build with the
+# netcoredbg workflow, and replace prebuilt/ and the lockfile pin (see PROVENANCE).
 #
 # Usage: tools/netcoredbg/build.sh [output-dir]   (default dist/netcoredbg)
 # Needs git, cmake, clang and the .NET SDK version below.
@@ -75,6 +76,11 @@ cmake --build "$WORK/build" --target install --parallel "${BUILD_JOBS:-4}"
 cp "$WORK/src/LICENSE" "$WORK/stage/netcoredbg/LICENSE"
 cp "$WORK/runtime/LICENSE.TXT" "$WORK/stage/netcoredbg/LICENSE-dotnet.txt"
 cp "$WORK/runtime/THIRD-PARTY-NOTICES.TXT" "$WORK/stage/netcoredbg/THIRD-PARTY-NOTICES.txt"
+# Libraries netcoredbg vendors and links into the macOS build.
+for notice in linenoise-ng/LICENSE json/LICENSE.MIT; do
+    printf '\n----- netcoredbg third_party/%s -----\n\n' "$notice"
+    cat "$WORK/src/third_party/$notice"
+done >> "$WORK/stage/netcoredbg/THIRD-PARTY-NOTICES.txt"
 
 ARCHIVE=netcoredbg-osx-arm64.zip
 rm -f "$OUT/$ARCHIVE"

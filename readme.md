@@ -43,12 +43,14 @@ Requires Rust (edition 2024), Swift 6.1+ (macOS 14+), and [just](https://github.
 
 The bundled .NET debugger is netcoredbg **3.2.0-1092**, SHA256-pinned in
 `tools/bundled-tools.lock.json`. On macOS arm64 it is Mink's own build with the
-Hot Reload and stepping patches (`mink.3`), made from `tools/netcoredbg/` and published as a
-pre-release of this repository. The supported Mac debugger target is
-**macos-arm64** (Apple Silicon M1 or newer). `scripts/provision-netcoredbg.sh`
-and `scripts/bundle-app.sh` bundle it and check its architecture, linkage and
-signature. Downloads happen only when provisioning explicitly uses `--fetch`,
-never at app startup.
+Hot Reload and stepping patches (`mink.3`), checked in under
+`tools/netcoredbg/prebuilt/`: provisioning verifies and unpacks it without a
+download. To change it, edit `tools/netcoredbg/`, build with the `netcoredbg`
+workflow on your branch, then commit the new zip, `PROVENANCE` and lockfile pin.
+The supported Mac debugger target is **macos-arm64** (Apple Silicon M1 or
+newer). `scripts/provision-netcoredbg.sh` and `scripts/bundle-app.sh` bundle it
+and check its architecture, linkage and signature. Other tools are downloaded
+only when provisioning explicitly uses `--fetch`, never at app startup.
 
 ```sh
 just bindings     # build Rust workspace (build.rs regenerates UniFFI bindings)
