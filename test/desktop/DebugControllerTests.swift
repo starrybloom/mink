@@ -7056,6 +7056,18 @@ struct DebugSessionCacheTests {
         await applied("Running · Hot Reload applied · 2 files")
         #expect(controller.statusNotice == "Running · Hot Reload applied · 2 files")
 
+        // A later Apply that finds nothing says so instead (#1117).
+        backend.setHotReloadHandler { session, _ in
+            HotReloadApplyResult(
+                sessionId: session, applied: false, appliedFileCount: 0, outcome: .noChanges,
+                summary: "No supported code changes were detected.", rudeEdits: [],
+                requiresRebuildAndRestart: false, errorMessage: nil
+            )
+        }
+        controller.applyCodeChanges(updatedFiles: [])
+        await applied("Running · Hot Reload · No code changes found")
+        #expect(controller.statusNotice == "Running · Hot Reload · No code changes found")
+
         backend.emit(.sessionUpdated(makeSnapshot(sessionID: 1, stage: .paused)))
         backend.emit(.sessionUpdated(makeSnapshot(sessionID: 1, stage: .running)))
         await settle()

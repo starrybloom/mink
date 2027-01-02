@@ -4359,6 +4359,10 @@ public final class DebugController {
         if lastHotReloadResult?.outcome == .rejected, lastHotReloadResult?.modules.isEmpty == false {
             return "Hot Reload · Validation failed · Zero changes applied"
         }
+        // The latest Apply wins over an earlier success (#1117).
+        if lastHotReloadResult?.outcome == .noChanges {
+            return "\(stage) · Hot Reload · No code changes found"
+        }
         if appliedWhilePausedAtCurrentStop {
             return "Paused · Code changes applied · Next call runs the new code"
         }
