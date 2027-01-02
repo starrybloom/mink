@@ -68,8 +68,10 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
     /// Lines the buffer has gained above the paused statement (#1090).
     nonisolated(unsafe) var editorLineOffset: UInt32 = 0
     func editorLine(sessionID: UInt64, sourceFile: String, line: UInt32, bufferText: String) -> UInt32 {
-        bufferText.hasPrefix("\n") ? line + editorLineOffset : line
+        if Thread.isMainThread { locked { editorLineMainThreadCalls += 1 } }
+        return bufferText.hasPrefix("\n") ? line + editorLineOffset : line
     }
+    nonisolated(unsafe) var editorLineMainThreadCalls = 0
 
     final class Token: @unchecked Sendable {
         let id: UInt64
@@ -7084,6 +7086,30 @@ struct DebugSessionCacheTests {
         opened.removeAll()
         controller.showNextStatement()
         #expect(opened == [30])
+    }
+
+    @Test("Editor lines are mapped off the main thread, and the stop opens at the mapped line")
+    func editorLinesAreMappedOffTheMainThread() async {
+        let backend = MockDebugBackend()
+        backend.useQueuedCallExecutor()
+        backend.editorLineOffset = 2
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        controller.sourceTextForFile = { _ in "\n\nclass A {}" }
+        var opened: [UInt32] = []
+        controller.onOpenLocation = { _, line, _ in opened.append(line) }
+        backend.setCallStack([makeFrame(threadID: 10, frameID: 800, sourceLine: 28)], forThread: 10)
+        backend.emit(.sessionUpdated(
+            makeSnapshot(sessionID: 1, stage: .paused, activeFrameID: 800, currentLine: 28)))
+        for _ in 0..<2_000 {
+            // Read the marker as a view would; it asks for its line again.
+            if controller.shownExecutionFrame?.sourceLine == 30, opened.last == 30 { break }
+            try? await Task.sleep(for: .milliseconds(1))
+        }
+        #expect(opened.last == 30)
+        #expect(!opened.contains(28))
+        #expect(controller.shownExecutionFrame?.sourceLine == 30)
+        #expect(backend.editorLineMainThreadCalls == 0)
     }
 
     @Test("A new session reads as recording and one press pauses it (#1009)")
