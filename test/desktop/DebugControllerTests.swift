@@ -5478,6 +5478,12 @@ struct DebugControllerAdvancedTests {
         #expect(banner.frame.maxX <= left + width + 1, "banner ends at \(banner.frame.maxX - left)")
     }
 
+    @Test("A recording CPU profile says when its samples appear (#1094)")
+    func cpuRecordingCopy() {
+        let copy = DiagnosticFormatting.emptyStateCopy(tab: .cpuUsage, state: .nothingCollectedYet)
+        #expect(copy.detail == "CPU profiling is recording. Samples appear after you click Stop CPU Profile.")
+    }
+
     @Test("The heap table leaves room for an always-visible scroll bar (#1011, #996)")
     func memoryHeapTableMakesRoomForScroller() {
         let overlay = DebugDiagnosticToolsView.memoryHeapTableWidth(scrollerStyle: .overlay)

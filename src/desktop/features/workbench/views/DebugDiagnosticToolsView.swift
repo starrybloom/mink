@@ -281,7 +281,7 @@ public enum DiagnosticFormatting {
         case (.cpuUsage, .nothingCollectedYet):
             return DiagnosticEmptyStateCopy(
                 title: "No CPU samples collected yet",
-                detail: "CPU profiling is recording. Samples will appear here as they are collected."
+                detail: "CPU profiling is recording. Samples appear after you click Stop CPU Profile."
             )
         case (.cpuUsage, .nothingInInterval):
             return DiagnosticEmptyStateCopy(
