@@ -715,8 +715,9 @@ impl DebugState {
                 None,
             );
         }
-        // A clean apply has no per-module line, so say it happened (#1066).
-        if result.applied {
+        // A clean apply and one that found nothing have no per-module line, so
+        // say what happened (#1066, #1017).
+        if result.applied || result.outcome == HotReloadApplyOutcome::NoChanges {
             sink.append_console(
                 session_id,
                 DebugConsoleCategory::HotReload,
