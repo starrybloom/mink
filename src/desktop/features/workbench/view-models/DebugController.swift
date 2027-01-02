@@ -370,28 +370,89 @@ public final class DebugController {
 
     /// The editor line showing `line` of the running code. The debugger numbers
     /// the compiled source, which unapplied edits in the buffer move (#1090).
+    /// Never waits: until the backend answers, this is the last known line, and
+    /// observers are told when the answer arrives.
     public func editorLine(_ line: UInt32, in file: String) -> UInt32 {
-        guard !isHistoricalMode, let backend, let session = activeSession,
-              let text = sourceTextForFile?(file) else { return line }
-        let key = EditorLineKey(file: file, line: line)
+        _ = editorLineRevision
+        guard let request = editorLineRequest(line, in: file) else { return line }
+        if let cached = editorLines[request.key], cached.stamp == request.stamp {
+            return cached.line
+        }
+        if pendingEditorLines[request.key] != request.stamp {
+            fetchEditorLine(request, then: { _, _ in })
+        }
+        return editorLines[request.key]?.line ?? line
+    }
+
+    private func editorLineRequest(
+        _ line: UInt32, in file: String
+    ) -> (key: EditorLineKey, stamp: EditorLineStamp)? {
+        guard !isHistoricalMode, backend != nil, let session = activeSession,
+              let text = sourceTextForFile?(file) else { return nil }
         let stamp = EditorLineStamp(
             sessionID: session.sessionId,
             stopGeneration: session.stopGeneration,
             batchID: lastHotReloadResult?.batchId,
             text: text
         )
-        if let cached = editorLines[key], cached.stamp == stamp { return cached.line }
-        let mapped = backend.editorLine(
-            sessionID: session.sessionId, sourceFile: file, line: line, bufferText: text)
-        editorLines[key] = (stamp, mapped)
-        return mapped
+        return (EditorLineKey(file: file, line: line), stamp)
     }
 
-    private func shown(_ frame: DebugStackFrame) -> DebugStackFrame {
+    /// Asks the backend off the main thread and keeps the answer.
+    private func fetchEditorLine(
+        _ request: (key: EditorLineKey, stamp: EditorLineStamp),
+        then apply: @escaping @MainActor (DebugController, UInt32) -> Void
+    ) {
+        guard let backend else { return }
+        let (key, stamp) = request
+        pendingEditorLines[key] = stamp
+        backend.callExecutor.run(.immediate, {
+            backend.editorLine(
+                sessionID: stamp.sessionID, sourceFile: key.file, line: key.line,
+                bufferText: stamp.text)
+        }) { [weak self] mapped in
+            guard let self else { return }
+            if self.pendingEditorLines[key] == stamp { self.pendingEditorLines[key] = nil }
+            let previous = self.editorLines[key]?.line ?? key.line
+            self.editorLines[key] = (stamp, mapped)
+            if previous != mapped { self.editorLineRevision &+= 1 }
+            apply(self, mapped)
+        }
+    }
+
+    /// Opens `line` of the running code at its editor line. Only the latest
+    /// request opens.
+    private func openRunningLine(_ line: UInt32, in file: String, column: UInt32?) {
+        editorNavigation &+= 1
+        let navigation = editorNavigation
+        guard let request = editorLineRequest(line, in: file) else {
+            onOpenLocation?(file, line, column)
+            return
+        }
+        if let cached = editorLines[request.key], cached.stamp == request.stamp {
+            onOpenLocation?(file, cached.line, column)
+            return
+        }
+        fetchEditorLine(request) { controller, mapped in
+            // A newer stop, frame or session has its own request.
+            guard controller.editorNavigation == navigation else { return }
+            controller.onOpenLocation?(file, mapped, column)
+        }
+    }
+
+    /// `frame` with its line placed in the editor buffer, for display. Requests
+    /// to the debugger keep the frame's own line.
+    public func shown(_ frame: DebugStackFrame) -> DebugStackFrame {
         guard let file = frame.sourceFile, let line = frame.sourceLine else { return frame }
         var copy = frame
         copy.sourceLine = editorLine(line, in: file)
         return copy
+    }
+
+    /// Opens the source of `frame` at its editor line.
+    public func openSource(of frame: DebugStackFrame) {
+        guard let file = frame.sourceFile, let line = frame.sourceLine else { return }
+        openRunningLine(line, in: file, column: frame.sourceColumn)
     }
 
     /// `activeExecutionFrame` with its line placed in the editor buffer.
@@ -425,7 +486,8 @@ public final class DebugController {
         guard let file, !file.isEmpty else { return nil }
         let name = URL(fileURLWithPath: file).lastPathComponent
         guard let line, line > 0 else { return name }
-        return "\(name):\(line)"
+        // The same line as the editor marker (#1112).
+        return "\(name):\(editorLine(line, in: file))"
     }
 
     private var selectedFrame: DebugStackFrame? {
@@ -713,6 +775,10 @@ public final class DebugController {
     }
     /// Mapped lines, so that redraws do not diff the buffer again.
     @ObservationIgnored private var editorLines: [EditorLineKey: (stamp: EditorLineStamp, line: UInt32)] = [:]
+    @ObservationIgnored private var pendingEditorLines: [EditorLineKey: EditorLineStamp] = [:]
+    @ObservationIgnored private var editorNavigation: UInt64 = 0
+    /// Changes when a mapped line arrives, so that markers are drawn again.
+    private var editorLineRevision: UInt64 = 0
     private var dismissedAppliedWhilePausedSessionIDs: Set<UInt64> = []
     private var applyingCodeChangesSessionIDs: Set<UInt64> = []
     public var appliedWhilePausedAtCurrentStop: Bool {
@@ -1599,20 +1665,20 @@ public final class DebugController {
            let line = frame.sourceLine,
            !file.isEmpty,
            line > 0 {
-            onOpenLocation?(file, editorLine(line, in: file), frame.sourceColumn)
+            openRunningLine(line, in: file, column: frame.sourceColumn)
             return
         }
         if let file = snapshot.currentFile,
            let line = snapshot.currentLine,
            !file.isEmpty,
            line > 0 {
-            onOpenLocation?(file, editorLine(line, in: file), snapshot.currentColumn)
+            openRunningLine(line, in: file, column: snapshot.currentColumn)
             return
         }
         if snapshot.stopReason == .pause,
            let frame = Self.nearestUserFrame(in: callStack),
            let file = frame.sourceFile, let line = frame.sourceLine {
-            onOpenLocation?(file, editorLine(line, in: file), frame.sourceColumn)
+            openRunningLine(line, in: file, column: frame.sourceColumn)
         }
     }
 
@@ -2157,18 +2223,18 @@ public final class DebugController {
             return
         }
         if let frame = activeExecutionFrame, let file = frame.sourceFile, let line = frame.sourceLine {
-            onOpenLocation?(file, editorLine(line, in: file), frame.sourceColumn)
+            openRunningLine(line, in: file, column: frame.sourceColumn)
             return
         }
         if let session = activeSession, let file = session.currentFile, let line = session.currentLine {
-            onOpenLocation?(file, editorLine(line, in: file), session.currentColumn)
+            openRunningLine(line, in: file, column: session.currentColumn)
             return
         }
         // Paused in framework code: the next statement to show is in the caller.
         if activeSession?.stopReason == .pause,
            let frame = Self.nearestUserFrame(in: callStack),
            let file = frame.sourceFile, let line = frame.sourceLine {
-            onOpenLocation?(file, editorLine(line, in: file), frame.sourceColumn)
+            openRunningLine(line, in: file, column: frame.sourceColumn)
         }
     }
 
@@ -3084,7 +3150,7 @@ public final class DebugController {
         activeHoverDataTip = nil
         hoverDataTipAnchor = nil
         if navigateToSource, let file = frame.sourceFile, let line = frame.sourceLine {
-            onOpenLocation?(file, editorLine(line, in: file), frame.sourceColumn)
+            openRunningLine(line, in: file, column: frame.sourceColumn)
         }
         if !isHistoricalMode, let session = activeSession, session.stage == .paused {
             loadFrameScopedInspection(session: session, frameID: frameID)
@@ -4200,9 +4266,15 @@ public final class DebugController {
         memorySnapshots = allMemorySnapshots.filter { snapshot in
             selectedTimeRangeMs.map { $0.contains(snapshot.relativeMs) } ?? true
         }
-        selectedMemorySnapshotID = summary.snapshotID
-        memoryComparison = nil
         memorySnapshotNotice = nil
+        // The new card is drawn as selected, so its heap has to load too (#1115).
+        showMemorySnapshot(summary.snapshotID)
+    }
+
+    /// Selects a snapshot against the default baseline its card menu offers.
+    public func showMemorySnapshot(_ snapshotID: UInt64) {
+        let baseline = memorySnapshots.last { $0.snapshotID < snapshotID }?.snapshotID
+        compareMemorySnapshots(snapshotID: snapshotID, baselineID: baseline)
     }
 
     public func compareMemorySnapshots(snapshotID: UInt64, baselineID: UInt64?) {
@@ -4358,6 +4430,10 @@ public final class DebugController {
         }
         if lastHotReloadResult?.outcome == .rejected, lastHotReloadResult?.modules.isEmpty == false {
             return "Hot Reload · Validation failed · Zero changes applied"
+        }
+        // The latest Apply wins over an earlier success (#1117).
+        if lastHotReloadResult?.outcome == .noChanges {
+            return "\(stage) · Hot Reload · No code changes found"
         }
         if appliedWhilePausedAtCurrentStop {
             return "Paused · Code changes applied · Next call runs the new code"
@@ -4563,7 +4639,14 @@ public final class DebugController {
             threads = []
             selectedThreadID = snapshot.frames.first?.threadID
         }
-        selectedFrameID = snapshot.frames.first?.frameID
+        // A Break All stop in library code shows the nearest user frame, whose
+        // locals the snapshot holds, as the live stop does (#1126).
+        var shownFrame = snapshot.frames.first
+        if snapshot.reason == .pause, shownFrame?.sourceFile == nil,
+           let userFrame = Self.nearestUserFrame(in: snapshot.frames) {
+            shownFrame = userFrame
+        }
+        selectedFrameID = shownFrame?.frameID
         locals = snapshot.locals
         autos = snapshot.autos
         expandedVariableChildren.removeAll()
@@ -4576,7 +4659,7 @@ public final class DebugController {
         hoverDataTipAnchor = nil
         if isQuickWatchOpen { quickWatchResult = nil }
         activePerfTipElapsedMs = snapshot.elapsedMs
-        if let frame = snapshot.frames.first,
+        if let frame = shownFrame,
            let file = frame.sourceFile,
            let line = frame.sourceLine,
            !file.isEmpty,

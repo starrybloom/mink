@@ -1971,3 +1971,75 @@ class Program {
     assert_eq!(stopped.current_line, Some(line + 1), "{stopped:?}");
     tools.debug_stop(session_id);
 }
+
+// #1113: a file saved before the session first stops in it still maps to the
+// code that runs.
+#[test]
+fn live_patched_debugger_places_lines_of_a_file_saved_before_its_first_stop() {
+    let Some(hot_reload_dir) = bundled_hot_reload_dir() else {
+        return;
+    };
+    let Some(patched_debugger) = patched_netcoredbg_dir() else {
+        eprintln!("skipping live saved-file line test: no netcoredbg directory");
+        return;
+    };
+    let temp = TempDir::new("live-saved-before-stop");
+    let workspace = temp.path().join("app");
+    fs::create_dir_all(&workspace).unwrap();
+    let source = r#"using System;
+using System.Threading;
+class Program {
+    static void Main() {
+        for (int i = 0; i < 1000; i++) {
+            Console.WriteLine(i);
+            Thread.Sleep(50);
+        }
+    }
+}
+"#;
+    let sleep_line = source
+        .lines()
+        .position(|line| line.contains("Thread.Sleep"))
+        .unwrap() as u32
+        + 1;
+    let (source_path, app_dll) = build_project_in(&workspace, source);
+    let source_string = source_path.to_string_lossy().into_owned();
+    let tools = WorkspaceTools::new(
+        workspace.to_string_lossy().into_owned(),
+        temp.path().join("storage").to_string_lossy().into_owned(),
+    );
+    assert!(tools.grant());
+    let launch = tools.debug_launch(launch_request(
+        &workspace,
+        &workspace.join("App.csproj"),
+        &app_dll,
+        Vec::new(),
+        false,
+        &patched_debugger,
+        &hot_reload_dir,
+    ));
+    assert!(launch.started, "launch failed: {}", launch.message);
+    let session_id = launch.session_id.expect("session id");
+    let running = wait_for_stage(
+        &tools,
+        session_id,
+        DebugSessionStage::Running,
+        Duration::from_secs(20),
+    );
+    if !running.hot_reload_supported {
+        eprintln!("skipping live saved-file line test: adapter lacks capability");
+        tools.debug_stop(session_id);
+        return;
+    }
+    // Waits for the sources to be loaded; there is nothing to apply.
+    let loaded = tools.debug_apply_hot_reload(session_id, Vec::new());
+    assert_eq!(loaded.outcome, HotReloadApplyOutcome::NoChanges, "{loaded:?}");
+
+    let saved = format!("\n\n{source}");
+    fs::write(&source_path, &saved).unwrap();
+    assert_eq!(
+        tools.debug_editor_line(session_id, source_string, sleep_line, saved),
+        sleep_line + 2
+    );
+    tools.debug_stop(session_id);
+}

@@ -1713,6 +1713,85 @@ class Program
     tools.close();
 }
 
+// #1126: the saved snapshot of a Break All stop in library code keeps the
+// user's line and locals.
+#[test]
+fn live_snapshot_of_a_break_in_library_code_keeps_the_user_line_and_locals() {
+    let Some(framework) = live_dotnet_framework() else {
+        eprintln!("skipping live library snapshot test: dotnet is not available");
+        return;
+    };
+    let Some(netcoredbg) = find_live_netcoredbg() else {
+        eprintln!("skipping live library snapshot test: netcoredbg is not available");
+        return;
+    };
+    let temp = TempDir::new("library-snapshot");
+    let program_source = r#"using System;
+using System.Threading;
+
+var answer = 42;
+Console.WriteLine("ready");
+Thread.Sleep(60000);
+Console.WriteLine(answer);
+"#;
+    let sleep_line = program_source
+        .lines()
+        .position(|line| line.contains("Thread.Sleep"))
+        .unwrap() as u32
+        + 1;
+    let (project, program) = build_live_app(
+        &temp,
+        &framework,
+        "App",
+        &[("Program.cs", program_source)],
+    );
+    let tools = WorkspaceTools::new(
+        project.parent().unwrap().to_string_lossy().into_owned(),
+        temp.path().join("storage").to_string_lossy().into_owned(),
+    );
+    assert!(tools.grant());
+    let launch = tools.debug_launch(live_launch_request(
+        &project,
+        &program,
+        &netcoredbg,
+        &framework,
+    ));
+    assert!(launch.started, "launch failed: {}", launch.message);
+    let session_id = launch.session_id.expect("session id");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !tools
+        .debug_query_console(session_id, Vec::new(), None)
+        .iter()
+        .any(|entry| entry.message.contains("ready"))
+    {
+        assert!(Instant::now() < deadline, "the app did not start");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    tools.debug_pause(session_id);
+    wait_for_live_session(&tools, session_id, Duration::from_secs(10), |snapshot| {
+        snapshot.stage == DebugSessionStage::Paused
+    });
+    // The snapshot is captured on its own thread.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let snapshot = loop {
+        if let Some(snapshot) = tools.debug_list_historical_snapshots(session_id).pop() {
+            break snapshot;
+        }
+        assert!(Instant::now() < deadline, "no snapshot was saved");
+        std::thread::sleep(Duration::from_millis(25));
+    };
+    assert_eq!(snapshot.source_line, Some(sleep_line), "{snapshot:?}");
+    assert!(
+        snapshot
+            .locals
+            .iter()
+            .any(|local| local.name == "answer" && local.value == "42"),
+        "{snapshot:?}"
+    );
+    tools.debug_stop(session_id);
+}
+
 // #1110: Break All usually stops inside runtime code, where there is no line to step.
 #[test]
 fn live_step_after_break_all_in_library_code_reaches_the_next_user_line() {
