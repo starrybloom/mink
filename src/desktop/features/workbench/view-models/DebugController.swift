@@ -620,6 +620,8 @@ public final class DebugController {
 
     /// Sessions that applied code changes at the pause they are still in (#836).
     private var appliedWhilePausedSessionIDs: Set<UInt64> = []
+    /// Files applied to a running app, shown until it next stops (#1066).
+    private var appliedWhileRunningFileCounts: [UInt64: UInt32] = [:]
     private var dismissedAppliedWhilePausedSessionIDs: Set<UInt64> = []
     private var applyingCodeChangesSessionIDs: Set<UInt64> = []
     public var appliedWhilePausedAtCurrentStop: Bool {
@@ -1154,6 +1156,7 @@ public final class DebugController {
 
         upsertSession(snapshot)
         if snapshot.stage != .paused { appliedWhilePausedSessionIDs.remove(snapshot.sessionId) }
+        if snapshot.stage != .running { appliedWhileRunningFileCounts[snapshot.sessionId] = nil }
         if isStoppingLaunch, !launchExistingSessionIDs.contains(snapshot.sessionId),
            snapshot.ownership == .launched, !snapshot.stage.isTerminal, let backend {
             stopSessionOnce(snapshot.sessionId, backend: backend)
@@ -4222,6 +4225,9 @@ public final class DebugController {
         if appliedWhilePausedAtCurrentStop {
             return "Paused · Code changes applied · Next call runs the new code"
         }
+        if !isPaused, let count = appliedWhileRunningFileCounts[session.sessionId] {
+            return "Running · Hot Reload applied · \(count) \(count == 1 ? "file" : "files")"
+        }
         if let failure = memorySnapshotFailure {
             if failure.requiresRunningApp {
                 return "\(stage) · Heap capture unavailable until the app runs"
@@ -4318,8 +4324,16 @@ public final class DebugController {
         updateCache(sessionID) { cache in
             cache.hotReload = result
             recordAppliedWhilePaused(result, for: sessionID)
+            recordAppliedWhileRunning(result, for: sessionID)
             if result.outcome.turnsHotReloadOff { hotReloadOffSessionIDs.insert(sessionID) }
         }
+    }
+
+    private func recordAppliedWhileRunning(_ result: HotReloadApplyResult, for sessionID: UInt64) {
+        guard result.outcome != .noChanges else { return }
+        let isRunning = sessions.first(where: { $0.sessionId == sessionID })?.stage == .running
+        appliedWhileRunningFileCounts[sessionID] =
+            result.outcome == .applied && result.applied && isRunning ? result.appliedFileCount : nil
     }
 
     /// A later update that did not apply takes the success wording back.

@@ -1473,6 +1473,13 @@ class Program {
         "line-only hot reload failed: outcome={:?} summary={} error={:?}",
         result.outcome, result.summary, result.error_message
     );
+    let console = tools.debug_query_console(session_id, Vec::new(), None);
+    assert!(
+        console
+            .iter()
+            .any(|entry| entry.message == "Applied Hot Reload to 1 source file(s) (generation 1)."),
+        "a successful apply while running must be reported: {console:?}"
+    );
     let breakpoints = tools.debug_list_breakpoints(None);
     assert_eq!(breakpoints.len(), 1, "{breakpoints:?}");
     assert_eq!(

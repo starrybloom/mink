@@ -6691,6 +6691,39 @@ struct DebugSessionCacheTests {
         #expect(controller.timelineEvents.map(\.title) == ["Debug session started"])
     }
 
+    @Test("An apply while running shows its file count until the next stop (#1066)")
+    func appliedFileCountInStatus() async {
+        let backend = MockDebugBackend()
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.emit(.sessionUpdated(makeSnapshot(sessionID: 1, stage: .running)))
+        await settle()
+
+        func applied(_ text: String) async {
+            for _ in 0..<2_000 where controller.statusNotice != text { await Task.yield() }
+        }
+        controller.applyCodeChanges(updatedFiles: [DebugEnvVar(key: "/work/A.cs", value: "a")])
+        await applied("Running · Hot Reload applied · 1 file")
+        #expect(controller.statusNotice == "Running · Hot Reload applied · 1 file")
+
+        // Hot Reload on File Save takes the same path.
+        controller.hotReloadOnFileSave = true
+        controller.handleDocumentSaved(filePath: "/work/B.cs", text: "b")
+        await settle()
+        #expect(controller.statusNotice == "Running · Hot Reload applied · 1 file")
+
+        controller.applyCodeChanges(updatedFiles: [
+            DebugEnvVar(key: "/work/A.cs", value: "a"), DebugEnvVar(key: "/work/B.cs", value: "b"),
+        ])
+        await applied("Running · Hot Reload applied · 2 files")
+        #expect(controller.statusNotice == "Running · Hot Reload applied · 2 files")
+
+        backend.emit(.sessionUpdated(makeSnapshot(sessionID: 1, stage: .paused)))
+        backend.emit(.sessionUpdated(makeSnapshot(sessionID: 1, stage: .running)))
+        await settle()
+        #expect(controller.statusNotice?.contains("Hot Reload applied") != true)
+    }
+
     @Test("A new session reads as recording and one press pauses it (#1009)")
     func newSessionIsRecording() async {
         let backend = MockDebugBackend()

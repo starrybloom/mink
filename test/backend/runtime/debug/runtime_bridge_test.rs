@@ -1442,7 +1442,7 @@ class Program
         condition: None,
         hit_count_operator: None,
         hit_count_value: None,
-    });
+    }, None);
     let launch = tools.debug_launch(live_launch_request(
         &project,
         &program,
@@ -1623,7 +1623,7 @@ class Program
         condition: None,
         hit_count_operator: None,
         hit_count_value: None,
-    });
+    }, None);
     let launch = tools.debug_launch(live_launch_request(
         &project,
         &program,
