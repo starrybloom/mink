@@ -6650,6 +6650,47 @@ struct DebugSessionCacheTests {
         #expect(controller.isMissingHistoricalSnapshot(latest))
     }
 
+    @Test("Attaching replaces the previous session's events before anything new happens (#1061)")
+    func attachShowsTheNewSessionsEvents() async {
+        let backend = MockDebugBackend()
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.emit(.sessionUpdated(makeSnapshot(sessionID: 1, stage: .running)))
+        let old = makeTimelineEvent(id: 1, sessionID: 1, category: .lifecycle, title: "Debug session exited")
+        backend.setTimelineEvents([old], for: 1)
+        backend.emit(.timelineEventAppended(old))
+        backend.emit(.sessionUpdated(makeSnapshot(sessionID: 1, stage: .exited)))
+        await settle()
+        #expect(controller.timelineEvents.map(\.title) == ["Debug session exited"])
+
+        // Rust announces the start row before the session itself.
+        let started = makeTimelineEvent(id: 1, sessionID: 2, relativeMs: 0, category: .lifecycle, title: "Debug session started")
+        backend.setTimelineEvents([started], for: 2)
+        backend.emit(.timelineEventAppended(started))
+        backend.emit(.sessionUpdated(makeSnapshot(sessionID: 2, stage: .running)))
+        await settle()
+
+        #expect(controller.activeSessionID == 2)
+        #expect(controller.timelineEvents.map(\.title) == ["Debug session started"])
+    }
+
+    @Test("Attaching shows the start row even though its event was never delivered (#1061)")
+    func attachQueriesTheStartRow() async {
+        let backend = MockDebugBackend()
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        // The live backend drops events for a session it does not know yet.
+        let started = makeTimelineEvent(id: 1, sessionID: 2, relativeMs: 0, category: .lifecycle, title: "Debug session started")
+        backend.setTimelineEvents([started], for: 2)
+        backend.setSession(makeSnapshot(sessionID: 2, stage: .running))
+
+        controller.attachToProcess(pid: 42, processName: "App")
+        for _ in 0..<2_000 where controller.timelineEvents.isEmpty { await Task.yield() }
+
+        #expect(controller.activeSessionID == 2)
+        #expect(controller.timelineEvents.map(\.title) == ["Debug session started"])
+    }
+
     @Test("A new session reads as recording and one press pauses it (#1009)")
     func newSessionIsRecording() async {
         let backend = MockDebugBackend()

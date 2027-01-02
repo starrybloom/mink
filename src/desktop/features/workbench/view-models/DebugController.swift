@@ -1477,6 +1477,15 @@ public final class DebugController {
             }
         }
 
+        if !refreshDiagnostics {
+            // Without a query, show what this session has already sent, so the
+            // previous session's rows and samples never stay up (#1061).
+            timelineEvictedCount = 0
+            timelineRetainedFromMs = nil
+            timelineOutputEvictedCount = 0
+            applyTimelineFilters(sessionID: sessionID)
+            telemetrySamples = sessionCaches[sessionID]?.telemetry ?? []
+        }
         if refreshDiagnostics && backend != nil {
             refreshTimeline()
             refreshTelemetry()
@@ -1727,6 +1736,9 @@ public final class DebugController {
                     queryConsoleFromBackend: false,
                     refreshDiagnostics: false
                 )
+                // Rust records "Debug session started" before it announces the
+                // session, so the live backend drops that batch (#1061).
+                controller.refreshTimeline()
             }
             controller.notifyRunStateIfChanged()
         }
