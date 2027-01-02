@@ -17,12 +17,13 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{Value, json};
 
 use crate::debug::breakpoints::canonicalize_or_normalize;
 use crate::debug::dap::DapModuleEvent;
+use crate::debug::line_diff::line_blocks;
 use crate::debug::model::{
     DebugSessionStage, HotReloadApplyOutcome, HotReloadApplyResult,
     HotReloadModuleResult, HotReloadModuleStatus, HotReloadRudeEdit,
@@ -209,12 +210,26 @@ pub struct HotReloadModule {
     pub sources: Vec<HotReloadSourceFile>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DiskState {
+    text: String,
+    modified: Option<SystemTime>,
+}
+
+fn disk_state(path: &str) -> Option<DiskState> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let modified = std::fs::metadata(path)
+        .ok()
+        .and_then(|metadata| metadata.modified().ok());
+    Some(DiskState { text, modified })
+}
+
 struct ModuleState {
     module: HotReloadModule,
     /// Files changed by each applied generation, replayed by the delta helper.
     history: Vec<Vec<HotReloadSourceFile>>,
-    /// What was on disk when a source was last applied, if not at launch.
-    disk_at_apply: HashMap<String, String>,
+    /// What was on disk (text and modified time) when a source was last applied, if not at launch.
+    disk_at_apply: HashMap<String, DiskState>,
     module_version_id: Result<String, String>,
 }
 
@@ -254,10 +269,13 @@ impl ModuleState {
             })
             .filter_map(|source| {
                 let path = source.file_path.as_str();
-                let disk = std::fs::read_to_string(path).ok()?;
-                let seen = self.disk_at_apply.get(path).unwrap_or(&source.text);
-                (disk != *seen && self.committed_text(path) != Some(disk.as_str()))
-                    .then(|| HotReloadSourceFile::new(path, disk))
+                let disk = disk_state(path)?;
+                let unchanged_since_apply = match self.disk_at_apply.get(path) {
+                    Some(seen) => disk.text == seen.text && disk.modified == seen.modified,
+                    None => disk.text == source.text,
+                };
+                (!unchanged_since_apply && self.committed_text(path) != Some(disk.text.as_str()))
+                    .then(|| HotReloadSourceFile::new(path, disk.text))
             })
             .collect()
     }
@@ -409,7 +427,7 @@ struct HotReloadEntry {
     batch_id: u64,
     disabled: bool,
     /// Sources the running apply committed.
-    committed: Vec<HotReloadSourceFile>,
+    committed: Vec<CommittedSource>,
 }
 
 impl Drop for HotReloadEntry {
@@ -449,9 +467,15 @@ struct AppliedSources {
     /// Hash of each source a process runs; `None` while its baseline loads.
     sessions: HashMap<u64, Option<HashMap<String, u64>>>,
     /// Sources a finished apply committed, waiting for the line shift.
-    committed: HashMap<u64, Vec<HotReloadSourceFile>>,
+    committed: HashMap<u64, Vec<CommittedSource>>,
     /// Breakpoints numbered for unapplied edits, which the next shift skips.
     edited_breakpoints: HashSet<String>,
+}
+
+/// A source an apply committed, with the text the process ran before it.
+struct CommittedSource {
+    file: HotReloadSourceFile,
+    previous: String,
 }
 
 fn text_hash(text: &str) -> u64 {
@@ -528,8 +552,26 @@ impl HotReloadSession {
         self.applied()
             .committed
             .get(&session_id)
-            .map(|files| source_hashes(files).map(|(path, _)| path).collect())
+            .map(|sources| {
+                source_hashes(sources.iter().map(|source| &source.file))
+                    .map(|(path, _)| path)
+                    .collect()
+            })
             .unwrap_or_default()
+    }
+
+    /// Where the lines of the committed sources went.
+    pub(crate) fn committed_line_updates(&self, session_id: u64) -> Vec<LineUpdateSource> {
+        self.applied()
+            .committed
+            .get(&session_id)
+            .into_iter()
+            .flatten()
+            .map(|source| LineUpdateSource {
+                path: source.file.file_path.clone(),
+                blocks: line_blocks(&source.previous, &source.file.text),
+            })
+            .collect()
     }
 
     /// Makes the committed sources the applied ones and clears the marks of
@@ -538,7 +580,7 @@ impl HotReloadSession {
         let mut applied = self.applied();
         let files = applied.committed.remove(&session_id).unwrap_or_default();
         if let Some(Some(sources)) = applied.sessions.get_mut(&session_id) {
-            sources.extend(source_hashes(&files));
+            sources.extend(source_hashes(files.iter().map(|source| &source.file)));
         }
         for id in breakpoint_ids {
             applied.edited_breakpoints.remove(id);
@@ -751,7 +793,7 @@ struct PendingModule {
     module_path: PathBuf,
     changed: Vec<HotReloadSourceFile>,
     /// Disk content of `changed` when it was read for this batch.
-    on_disk: Vec<(String, String)>,
+    on_disk: Vec<(String, DiskState)>,
     delta: Value,
 }
 
@@ -950,8 +992,7 @@ impl HotReloadEntry {
                     on_disk: changed
                         .iter()
                         .filter_map(|file| {
-                            let disk = std::fs::read_to_string(&file.file_path).ok()?;
-                            Some((file.file_path.clone(), disk))
+                            Some((file.file_path.clone(), disk_state(&file.file_path)?))
                         })
                         .collect(),
                     changed,
@@ -1233,7 +1274,16 @@ impl HotReloadEntry {
         if let Modules::Ready(modules) = &mut self.modules {
             for module in pending {
                 files.extend(module.changed.iter().map(|file| file.file_path.clone()));
-                self.committed.extend(module.changed.iter().cloned());
+                let state = &modules[module.index];
+                self.committed.extend(module.changed.iter().map(|file| {
+                    CommittedSource {
+                        previous: state
+                            .committed_text(&file.file_path)
+                            .unwrap_or_default()
+                            .to_string(),
+                        file: file.clone(),
+                    }
+                }));
                 modules[module.index].disk_at_apply.extend(module.on_disk);
                 let history = &mut modules[module.index].history;
                 history.push(module.changed);

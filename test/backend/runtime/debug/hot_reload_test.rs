@@ -889,6 +889,71 @@ fn a_saved_library_edit_survives_a_failed_batch() {
 }
 
 #[test]
+fn saved_revert_of_unsaved_applied_library_is_sent_when_not_active() {
+    let Some(hot_reload_dir) = bundled_hot_reload_dir() else {
+        return;
+    };
+    let temp = TempDir::new("reverted-library");
+    let (project, program) = build_solution(&temp);
+    let session = HotReloadSession::new();
+    prepare_solution(&session, 61, &hot_reload_dir, &project, &program);
+    let calls = Arc::new(Mutex::new(Vec::<PathBuf>::new()));
+    let recorded = Arc::clone(&calls);
+    let apply = move |files: &HotReloadApplyFiles,
+                      _: Duration|
+          -> Result<HotReloadApplyResponse, HotReloadTransportError> {
+        observe_files(files);
+        recorded.lock().unwrap().push(files.module_path.clone());
+        Ok(HotReloadApplyResponse {
+            symbols_applied: true,
+            handlers_run: true,
+            resumed: true,
+            message: None,
+        })
+    };
+    let middle = temp.path().join("Lib/Middle.cs");
+    let launch_text = fs::read_to_string(&middle).unwrap();
+    // Wait for the baseline to load before anything on disk changes.
+    let initial = session.apply_code_changes_checked(61, Vec::new(), None, &|| true, &apply);
+    assert_eq!(initial.outcome, HotReloadApplyOutcome::NoChanges, "{initial:?}");
+    assert!(calls.lock().unwrap().is_empty());
+
+    // Apply an unsaved library edit: the file on disk is still the launch text.
+    let unsaved = edited_text(&middle, "\"M1\"", "\"M2\"");
+    let applied = session.apply_code_changes_checked(
+        61,
+        vec![unsaved.clone()],
+        None,
+        &|| true,
+        &apply,
+    );
+    assert!(applied.applied, "{applied:?}");
+    assert_eq!(calls.lock().unwrap().len(), 1);
+    assert!(calls.lock().unwrap()[0].ends_with("Lib.dll"));
+
+    // Discarding the unsaved buffer (no disk write) must not revert the running code.
+    let discarded = session.apply_code_changes_checked(61, Vec::new(), None, &|| true, &apply);
+    assert_eq!(discarded.outcome, HotReloadApplyOutcome::NoChanges, "{discarded:?}");
+    assert_eq!(calls.lock().unwrap().len(), 1);
+
+    // Save the applied buffer, then another editor reverts the saved file to its
+    // launch text while a different document is active. The next Apply must send
+    // the reverted source even though it matches what was on disk at the first apply.
+    std::thread::sleep(Duration::from_millis(25));
+    fs::write(&middle, &unsaved.text).unwrap();
+    fs::write(&middle, &launch_text).unwrap();
+    let reverted = session.apply_code_changes_checked(61, Vec::new(), None, &|| true, &apply);
+    assert!(reverted.applied, "{reverted:?}");
+    assert_eq!(calls.lock().unwrap().len(), 2, "{reverted:?}");
+    assert!(calls.lock().unwrap()[1].ends_with("Lib.dll"));
+
+    let again = session.apply_code_changes_checked(61, Vec::new(), None, &|| true, &apply);
+    assert_eq!(again.outcome, HotReloadApplyOutcome::NoChanges, "{again:?}");
+    assert_eq!(calls.lock().unwrap().len(), 2);
+    session.cleanup_session(61);
+}
+
+#[test]
 fn multi_project_validation_fails_before_apply_and_partial_response_disables() {
     let Some(hot_reload_dir) = bundled_hot_reload_dir() else {
         return;
@@ -1791,5 +1856,91 @@ class Program {
             line_of("Console.WriteLine") + 3,
         ]
     );
+    tools.debug_stop(session_id);
+}
+
+#[test]
+fn live_patched_debugger_keeps_a_breakpoint_on_its_edited_line() {
+    let Some(hot_reload_dir) = bundled_hot_reload_dir() else {
+        return;
+    };
+    let Some(patched_debugger) = patched_netcoredbg_dir() else {
+        eprintln!("skipping live edited-line Hot Reload test: no netcoredbg directory");
+        return;
+    };
+    let temp = TempDir::new("live-edited-line");
+    let workspace = temp.path().join("app");
+    fs::create_dir_all(&workspace).unwrap();
+    let source = r#"using System;
+using System.Threading;
+class Program {
+    static string Value(int i) {
+        var n = i;
+        return "yo-" + n;
+    }
+    static void Main() {
+        for (int i = 0; i < 1000; i++) {
+            Console.WriteLine(Value(i));
+            Thread.Sleep(50);
+        }
+    }
+}
+"#;
+    let line = source
+        .lines()
+        .position(|line| line.contains("return"))
+        .unwrap() as u32
+        + 1;
+    let (source_path, app_dll) = build_project_in(&workspace, source);
+    let path = source_path.to_string_lossy().into_owned();
+    let tools = WorkspaceTools::new(
+        workspace.to_string_lossy().into_owned(),
+        temp.path().join("storage").to_string_lossy().into_owned(),
+    );
+    assert!(tools.grant());
+    tools.debug_toggle_source_breakpoint(path.clone(), line, None);
+    let launch = tools.debug_launch(launch_request(
+        &workspace,
+        &workspace.join("App.csproj"),
+        &app_dll,
+        Vec::new(),
+        true,
+        &patched_debugger,
+        &hot_reload_dir,
+    ));
+    assert!(launch.started, "launch failed: {}", launch.message);
+    let session_id = launch.session_id.expect("session id");
+    let paused = wait_for_stage(
+        &tools,
+        session_id,
+        DebugSessionStage::Paused,
+        Duration::from_secs(20),
+    );
+    if !paused.hot_reload_supported {
+        eprintln!("skipping live edited-line test: adapter lacks capability");
+        tools.debug_stop(session_id);
+        return;
+    }
+    let updated = source
+        .replace("        var n = i;", "        // note\n        var n = i;")
+        .replace("\"yo-\"", "\"yo2-\"");
+    let result = tools.debug_apply_hot_reload(
+        session_id,
+        vec![DebugEnvVar {
+            key: path.clone(),
+            value: updated,
+        }],
+    );
+    assert!(result.applied, "apply failed: {}", result.summary);
+    let breakpoints = tools.debug_list_breakpoints(None);
+    assert_eq!(
+        breakpoints[0].requested_line,
+        Some(line + 1),
+        "{breakpoints:?}"
+    );
+    tools.debug_continue(session_id);
+    // The running call finishes the old code; the next one stops in the new.
+    let stopped = wait_for_paused_line(&tools, session_id, Duration::from_secs(10));
+    assert_eq!(stopped.current_line, Some(line + 1), "{stopped:?}");
     tools.debug_stop(session_id);
 }
