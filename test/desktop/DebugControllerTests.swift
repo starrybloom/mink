@@ -467,6 +467,8 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
     private var breakpointsStorage: [SessionBreakpoint] = []
     private var breakpointUpdateQueue: [BreakpointUpdateEvent] = []
     private var toggleBreakpointCallsStorage: [(String, UInt32)] = []
+    private var breakpointBufferTextsStorage: [String?] = []
+    var breakpointBufferTexts: [String?] { locked { breakpointBufferTextsStorage } }
     private var upsertSourceSpecsStorage: [SourceBreakpointSpec] = []
     private var upsertFunctionSpecsStorage: [FunctionBreakpointSpec] = []
     private var setBreakpointEnabledCallsStorage: [(String, Bool)] = []
@@ -515,9 +517,10 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
         }
     }
 
-    func toggleSourceBreakpoint(path: String, line: UInt32) -> BreakpointUpdateEvent {
+    func toggleSourceBreakpoint(path: String, line: UInt32, bufferText: String?) -> BreakpointUpdateEvent {
         locked {
             toggleBreakpointCallsStorage.append((path, line))
+            breakpointBufferTextsStorage.append(bufferText)
             if !breakpointUpdateQueue.isEmpty {
                 let event = breakpointUpdateQueue.removeFirst()
                 breakpointsStorage = event.sessionBreakpoints
@@ -557,9 +560,10 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
         }
     }
 
-    func upsertSourceBreakpoint(_ spec: SourceBreakpointSpec) -> BreakpointUpdateEvent {
+    func upsertSourceBreakpoint(_ spec: SourceBreakpointSpec, bufferText: String?) -> BreakpointUpdateEvent {
         locked {
             upsertSourceSpecsStorage.append(spec)
+            breakpointBufferTextsStorage.append(bufferText)
             if !breakpointUpdateQueue.isEmpty {
                 let event = breakpointUpdateQueue.removeFirst()
                 breakpointsStorage = event.sessionBreakpoints
@@ -6491,6 +6495,32 @@ struct DebugBreakpointBindingTests {
         let invalid = SessionBreakpoint(definition: record(validationError: "Bad condition"), binding: nil, sessionID: nil)
         #expect(invalid.verificationState == .rejected)
         #expect(invalid.verificationMessage == "Bad condition")
+    }
+}
+
+@MainActor
+@Suite("Breakpoint changes send the editor text their line counts in (#837)")
+struct DebugBreakpointBufferTextTests {
+    private func waitFor(_ count: Int, _ backend: MockDebugBackend) async {
+        for _ in 0..<2_000 where backend.breakpointBufferTexts.count < count { await Task.yield() }
+    }
+
+    @Test("Editor lines carry the buffer; Call Stack lines do not")
+    func editorLinesCarryBuffer() async {
+        let backend = MockDebugBackend()
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        controller.sourceTextForFile = { _ in "edited buffer" }
+
+        controller.toggleSourceBreakpoint(filePath: "/work/Program.cs", line: 3)
+        await waitFor(1, backend)
+        controller.toggleSourceBreakpoint(filePath: "/work/Program.cs", line: 9, isEditorLine: false)
+        await waitFor(2, backend)
+        controller.openBreakpointSettingsPeek(filePath: "/work/Program.cs", line: 5)
+        controller.saveBreakpointSettings()
+        await waitFor(3, backend)
+
+        #expect(backend.breakpointBufferTexts == ["edited buffer", nil, "edited buffer"])
     }
 }
 

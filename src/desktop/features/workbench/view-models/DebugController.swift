@@ -2158,9 +2158,12 @@ public final class DebugController {
         breakpointWarningMessage = event.warningMessage
     }
 
-    public func toggleSourceBreakpoint(filePath: String, line: UInt32) {
+    /// Pass `isEditorLine: false` for a line numbered for the running code,
+    /// such as a Call Stack frame's.
+    public func toggleSourceBreakpoint(filePath: String, line: UInt32, isEditorLine: Bool = true) {
         let canonical = DiagnosticTargetIdentity.canonicalPath(filePath)
-        mutateBreakpoints { $0.toggleSourceBreakpoint(path: canonical, line: line) }
+        let bufferText = isEditorLine ? sourceTextForFile?(canonical) : nil
+        mutateBreakpoints { $0.toggleSourceBreakpoint(path: canonical, line: line, bufferText: bufferText) }
     }
 
     private func mutateBreakpoints(_ work: @escaping @Sendable (any DebugBackend) -> BreakpointUpdateEvent) {
@@ -2264,7 +2267,10 @@ public final class DebugController {
             hitCountValue: hitCountValue
         )
         editingBreakpointError = nil
-        mutateBreakpoints { $0.upsertSourceBreakpoint(spec) }
+        // Only a new breakpoint takes its line from the editor buffer; an
+        // existing one keeps the line it was stored with.
+        let bufferText = existing == nil ? sourceTextForFile?(location.filePath) : nil
+        mutateBreakpoints { $0.upsertSourceBreakpoint(spec, bufferText: bufferText) }
         dismissBreakpointSettingsPeek()
     }
 

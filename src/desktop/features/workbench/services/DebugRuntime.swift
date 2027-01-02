@@ -23,8 +23,10 @@ public protocol DebugBackend: AnyObject, Sendable {
     func selectSession(sessionID: UInt64) -> DebugSessionSnapshot?
 
     func listBreakpoints(search: String?) -> [BreakpointRecord]
-    func toggleSourceBreakpoint(path: String, line: UInt32) -> BreakpointUpdateEvent
-    func upsertSourceBreakpoint(_ spec: SourceBreakpointSpec) -> BreakpointUpdateEvent
+    /// `bufferText` is the editor text `line` counts in, or nil when the line
+    /// is numbered for the running code (#837).
+    func toggleSourceBreakpoint(path: String, line: UInt32, bufferText: String?) -> BreakpointUpdateEvent
+    func upsertSourceBreakpoint(_ spec: SourceBreakpointSpec, bufferText: String?) -> BreakpointUpdateEvent
     func upsertFunctionBreakpoint(_ spec: FunctionBreakpointSpec) -> BreakpointUpdateEvent
     func setBreakpointEnabled(id: String, enabled: Bool) -> BreakpointUpdateEvent
     func setAllBreakpointsEnabled(enabled: Bool) -> BreakpointUpdateEvent
@@ -495,12 +497,12 @@ public final class LiveDebugBackend: DebugBackend, @unchecked Sendable {
         tools.debugListBreakpoints(search: search)
     }
 
-    public func toggleSourceBreakpoint(path: String, line: UInt32) -> BreakpointUpdateEvent {
-        tools.debugToggleSourceBreakpoint(path: path, line: line)
+    public func toggleSourceBreakpoint(path: String, line: UInt32, bufferText: String?) -> BreakpointUpdateEvent {
+        tools.debugToggleSourceBreakpoint(path: path, line: line, bufferText: bufferText)
     }
 
-    public func upsertSourceBreakpoint(_ spec: SourceBreakpointSpec) -> BreakpointUpdateEvent {
-        tools.debugUpsertSourceBreakpoint(spec: Self.convert(spec: spec))
+    public func upsertSourceBreakpoint(_ spec: SourceBreakpointSpec, bufferText: String?) -> BreakpointUpdateEvent {
+        tools.debugUpsertSourceBreakpoint(spec: Self.convert(spec: spec), bufferText: bufferText)
     }
 
     public func upsertFunctionBreakpoint(_ spec: FunctionBreakpointSpec) -> BreakpointUpdateEvent {
