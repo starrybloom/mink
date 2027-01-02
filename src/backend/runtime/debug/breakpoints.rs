@@ -14,6 +14,7 @@ use crate::debug::dap::{
     DapBreakpoint, DapCapabilities, DapExceptionBreakpoints, DapExceptionFilterOption,
     DapFunctionBreakpoint, DapSourceBreakpoint,
 };
+use crate::debug::hot_reload::LineUpdateSource;
 use crate::debug::model::{
     BreakpointBinding, BreakpointKind, BreakpointRecord, BreakpointUpdateEvent,
     BreakpointVerificationState, ExceptionBreakMode, ExceptionCapabilities, ExceptionRule,
@@ -438,6 +439,60 @@ impl BreakpointStore {
                 .then_with(|| compare_ids(&a.id, &b.id))
         });
         records
+    }
+
+    /// Shifts stored source breakpoint lines in the edited files after a Hot
+    /// Reload apply and returns the canonical paths that changed.
+    /// `keep` holds breakpoints already numbered for the new text.
+    pub(crate) fn shift_source_breakpoints(
+        &mut self,
+        updates: &[LineUpdateSource],
+        keep: &HashSet<String>,
+    ) -> Vec<String> {
+        if updates.is_empty() {
+            return Vec::new();
+        }
+        let mut by_path: HashMap<String, Vec<&LineUpdateSource>> = HashMap::new();
+        for update in updates {
+            let path = canonicalize_or_normalize(&update.path);
+            if !path.is_empty() {
+                by_path.entry(path).or_default().push(update);
+            }
+        }
+        if by_path.is_empty() {
+            return Vec::new();
+        }
+        let mut changed_ids = Vec::new();
+        let mut changed_paths = std::collections::BTreeSet::new();
+        for record in self.records.values_mut() {
+            if record.kind != BreakpointKind::Source || keep.contains(&record.id) {
+                continue;
+            }
+            let Some(path) = record.canonical_path.as_deref() else {
+                continue;
+            };
+            let Some(sources) = by_path.get(path) else {
+                continue;
+            };
+            let Some(line) = record.requested_line else {
+                continue;
+            };
+            let Some(new_line) = sources.iter().find_map(|source| source.shift_line(line)) else {
+                continue;
+            };
+            if new_line != line {
+                record.requested_line = Some(new_line);
+                changed_ids.push(record.id.clone());
+                changed_paths.insert(path.to_string());
+            }
+        }
+        for id in changed_ids {
+            self.forget_runtime_state(&id);
+        }
+        if !changed_paths.is_empty() {
+            self.persist();
+        }
+        changed_paths.into_iter().collect()
     }
 
     pub fn function_breakpoints(&self) -> Vec<BreakpointRecord> {
@@ -1863,4 +1918,74 @@ fn user_filter_id(caps: &DapCapabilities) -> Option<String> {
                 || filter_id.contains("unhandled")
         })
         .map(|filter| filter.filter.clone())
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::debug::hot_reload::{LineShiftBlock, LineUpdateSource};
+
+    #[test]
+    fn hot_reload_line_updates_shift_source_breakpoints_and_drop_bindings() {
+        let dir = std::env::temp_dir().join(format!(
+            "mink-breakpoint-shift-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        let mut store = BreakpointStore::new(&dir);
+        let path = canonicalize_or_normalize("/tmp/App/Program.cs");
+        for line in [7, 9, 20] {
+            store.upsert_source_breakpoint(SourceBreakpointSpec {
+                id: None,
+                canonical_path: path.clone(),
+                requested_line: line,
+                enabled: true,
+                condition: None,
+                hit_count_operator: None,
+                hit_count_value: None,
+            });
+        }
+        let records = store.source_breakpoints_for_path(&path);
+        let moved = records
+            .iter()
+            .find(|record| record.requested_line == Some(7))
+            .unwrap()
+            .id
+            .clone();
+        store.bind(
+            1,
+            &moved,
+            &DapBreakpoint {
+                id: Some(1),
+                verified: true,
+                line: Some(7),
+                column: None,
+                end_line: None,
+                source_path: Some(path.clone()),
+                message: None,
+                reason: None,
+            },
+        );
+        assert!(store.binding(1, &moved).is_some());
+
+        let updates = vec![LineUpdateSource {
+            path,
+            blocks: vec![LineShiftBlock {
+                old_start: 6,
+                old_end_exclusive: 10,
+                new_start: 8,
+            }],
+        }];
+        let changed = store.shift_source_breakpoints(&updates, &HashSet::new());
+        assert_eq!(changed.len(), 1);
+        assert!(store.binding(1, &moved).is_none());
+        let lines: Vec<u32> = store
+            .source_breakpoints_for_path(&changed[0])
+            .into_iter()
+            .filter_map(|record| record.requested_line)
+            .collect();
+        assert_eq!(lines, vec![9, 11, 20]);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

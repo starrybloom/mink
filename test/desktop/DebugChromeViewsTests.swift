@@ -979,6 +979,14 @@ extension DesktopAppKitTestSuite {
             #expect(attached.historicalOffsetY == nil)
             #expect(attached.attachedNoticeOffsetY == 0)
 
+            let applied = WorkbenchEditorBannerLayout(
+                showsHistoricalBanner: false, showsAttachedNotice: true, showsHotReloadNotice: true
+            )
+            #expect(applied.hotReloadNoticeOffsetY == WorkbenchEditorBannerLayout.attachedNoticeHeight)
+            #expect(applied.totalHeight == WorkbenchEditorBannerLayout.attachedNoticeHeight
+                + WorkbenchEditorBannerLayout.hotReloadNoticeHeight)
+            #expect(neither.hotReloadNoticeOffsetY == nil)
+
             let both = WorkbenchEditorBannerLayout(showsHistoricalBanner: true, showsAttachedNotice: true)
             #expect(both.totalHeight == 78)
             #expect(both.historicalOffsetY == 0)

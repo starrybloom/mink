@@ -9,8 +9,8 @@
 //!   4. `PATH`
 //!   5. `~/.mink/tools/netcoredbg/netcoredbg`
 //!
-//! Hot Reload helpers use the same bundled-first order and require both
-//! `MinkHotReloadHook.dll` and `MinkHotReloadDelta.dll`.
+//! Hot Reload helpers use the same bundled-first order and require
+//! `MinkHotReloadDelta.dll`.
 
 use std::fs::{File, OpenOptions};
 use std::io::Read;
@@ -134,7 +134,7 @@ pub fn resolve_hot_reload_dir_in(paths: &ResolverPaths) -> Option<PathBuf> {
 }
 
 fn has_hot_reload_helpers(dir: &Path) -> bool {
-    dir.join(HOT_RELOAD_HOOK_DLL).is_file() && dir.join(HOT_RELOAD_DELTA_DLL).is_file()
+    dir.join(HOT_RELOAD_DELTA_DLL).is_file()
 }
 
 fn netcoredbg_executable_name() -> &'static str {

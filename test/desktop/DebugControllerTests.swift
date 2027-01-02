@@ -467,6 +467,8 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
     private var breakpointsStorage: [SessionBreakpoint] = []
     private var breakpointUpdateQueue: [BreakpointUpdateEvent] = []
     private var toggleBreakpointCallsStorage: [(String, UInt32)] = []
+    private var breakpointBufferTextsStorage: [String?] = []
+    var breakpointBufferTexts: [String?] { locked { breakpointBufferTextsStorage } }
     private var upsertSourceSpecsStorage: [SourceBreakpointSpec] = []
     private var upsertFunctionSpecsStorage: [FunctionBreakpointSpec] = []
     private var setBreakpointEnabledCallsStorage: [(String, Bool)] = []
@@ -515,9 +517,10 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
         }
     }
 
-    func toggleSourceBreakpoint(path: String, line: UInt32) -> BreakpointUpdateEvent {
+    func toggleSourceBreakpoint(path: String, line: UInt32, bufferText: String?) -> BreakpointUpdateEvent {
         locked {
             toggleBreakpointCallsStorage.append((path, line))
+            breakpointBufferTextsStorage.append(bufferText)
             if !breakpointUpdateQueue.isEmpty {
                 let event = breakpointUpdateQueue.removeFirst()
                 breakpointsStorage = event.sessionBreakpoints
@@ -557,9 +560,10 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
         }
     }
 
-    func upsertSourceBreakpoint(_ spec: SourceBreakpointSpec) -> BreakpointUpdateEvent {
+    func upsertSourceBreakpoint(_ spec: SourceBreakpointSpec, bufferText: String?) -> BreakpointUpdateEvent {
         locked {
             upsertSourceSpecsStorage.append(spec)
+            breakpointBufferTextsStorage.append(bufferText)
             if !breakpointUpdateQueue.isEmpty {
                 let event = breakpointUpdateQueue.removeFirst()
                 breakpointsStorage = event.sessionBreakpoints
@@ -5385,8 +5389,8 @@ struct DebugControllerAdvancedTests {
         #expect(controller.cpuFrameNotice == nil)
     }
 
-    @Test("Hot Reload waits for a running app and turns off after a partial update (#836, #837)")
-    func hotReloadRunningRequiredAndPartial() async {
+    @Test("Hot Reload applies while paused, says so at that stop and turns off after a partial update (#836, #837)")
+    func hotReloadWhilePausedAndPartial() async {
         let backend = MockDebugBackend()
         let paused = makeSnapshot(stage: .paused, stopGeneration: 1)
         let running = makeSnapshot(stage: .running, stopGeneration: 1, activeThreadID: nil, activeFrameID: nil)
@@ -5396,20 +5400,37 @@ struct DebugControllerAdvancedTests {
         backend.emit(.sessionUpdated(paused))
         await settleMainActor()
         controller.hotReloadOnFileSave = true
-        #expect(!controller.canApplyHotReload)
-        #expect(controller.hotReloadBlockedReason?.contains("running app") == true)
+        #expect(controller.canApplyHotReload)
+        #expect(controller.hotReloadBlockedReason == nil)
+        #expect(!controller.showsAppliedWhilePausedNotice)
 
-        var refused = makeHotReloadResult(sessionID: 1, applied: false)
-        refused.outcome = .runningRequired
-        backend.queueHotReloadResult(refused)
+        backend.queueHotReloadResult(makeHotReloadResult(sessionID: 1, applied: true))
         controller.handleDocumentSaved(filePath: "/work/OrderService.cs", text: "class C {}")
-        #expect(controller.showsPausedHotReloadNotice)
-        #expect(controller.pendingRudeEditResult == nil)
+        #expect(controller.activeSession?.stage == .paused)
+        #expect(controller.showsAppliedWhilePausedNotice)
+        #expect(controller.statusNotice == "Paused · Code changes applied · Next call runs the new code")
 
+        controller.dismissAppliedWhilePausedNotice()
+        #expect(!controller.showsAppliedWhilePausedNotice)
+        #expect(controller.appliedWhilePausedAtCurrentStop)
+
+        // A later update that cannot be applied takes the success wording back.
+        backend.queueHotReloadResult(makeHotReloadResult(sessionID: 1, applied: true))
+        controller.applyCodeChanges(updatedFiles: [])
+        #expect(controller.showsAppliedWhilePausedNotice)
+        var refused = makeHotReloadResult(sessionID: 1, applied: false)
+        backend.queueHotReloadResult(refused)
+        controller.applyCodeChanges(updatedFiles: [])
+        #expect(!controller.appliedWhilePausedAtCurrentStop)
+        controller.continueEditingAfterRudeEdit()
+
+        backend.queueHotReloadResult(makeHotReloadResult(sessionID: 1, applied: true))
+        controller.applyCodeChanges(updatedFiles: [])
+        backend.setSession(running)
         backend.emit(.sessionUpdated(running))
         await settleMainActor()
+        #expect(!controller.showsAppliedWhilePausedNotice)
         #expect(controller.canApplyHotReload)
-        #expect(controller.lastHotReloadResult == nil)
 
         var partial = makeHotReloadResult(sessionID: 1, applied: false)
         partial.outcome = .partiallyApplied
@@ -5453,6 +5474,34 @@ struct DebugControllerAdvancedTests {
         #expect(controller.memoryComparison?.rows.map(\.isNewType) == [false])
         controller.compareMemorySnapshots(snapshotID: 2, baselineID: 1)
         #expect(controller.memoryComparison?.rows.map(\.isNewType) == [true])
+    }
+
+    @Test("applying code changes while paused does not move the editor back to the stop (#836)")
+    func hotReloadWhilePausedKeepsEditorPlace() async {
+        let backend = MockDebugBackend()
+        backend.useQueuedCallExecutor()
+        let paused = makeSnapshot(stage: .paused, stopGeneration: 1)
+        let refreshed = makeSnapshot(stage: .paused, stopGeneration: 2)
+        backend.setSession(paused)
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        var opened = 0
+        controller.onOpenLocation = { _, _, _ in opened += 1 }
+        backend.emit(.sessionUpdated(paused))
+        for _ in 0..<500 where opened == 0 { try? await Task.sleep(for: .milliseconds(10)) }
+        let openedAtStop = opened
+        // Like the runtime: the renumbered stop is announced before the call returns.
+        backend.setHotReloadHandler { sessionID, _ in
+            backend.emit(.sessionUpdated(refreshed))
+            return makeHotReloadResult(sessionID: sessionID)
+        }
+
+        controller.applyCodeChanges(updatedFiles: [])
+        for _ in 0..<500 where !controller.showsAppliedWhilePausedNotice { try? await Task.sleep(for: .milliseconds(10)) }
+
+        #expect(controller.activeSession?.stopGeneration == 2)
+        #expect(controller.showsAppliedWhilePausedNotice)
+        #expect(opened == openedAtStop)
     }
 
     @Test("memory baseline leaving the interval clears and recomputes; both filtered clears comparison")
@@ -6446,6 +6495,32 @@ struct DebugBreakpointBindingTests {
         let invalid = SessionBreakpoint(definition: record(validationError: "Bad condition"), binding: nil, sessionID: nil)
         #expect(invalid.verificationState == .rejected)
         #expect(invalid.verificationMessage == "Bad condition")
+    }
+}
+
+@MainActor
+@Suite("Breakpoint changes send the editor text their line counts in (#837)")
+struct DebugBreakpointBufferTextTests {
+    private func waitFor(_ count: Int, _ backend: MockDebugBackend) async {
+        for _ in 0..<2_000 where backend.breakpointBufferTexts.count < count { await Task.yield() }
+    }
+
+    @Test("Editor lines carry the buffer; Call Stack lines do not")
+    func editorLinesCarryBuffer() async {
+        let backend = MockDebugBackend()
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        controller.sourceTextForFile = { _ in "edited buffer" }
+
+        controller.toggleSourceBreakpoint(filePath: "/work/Program.cs", line: 3)
+        await waitFor(1, backend)
+        controller.toggleSourceBreakpoint(filePath: "/work/Program.cs", line: 9, isEditorLine: false)
+        await waitFor(2, backend)
+        controller.openBreakpointSettingsPeek(filePath: "/work/Program.cs", line: 5)
+        controller.saveBreakpointSettings()
+        await waitFor(3, backend)
+
+        #expect(backend.breakpointBufferTexts == ["edited buffer", nil, "edited buffer"])
     }
 }
 

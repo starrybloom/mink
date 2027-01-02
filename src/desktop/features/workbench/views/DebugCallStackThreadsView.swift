@@ -635,7 +635,7 @@ public struct DebugCallStackView: View {
 
         Button("Insert Breakpoint") {
             if let file = frame.sourceFile, let line = frame.sourceLine {
-                controller.toggleSourceBreakpoint(filePath: file, line: line)
+                controller.toggleSourceBreakpoint(filePath: file, line: line, isEditorLine: false)
             }
         }
         // Hints only: the app menu owns F9 and Control-F10.

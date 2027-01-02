@@ -10,15 +10,20 @@ public struct WorkbenchEditorBannerLayout: Equatable, Sendable {
 
     public let showsHistoricalBanner: Bool
     public let showsAttachedNotice: Bool
+    public static let hotReloadNoticeHeight: CGFloat = 32
 
-    public init(showsHistoricalBanner: Bool, showsAttachedNotice: Bool) {
+    public let showsHotReloadNotice: Bool
+
+    public init(showsHistoricalBanner: Bool, showsAttachedNotice: Bool, showsHotReloadNotice: Bool = false) {
         self.showsHistoricalBanner = showsHistoricalBanner
         self.showsAttachedNotice = showsAttachedNotice
+        self.showsHotReloadNotice = showsHotReloadNotice
     }
 
     public var totalHeight: CGFloat {
         (showsHistoricalBanner ? Self.historicalHeight : 0)
             + (showsAttachedNotice ? Self.attachedNoticeHeight : 0)
+            + (showsHotReloadNotice ? Self.hotReloadNoticeHeight : 0)
     }
 
     public var historicalOffsetY: CGFloat? {
@@ -28,6 +33,10 @@ public struct WorkbenchEditorBannerLayout: Equatable, Sendable {
     public var attachedNoticeOffsetY: CGFloat? {
         guard showsAttachedNotice else { return nil }
         return showsHistoricalBanner ? Self.historicalHeight : 0
+    }
+
+    public var hotReloadNoticeOffsetY: CGFloat? {
+        showsHotReloadNotice ? totalHeight - Self.hotReloadNoticeHeight : nil
     }
 }
 
