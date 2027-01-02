@@ -461,6 +461,34 @@ struct DebugToolWindowsTests {
         #expect(!DebugBreakpointsWindowSupport.canDisableAll([]))
     }
 
+    @Test("Breakpoint search matches row text, and accepted function breakpoints are not unresolved (#1099, #1100)")
+    func breakpointRowSearchAndFunctionState() {
+        let (controller, backend) = attachPausedController()
+        let source = SessionBreakpoint(
+            id: "bp-line", kind: .source, canonicalPath: "/work/Program.cs",
+            requestedLine: 13, boundLine: 13, functionName: nil, enabled: true,
+            condition: "x > 0", hitCountOperator: nil, hitCountValue: nil,
+            verificationState: .verified, verificationMessage: nil, sessionId: nil
+        )
+        let function = SessionBreakpoint(
+            id: "bp-fn", kind: .function, canonicalPath: nil,
+            requestedLine: nil, boundLine: nil, functionName: "Greeter.Greet", enabled: true,
+            condition: nil, hitCountOperator: nil, hitCountValue: nil,
+            verificationState: .pending, verificationMessage: nil, sessionId: 1
+        )
+        backend.setBreakpoints([source, function])
+        controller.applyBreakpointUpdate(makeBreakpointEvent(
+            workspacePath: "/work", sessionId: 1, breakpoints: [source, function], warningMessage: nil
+        ))
+
+        for query in ["line 13", "Program.cs, line 13", "Condition: x"] {
+            controller.breakpointsSearchQuery = query
+            #expect(controller.filteredBreakpoints.map(\.id) == ["bp-line"], "\(query)")
+        }
+        #expect(DebugBreakpointsWindowSupport.resolvedLocationDisplay(for: function) == "Pending")
+        #expect(DebugBreakpointsWindowSupport.resolvedLocationDisplay(for: function, isSessionActive: false) == "Not resolved")
+    }
+
     @Test("Breakpoints window exposes separate Enable All and Disable All commands in mixed state (#867)")
     func breakpointsEnableDisableAllCommands() {
         let (controller, backend) = attachPausedController()

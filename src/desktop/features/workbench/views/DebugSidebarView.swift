@@ -525,7 +525,7 @@ public struct DebugSidebarView: View {
                                     isSessionActive: controller.hasLiveSession,
                                     size: 11
                                 )
-                                .help(DebugBreakpointsWindowSupport.tooltipText(for: bp))
+                                .help(DebugBreakpointsWindowSupport.tooltipText(for: bp, isSessionActive: controller.hasLiveSession))
 
                                 Button {
                                     controller.navigateToBreakpoint(bp)
