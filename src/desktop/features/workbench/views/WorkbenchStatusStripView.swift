@@ -669,16 +669,7 @@ public struct WorkbenchStatusStripView: View {
             tint = MinkPalette.warn.color
             isPausedOrHistorical = true
         } else if let session = controller.activeSession, session.stage == .paused {
-            let file = (controller.activeExecutionFrame?.sourceFile ?? session.currentFile)
-                .map { URL(fileURLWithPath: $0).lastPathComponent } ?? ""
-            let line = controller.activeExecutionFrame?.sourceLine ?? session.currentLine
-            if !file.isEmpty, let line {
-                label = "Paused · \(file):\(line)"
-            } else if !file.isEmpty {
-                label = "Paused · \(file)"
-            } else {
-                label = "Paused · \(session.projectName)"
-            }
+            label = "Paused · \(controller.pausedLocation ?? session.projectName)"
             icon = .pause
             tint = MinkPalette.warn.color
             isPausedOrHistorical = true
