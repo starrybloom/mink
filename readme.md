@@ -43,7 +43,7 @@ Requires Rust (edition 2024), Swift 6.1+ (macOS 14+), and [just](https://github.
 
 The bundled .NET debugger is netcoredbg **3.2.0-1092**, SHA256-pinned in
 `tools/bundled-tools.lock.json`. On macOS arm64 it is Mink's own build with the
-Hot Reload patch (`mink.2`), made from `tools/netcoredbg/` and published as a
+Hot Reload and stepping patches (`mink.3`), made from `tools/netcoredbg/` and published as a
 pre-release of this repository. The supported Mac debugger target is
 **macos-arm64** (Apple Silicon M1 or newer). `scripts/provision-netcoredbg.sh`
 and `scripts/bundle-app.sh` bundle it and check its architecture, linkage and

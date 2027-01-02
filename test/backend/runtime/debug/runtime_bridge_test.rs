@@ -1712,3 +1712,97 @@ class Program
     });
     tools.close();
 }
+
+// #1110: Break All usually stops inside runtime code, where there is no line to step.
+#[test]
+fn live_step_after_break_all_in_library_code_reaches_the_next_user_line() {
+    let Some(framework) = live_dotnet_framework() else {
+        eprintln!("skipping live library step test: dotnet is not available");
+        return;
+    };
+    let Some(netcoredbg) = find_live_netcoredbg() else {
+        eprintln!("skipping live library step test: netcoredbg is not available");
+        return;
+    };
+    let temp = TempDir::new("step-from-library");
+    let program_source = r#"using System;
+using System.Threading;
+using System.Threading.Tasks;
+
+Console.WriteLine("ready");
+Thread.Sleep(3000);
+Console.WriteLine("slept");
+await Task.Delay(60000);
+"#;
+    let line_of = |needle: &str| {
+        program_source
+            .lines()
+            .position(|line| line.contains(needle))
+            .unwrap() as u32
+            + 1
+    };
+    let (project, program) = build_live_app(
+        &temp,
+        &framework,
+        "App",
+        &[("Program.cs", program_source)],
+    );
+    let tools = WorkspaceTools::new(
+        project.parent().unwrap().to_string_lossy().into_owned(),
+        temp.path().join("storage").to_string_lossy().into_owned(),
+    );
+    assert!(tools.grant());
+    let launch = tools.debug_launch(live_launch_request(
+        &project,
+        &program,
+        &netcoredbg,
+        &framework,
+    ));
+    assert!(launch.started, "launch failed: {}", launch.message);
+    let session_id = launch.session_id.expect("session id");
+    let printed = |text: &str| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !tools
+            .debug_query_console(session_id, Vec::new(), None)
+            .iter()
+            .any(|entry| entry.message.contains(text))
+        {
+            assert!(Instant::now() < deadline, "no console line {text:?}");
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    };
+    let break_all = || {
+        std::thread::sleep(Duration::from_millis(300));
+        tools.debug_pause(session_id);
+        wait_for_live_session(&tools, session_id, Duration::from_secs(10), |snapshot| {
+            snapshot.stage == DebugSessionStage::Paused
+        })
+    };
+
+    printed("ready");
+    let paused = break_all();
+    tools.debug_step_over(session_id);
+    let stepped = wait_for_live_session(&tools, session_id, Duration::from_secs(20), |snapshot| {
+        snapshot.stage == DebugSessionStage::Paused
+            && snapshot.stop_generation > paused.stop_generation
+    });
+    assert_eq!(stepped.stop_reason, Some(DebugStopReason::Step), "{stepped:?}");
+    assert_eq!(
+        stepped.current_line,
+        Some(line_of("\"slept\"")),
+        "{stepped:?}"
+    );
+
+    // Awaiting, no thread runs the user's code: the refusal must be explained.
+    tools.debug_continue(session_id);
+    printed("slept");
+    break_all();
+    tools.debug_step_over(session_id);
+    printed("Step Over did not run.");
+
+    tools.debug_stop(session_id);
+    let _ = wait_for_live_session(&tools, session_id, Duration::from_secs(5), |snapshot| {
+        snapshot.stage == DebugSessionStage::Exited
+    });
+    tools.close();
+}

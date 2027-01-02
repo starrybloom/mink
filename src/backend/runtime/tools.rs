@@ -1217,19 +1217,25 @@ impl WorkspaceTools {
     /// Steps into the next statement.
     pub fn debug_step_into(&self, session_id: u64) {
         let state = lock(&self.inner).debug.clone();
-        let _ = state.sessions.step_into(session_id);
+        if let Err(error) = state.sessions.step_into(session_id) {
+            state.report_step_refused(session_id, "Step Into", &error);
+        }
     }
 
     /// Steps over the next statement.
     pub fn debug_step_over(&self, session_id: u64) {
         let state = lock(&self.inner).debug.clone();
-        let _ = state.sessions.step_over(session_id);
+        if let Err(error) = state.sessions.step_over(session_id) {
+            state.report_step_refused(session_id, "Step Over", &error);
+        }
     }
 
     /// Steps out of the current function.
     pub fn debug_step_out(&self, session_id: u64) {
         let state = lock(&self.inner).debug.clone();
-        let _ = state.sessions.step_out(session_id);
+        if let Err(error) = state.sessions.step_out(session_id) {
+            state.report_step_refused(session_id, "Step Out", &error);
+        }
     }
 
     /// Resumes execution until the specified source location is reached.

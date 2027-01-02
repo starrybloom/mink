@@ -1,0 +1,144 @@
+diff --git a/src/debugger/stepper_simple.cpp b/src/debugger/stepper_simple.cpp
+index f986d7d..603ba81 100644
+--- a/src/debugger/stepper_simple.cpp
++++ b/src/debugger/stepper_simple.cpp
+@@ -59,6 +59,31 @@ HRESULT SimpleStepper::SetupStep(ICorDebugThread *pThread, IDebugger::StepType s
+     return S_OK;
+ }
+ 
++HRESULT SimpleStepper::SetupStepInCaller(ICorDebugThread *pThread, ICorDebugFrame *pFrame)
++{
++    HRESULT Status;
++
++    ToRelease<ICorDebugStepper> pStepper;
++    IfFailRet(pFrame->CreateStepper(&pStepper));
++
++    CorDebugIntercept mask = (CorDebugIntercept)(INTERCEPT_ALL & ~(INTERCEPT_SECURITY | INTERCEPT_CLASS_INIT));
++    IfFailRet(pStepper->SetInterceptMask(mask));
++    IfFailRet(pStepper->SetUnmappedStopMask(STOP_NONE));
++
++    ToRelease<ICorDebugStepper2> pStepper2;
++    IfFailRet(pStepper->QueryInterface(IID_ICorDebugStepper2, (LPVOID *)&pStepper2));
++    IfFailRet(pStepper2->SetJMC(TRUE));
++
++    COR_DEBUG_STEP_RANGE range;
++    IfFailRet(m_sharedModules->GetStepRangeFromFrameIP(pFrame, &range));
++    IfFailRet(pStepper->StepRange(FALSE, &range, 1));
++
++    std::lock_guard<std::mutex> lock(m_stepMutex);
++    m_enabledSimpleStepId = int(getThreadId(pThread));
++
++    return S_OK;
++}
++
+ HRESULT SimpleStepper::ManagedCallbackBreakpoint(ICorDebugAppDomain *pAppDomain, ICorDebugThread *pThread)
+ {
+     ThreadId threadId(getThreadId(pThread));
+diff --git a/src/debugger/stepper_simple.h b/src/debugger/stepper_simple.h
+index 04f4b6d..3db2328 100644
+--- a/src/debugger/stepper_simple.h
++++ b/src/debugger/stepper_simple.h
+@@ -26,6 +26,8 @@ public:
+     {}
+ 
+     HRESULT SetupStep(ICorDebugThread *pThread, IDebugger::StepType stepType);
++    // Mink IDE: finish the current statement of a frame that is calling into other code.
++    HRESULT SetupStepInCaller(ICorDebugThread *pThread, ICorDebugFrame *pFrame);
+ 
+     // Important! Callbacks related methods must control return for succeeded return code.
+     // Do not allow debugger API return succeeded (uncontrolled) return code.
+diff --git a/src/debugger/steppers.cpp b/src/debugger/steppers.cpp
+index 3c72ea2..4789ce6 100644
+--- a/src/debugger/steppers.cpp
++++ b/src/debugger/steppers.cpp
+@@ -6,6 +6,7 @@
+ #include "debugger/stepper_simple.h"
+ #include "debugger/stepper_async.h"
+ #include "debugger/steppers.h"
++#include "debugger/frames.h"
+ #include "metadata/attributes.h"
+ #include "utils/utf.h"
+ 
+@@ -67,6 +68,17 @@ static const std::unordered_set<WSTRING> g_operatorMethodNames
+     W("op_DivisionAssignment")            // /=
+ };
+ 
++static bool IsUserCode(ICorDebugFrame *pFrame)
++{
++    ToRelease<ICorDebugFunction> pFunction;
++    ToRelease<ICorDebugFunction2> pFunction2;
++    BOOL isUserCode = FALSE;
++    return SUCCEEDED(pFrame->GetFunction(&pFunction)) &&
++           SUCCEEDED(pFunction->QueryInterface(IID_ICorDebugFunction2, (LPVOID*) &pFunction2)) &&
++           SUCCEEDED(pFunction2->GetJMCStatus(&isUserCode)) &&
++           isUserCode == TRUE;
++}
++
+ HRESULT Steppers::SetupStep(ICorDebugThread *pThread, IDebugger::StepType stepType)
+ {
+     HRESULT Status;
+@@ -79,6 +91,32 @@ HRESULT Steppers::SetupStep(ICorDebugThread *pThread, IDebugger::StepType stepTy
+ 
+     ToRelease<ICorDebugFrame> pFrame;
+     IfFailRet(pThread->GetActiveFrame(&pFrame));
++
++    // Mink IDE: a break (pause) can stop inside runtime or library code, where
++    // there is no statement to step. As Visual Studio does, every step then
++    // runs to the next statement of the nearest frame of the user's code.
++    if (pFrame == nullptr || !IsUserCode(pFrame))
++    {
++        ToRelease<ICorDebugFrame> pUserFrame;
++        WalkFrames(pThread, [&](FrameType frameType, std::uintptr_t, ICorDebugFrame *pCandidate, NativeFrame *)
++        {
++            if (frameType != FrameCLRManaged || pCandidate == nullptr || !IsUserCode(pCandidate))
++                return S_OK;
++
++            pCandidate->AddRef();
++            pUserFrame = pCandidate;
++            return E_ABORT; // Fast exit from cycle.
++        });
++
++        if (pUserFrame != nullptr)
++        {
++            ULONG32 ilOffset;
++            IfFailRet(m_sharedModules->GetFrameILAndSequencePoint(pUserFrame, ilOffset, m_StepStartSP));
++            m_initialStepType = IDebugger::StepType::STEP_OVER;
++            return m_simpleStepper->SetupStepInCaller(pThread, pUserFrame);
++        }
++    }
++
+     if (pFrame == nullptr)
+         return E_FAIL;
+ 
+diff --git a/src/metadata/modules.cpp b/src/metadata/modules.cpp
+index fa4f56b..73297b9 100644
+--- a/src/metadata/modules.cpp
++++ b/src/metadata/modules.cpp
+@@ -397,6 +397,12 @@ HRESULT Modules::GetStepRangeFromCurrentIP(ICorDebugThread *pThread, COR_DEBUG_S
+     if (pFrame == nullptr)
+         return E_FAIL;
+ 
++    return GetStepRangeFromFrameIP(pFrame, range);
++}
++
++HRESULT Modules::GetStepRangeFromFrameIP(ICorDebugFrame *pFrame, COR_DEBUG_STEP_RANGE *range)
++{
++    HRESULT Status;
+     mdMethodDef methodToken;
+     IfFailRet(pFrame->GetFunctionToken(&methodToken));
+ 
+diff --git a/src/metadata/modules.h b/src/metadata/modules.h
+index 38ac95d..9ac0376 100644
+--- a/src/metadata/modules.h
++++ b/src/metadata/modules.h
+@@ -115,6 +115,10 @@ public:
+         std::string &funcname,
+         ResolveFuncBreakpointCallback cb);
+ 
++    HRESULT GetStepRangeFromFrameIP(
++        ICorDebugFrame *pFrame,
++        COR_DEBUG_STEP_RANGE *range);
++
+     HRESULT GetStepRangeFromCurrentIP(
+         ICorDebugThread *pThread,
+         COR_DEBUG_STEP_RANGE *range);

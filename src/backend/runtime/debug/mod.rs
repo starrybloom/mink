@@ -357,6 +357,21 @@ pub(crate) struct DebugState {
 }
 
 impl DebugState {
+    /// Tells the user why a step did nothing: the adapter refuses one when the
+    /// thread has no line of their code to step from (#1110).
+    pub(crate) fn report_step_refused(&self, session_id: u64, command: &str, error: &str) {
+        self.sink().append_console(
+            session_id,
+            DebugConsoleCategory::ReplError,
+            format!(
+                "{command} did not run. If this thread is not running any of your code, choose Continue, or use Run to Cursor on the line you want to reach. ({error})"
+            ),
+            0,
+            false,
+            None,
+        );
+    }
+
     pub(crate) fn new(workspace_path: String, storage_dir: PathBuf) -> Self {
         let web_launch = Arc::new(WebLaunchManager::new_native(PathBuf::from(
             &workspace_path,
