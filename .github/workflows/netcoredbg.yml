@@ -1,0 +1,74 @@
+# Manual build and release of Mink's patched netcoredbg (#837).
+#
+# Run it with no input to build and smoke test. To publish, run it from main
+# with the run id of a successful build of main: exactly that artifact becomes a
+# pre-release that is never "latest". It fails if the tag already exists.
+name: netcoredbg
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish_run:
+        description: Run id of a build of main to publish (empty builds)
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: inputs.publish_run == ''
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          # Keep in step with DOTNET_SDK_VERSION in tools/netcoredbg/build.sh.
+          dotnet-version: 10.0.402
+      - run: tools/netcoredbg/build.sh dist/netcoredbg
+      - name: Smoke test the packaged debugger
+        run: |
+          ditto -x -k dist/netcoredbg/netcoredbg-osx-arm64.zip "$RUNNER_TEMP/smoke"
+          tools/netcoredbg/smoke_test.py "$RUNNER_TEMP/smoke/netcoredbg/netcoredbg"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: netcoredbg-osx-arm64
+          path: dist/netcoredbg
+
+  publish:
+    if: inputs.publish_run != '' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN_ID: ${{ inputs.publish_run }}
+    steps:
+      - name: Check the run is a successful build of main
+        id: run
+        run: |
+          run="$(gh run view "$RUN_ID" --repo "$GITHUB_REPOSITORY" --json conclusion,headBranch,headSha,workflowName)"
+          echo "$run" | jq -e '.conclusion == "success" and .headBranch == "main" and .workflowName == "netcoredbg"'
+          echo "sha=$(echo "$run" | jq -r .headSha)" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: netcoredbg-osx-arm64
+          path: dist
+          run-id: ${{ inputs.publish_run }}
+          github-token: ${{ github.token }}
+      - name: Create the pre-release
+        working-directory: dist
+        env:
+          SHA: ${{ steps.run.outputs.sha }}
+        run: |
+          shasum -a 256 -c netcoredbg-osx-arm64.zip.sha256
+          tag="$(cat release-tag)"
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$SHA" \
+            --prerelease --latest=false --title "$tag" \
+            --notes "Mink's patched netcoredbg for macOS arm64, built from $SHA by tools/netcoredbg/build.sh." \
+            netcoredbg-osx-arm64.zip netcoredbg-osx-arm64.zip.sha256 \
+            LICENSE LICENSE-dotnet.txt THIRD-PARTY-NOTICES.txt

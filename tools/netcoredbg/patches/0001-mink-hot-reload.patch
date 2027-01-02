@@ -1,0 +1,449 @@
+diff --git a/src/debugger/manageddebugger.cpp b/src/debugger/manageddebugger.cpp
+index d6e8daa..0b58037 100644
+--- a/src/debugger/manageddebugger.cpp
++++ b/src/debugger/manageddebugger.cpp
+@@ -1626,13 +1626,10 @@ static HRESULT ApplyMetadataAndILDeltas(Modules *pModules, const std::string &dl
+     return S_OK;
+ }
+ 
+-HRESULT ManagedDebuggerBase::ApplyPdbDeltaAndLineUpdates(const std::string &dllFileName, const std::string &deltaPDB, const std::string &lineUpdates,
++HRESULT ManagedDebuggerBase::ApplyPdbDeltaAndLineUpdates(ICorDebugModule *pModule, const std::string &deltaPDB, const std::string &lineUpdates,
+                                                          std::string &updatedDLL, std::unordered_set<mdTypeDef> &updatedTypeTokens)
+ {
+     HRESULT Status;
+-    ToRelease<ICorDebugModule> pModule;
+-    IfFailRet(m_sharedModules->GetModuleWithName(dllFileName, &pModule, true));
+-
+     std::unordered_set<mdMethodDef> pdbMethodTokens;
+     IfFailRet(m_sharedModules->ApplyPdbDeltaAndLineUpdates(pModule, m_justMyCode, deltaPDB, lineUpdates, pdbMethodTokens));
+ 
+@@ -1703,7 +1700,9 @@ HRESULT ManagedDebugger::HotReloadApplyDeltas(const std::string &dllFileName, co
+     IfFailRet(ApplyMetadataAndILDeltas(m_sharedModules.get(), dllFileName, deltaMD, deltaIL));
+     std::string updatedDLL;
+     std::unordered_set<mdTypeDef> updatedTypeTokens;
+-    IfFailRet(ApplyPdbDeltaAndLineUpdates(dllFileName, deltaPDB, lineUpdates, updatedDLL, updatedTypeTokens));
++    ToRelease<ICorDebugModule> pModule;
++    IfFailRet(m_sharedModules->GetModuleWithName(dllFileName, &pModule, true));
++    IfFailRet(ApplyPdbDeltaAndLineUpdates(pModule, deltaPDB, lineUpdates, updatedDLL, updatedTypeTokens));
+ 
+     ToRelease<ICorDebugThread> pThread;
+     if (SUCCEEDED(FindEvalCapableThread(pThread)))
+@@ -1717,4 +1716,151 @@ HRESULT ManagedDebugger::HotReloadApplyDeltas(const std::string &dllFileName, co
+     return S_OK;
+ }
+ 
++static bool MinkReadFile(const std::string &path, std::vector<BYTE> &data)
++{
++    std::ifstream stream(path, std::ios::in | std::ios::binary | std::ios::ate);
++    if (!stream.is_open())
++        return false;
++
++    const auto size = stream.tellg();
++    if (size < 0)
++        return false;
++
++    data.resize((size_t)size);
++    stream.seekg(0, std::ios::beg);
++    if (size > 0)
++        stream.read((char*)data.data(), size);
++
++    return !stream.fail();
++}
++
++static std::string MinkFailure(const char *text, HRESULT Status)
++{
++    std::ostringstream ss;
++    ss << text << " (0x" << std::hex << static_cast<uint32_t>(Status) << ")";
++    return ss.str();
++}
++
++HRESULT ManagedDebugger::MinkApplyDeltas(const MinkDeltaRequest &request, MinkDeltaResult &result)
++{
++    LogFuncEntry();
++
++    std::vector<BYTE> metadata;
++    std::vector<BYTE> il;
++    if (request.modulePath.empty() ||
++        !MinkReadFile(request.metadataPath, metadata) ||
++        !MinkReadFile(request.ilPath, il) ||
++        metadata.empty() != il.empty() ||
++        !std::ifstream(request.lineUpdatesPath).is_open() ||
++        (!metadata.empty() && !std::ifstream(request.pdbPath).is_open()))
++        return E_INVALIDARG;
++
++    std::lock_guard<Utility::RWLock::Reader> guardProcessRWLock(m_debugProcessRWLock.reader);
++
++    if (!m_iCorProcess)
++    {
++        result.message = "the application is not running";
++        return S_OK;
++    }
++    if (!m_hotReload)
++    {
++        result.message = "the application was not launched with Hot Reload";
++        return S_OK;
++    }
++
++    HRESULT Status = m_sharedCallbacksQueue->Stop(m_iCorProcess);
++    if (FAILED(Status))
++    {
++        result.message = MinkFailure("the application could not be paused", Status);
++        return S_OK;
++    }
++    const bool stoppedHere = (Status == S_OK);
++
++    MinkApplyDeltasWhileStopped(request.modulePath, metadata, il, request, result);
++
++    // Leave the application as it was found, whatever happened above.
++    if (stoppedHere && FAILED(Status = m_sharedCallbacksQueue->Continue(m_iCorProcess)))
++    {
++        result.resumed = false;
++        result.message = MinkFailure("the application could not be resumed", Status);
++    }
++
++    return S_OK;
++}
++
++void ManagedDebugger::MinkApplyDeltasWhileStopped(const std::string &modulePath, const std::vector<BYTE> &metadata, const std::vector<BYTE> &il,
++                                                  const MinkDeltaRequest &request, MinkDeltaResult &result)
++{
++    ToRelease<ICorDebugModule> pModule;
++    HRESULT Status = m_sharedModules->GetModuleWithPath(modulePath, &pModule);
++    if (FAILED(Status))
++    {
++        result.message = "the module is not loaded with symbols";
++        return;
++    }
++
++    // Line-only edits come with empty deltas: no code changes, only source lines move.
++    const bool linesOnly = metadata.empty();
++    if (!linesOnly)
++    {
++        ToRelease<ICorDebugModule2> pModule2;
++        if (SUCCEEDED(Status = pModule->QueryInterface(IID_ICorDebugModule2, (LPVOID *)&pModule2)))
++            Status = pModule2->ApplyChanges((ULONG)metadata.size(), const_cast<BYTE*>(metadata.data()),
++                                            (ULONG)il.size(), const_cast<BYTE*>(il.data()));
++        if (FAILED(Status))
++        {
++            result.message = MinkFailure("the runtime rejected the change", Status);
++            return;
++        }
++    }
++    result.codeApplied = true;
++
++    std::string updatedDLL;
++    std::unordered_set<mdTypeDef> updatedTypeTokens;
++    if (linesOnly)
++    {
++        if (SUCCEEDED(Status = m_sharedModules->ApplyLineUpdates(pModule, request.lineUpdatesPath)))
++        {
++            std::unordered_set<mdMethodDef> noMethods;
++            std::vector<BreakpointEvent> events;
++            m_sharedBreakpoints->UpdateBreakpointsOnHotReload(pModule, noMethods, events);
++            for (const BreakpointEvent &event : events)
++                pProtocol->EmitBreakpointEvent(event);
++        }
++    }
++    else
++        Status = ApplyPdbDeltaAndLineUpdates(pModule, request.pdbPath, request.lineUpdatesPath, updatedDLL, updatedTypeTokens);
++
++    result.symbolsApplied = SUCCEEDED(Status);
++    if (FAILED(Status))
++        result.message = MinkFailure("the debug information could not be updated", Status);
++
++    if (linesOnly)
++    {
++        result.handlersRun = true; // No code changed, so there is nothing for handlers to refresh.
++        return;
++    }
++
++    if (updatedDLL.empty())
++        updatedDLL = modulePath;
++
++    // The .NET libraries always register handlers of their own. Only the application's are worth reporting as skipped.
++    const bool applicationHasHandlers = m_sharedModules->HasApplicationUpdateHandlers();
++    // A thread may be unable to run code (for example, all are blocked in native calls). The change stays applied.
++    ToRelease<ICorDebugThread> pThread;
++    if (FAILED(FindEvalCapableThread(pThread)))
++    {
++        result.handlersRun = !applicationHasHandlers;
++        if (applicationHasHandlers && result.message.empty())
++            result.message = "no thread could run code, so metadata update handlers were skipped";
++        return;
++    }
++
++    Status = HotReloadHelpers::UpdateApplication(pThread, m_sharedModules.get(), m_sharedEvaluator.get(), m_sharedEvalHelpers.get(),
++                                                 updatedDLL, updatedTypeTokens);
++    result.handlersRun = SUCCEEDED(Status);
++    if (FAILED(Status) && result.message.empty())
++        result.message = MinkFailure("a metadata update handler did not complete", Status);
++}
++
+ } // namespace netcoredbg
+diff --git a/src/debugger/manageddebugger.h b/src/debugger/manageddebugger.h
+index 5ef62ef..7326f0d 100644
+--- a/src/debugger/manageddebugger.h
++++ b/src/debugger/manageddebugger.h
+@@ -127,7 +127,7 @@ protected:
+ #endif // INTEROP_DEBUGGING
+ 
+     HRESULT FindEvalCapableThread(ToRelease<ICorDebugThread> &pThread);
+-    HRESULT ApplyPdbDeltaAndLineUpdates(const std::string &dllFileName, const std::string &deltaPDB, const std::string &lineUpdates,
++    HRESULT ApplyPdbDeltaAndLineUpdates(ICorDebugModule *pModule, const std::string &deltaPDB, const std::string &lineUpdates,
+                                         std::string &updatedDLL, std::unordered_set<mdTypeDef> &updatedTypeTokens);
+ };
+ 
+@@ -150,6 +150,11 @@ protected:
+ 
+ class ManagedDebugger final : public ManagedDebuggerHelpers
+ {
++private:
++    // Caller must stop the process before and continue it after this call.
++    void MinkApplyDeltasWhileStopped(const std::string &modulePath, const std::vector<BYTE> &metadata, const std::vector<BYTE> &il,
++                                     const MinkDeltaRequest &request, MinkDeltaResult &result);
++
+ public:
+     ManagedDebugger(IProtocol *pProtocol);
+ 
+@@ -196,6 +201,7 @@ public:
+     void FreeUnmanaged(PVOID mem) override;
+     HRESULT HotReloadApplyDeltas(const std::string &dllFileName, const std::string &deltaMD, const std::string &deltaIL,
+                                  const std::string &deltaPDB, const std::string &lineUpdates) override;
++    HRESULT MinkApplyDeltas(const MinkDeltaRequest &request, MinkDeltaResult &result) override;
+ 
+     void FindFileNames(string_view pattern, unsigned limit, SearchCallback) override;
+     void FindFunctions(string_view pattern, unsigned limit, SearchCallback) override;
+diff --git a/src/interfaces/idebugger.h b/src/interfaces/idebugger.h
+index 77b9f8d..6fe3a46 100644
+--- a/src/interfaces/idebugger.h
++++ b/src/interfaces/idebugger.h
+@@ -17,6 +17,26 @@ namespace netcoredbg
+ {
+ using Utility::string_view;
+ 
++// Mink IDE: one module's Edit and Continue deltas, as files on disk.
++struct MinkDeltaRequest
++{
++    std::string modulePath;
++    std::string metadataPath;
++    std::string ilPath;
++    std::string pdbPath;
++    std::string lineUpdatesPath;
++};
++
++struct MinkDeltaResult
++{
++    bool codeApplied = false;
++    bool symbolsApplied = false;
++    bool handlersRun = false;
++    // False when the application was paused for the apply and could not be resumed.
++    bool resumed = true;
++    std::string message;
++};
++
+ class IDebugger
+ {
+ public:
+@@ -103,6 +123,8 @@ public:
+     virtual void FreeUnmanaged(PVOID mem) = 0;
+     virtual HRESULT HotReloadApplyDeltas(const std::string &dllFileName, const std::string &deltaMD, const std::string &deltaIL,
+                                          const std::string &deltaPDB, const std::string &lineUpdates) = 0;
++    // Fails only on bad arguments, every other outcome is reported in `result`.
++    virtual HRESULT MinkApplyDeltas(const MinkDeltaRequest &request, MinkDeltaResult &result) = 0;
+     typedef std::function<void(const char *)> SearchCallback;
+     virtual void FindFileNames(string_view pattern, unsigned limit, SearchCallback) = 0;
+     virtual void FindFunctions(string_view pattern, unsigned limit, SearchCallback) = 0;
+diff --git a/src/metadata/modules.cpp b/src/metadata/modules.cpp
+index ee3f8c6..fa4f56b 100644
+--- a/src/metadata/modules.cpp
++++ b/src/metadata/modules.cpp
+@@ -669,6 +669,70 @@ HRESULT Modules::GetModuleWithName(const std::string &name, ICorDebugModule **pp
+     return E_FAIL;
+ }
+ 
++static std::string MinkCanonicalPath(const std::string &path)
++{
++#ifndef _WIN32
++    if (char *resolved = realpath(path.c_str(), nullptr))
++    {
++        std::string result(resolved);
++        free(resolved);
++        return result;
++    }
++#endif
++    return path;
++}
++
++HRESULT Modules::GetModuleWithPath(const std::string &path, ICorDebugModule **ppModule)
++{
++    const std::string wanted = MinkCanonicalPath(path);
++    std::lock_guard<std::mutex> lock(m_modulesInfoMutex);
++
++    for (auto &info_pair : m_modulesInfo)
++    {
++        ModuleInfo &mdInfo = info_pair.second;
++        if (mdInfo.m_symbolReaderHandles.empty() ||
++            MinkCanonicalPath(GetModuleFileName(mdInfo.m_iCorModule)) != wanted)
++            continue;
++
++        mdInfo.m_iCorModule->AddRef();
++        *ppModule = mdInfo.m_iCorModule;
++        return S_OK;
++    }
++    return E_FAIL;
++}
++
++bool Modules::HasApplicationUpdateHandlers()
++{
++    std::vector<ToRelease<ICorDebugType>> types;
++    CopyModulesUpdateHandlerTypes(types);
++
++    for (auto &type : types)
++    {
++        ToRelease<ICorDebugClass> iCorClass;
++        ToRelease<ICorDebugModule> iCorModule;
++        CORDB_ADDRESS modAddress = 0;
++        // A handler that cannot be placed counts as the application's, so that it is never silently skipped.
++        if (FAILED(type->GetClass(&iCorClass)) || FAILED(iCorClass->GetModule(&iCorModule)) || FAILED(iCorModule->GetBaseAddress(&modAddress)))
++            return true;
++
++        bool hasSymbols = false;
++        GetModuleInfo(modAddress, [&](ModuleInfo &mdInfo) -> HRESULT
++        {
++            hasSymbols = !mdInfo.m_symbolReaderHandles.empty();
++            return S_OK;
++        });
++        if (hasSymbols)
++            return true;
++    }
++
++    return false;
++}
++
++HRESULT Modules::ApplyLineUpdates(ICorDebugModule *pModule, const std::string &lineUpdates)
++{
++    return m_modulesSources.ApplyLineUpdates(this, pModule, lineUpdates);
++}
++
+ HRESULT Modules::GetNextUserCodeILOffsetInMethod(
+     ICorDebugModule *pModule,
+     mdMethodDef methodToken,
+diff --git a/src/metadata/modules.h b/src/metadata/modules.h
+index 47705fc..38ac95d 100644
+--- a/src/metadata/modules.h
++++ b/src/metadata/modules.h
+@@ -79,6 +79,11 @@ public:
+                                         const std::string &lineUpdates, std::unordered_set<mdMethodDef> &methodTokens);
+ 
+     HRESULT GetModuleWithName(const std::string &name, ICorDebugModule **ppModule, bool onlyWithPDB = false);
++    // Mink IDE: modules with symbols only, matched by full path.
++    HRESULT GetModuleWithPath(const std::string &path, ICorDebugModule **ppModule);
++    HRESULT ApplyLineUpdates(ICorDebugModule *pModule, const std::string &lineUpdates);
++    // Mink IDE: true when a module with symbols registered a metadata update handler.
++    bool HasApplicationUpdateHandlers();
+ 
+     void CopyModulesUpdateHandlerTypes(std::vector<ToRelease<ICorDebugType>> &modulesUpdateHandlerTypes);
+ 
+diff --git a/src/metadata/modules_sources.cpp b/src/metadata/modules_sources.cpp
+index c37afe1..0595f86 100644
+--- a/src/metadata/modules_sources.cpp
++++ b/src/metadata/modules_sources.cpp
+@@ -951,6 +951,32 @@ HRESULT ModulesSources::ApplyPdbDeltaAndLineUpdates(Modules *pModules, ICorDebug
+     });
+ }
+ 
++// Mink IDE: move source lines without a PDB delta. No symbol reader handle is added, since no method version was.
++HRESULT ModulesSources::ApplyLineUpdates(Modules *pModules, ICorDebugModule *pModule, const std::string &lineUpdates)
++{
++    HRESULT Status;
++    CORDB_ADDRESS modAddress;
++    IfFailRet(pModule->GetBaseAddress(&modAddress));
++
++    return pModules->GetModuleInfo(modAddress, [&](ModuleInfo &mdInfo) -> HRESULT
++    {
++        if (mdInfo.m_symbolReaderHandles.empty())
++            return E_FAIL;
++
++        src_block_updates_t srcBlockUpdates;
++        IfFailRet(LoadLineUpdatesFile(this, lineUpdates, srcBlockUpdates));
++        if (srcBlockUpdates.empty())
++            return S_OK;
++
++        ToRelease<IUnknown> pMDUnknown;
++        IfFailRet(pModule->GetMetaDataInterface(IID_IMetaDataImport, &pMDUnknown));
++        ToRelease<IMetaDataImport> pMDImport;
++        IfFailRet(pMDUnknown->QueryInterface(IID_IMetaDataImport, (LPVOID*) &pMDImport));
++
++        return UpdateSourcesCodeLinesForModule(pModule, pMDImport, {}, srcBlockUpdates, mdInfo);
++    });
++}
++
+ HRESULT ModulesSources::GetSourceFullPathByIndex(unsigned index, std::string &fullPath)
+ {
+     std::lock_guard<std::mutex> lock(m_sourcesInfoMutex);
+diff --git a/src/metadata/modules_sources.h b/src/metadata/modules_sources.h
+index 9a2d5f9..a83cc8b 100644
+--- a/src/metadata/modules_sources.h
++++ b/src/metadata/modules_sources.h
+@@ -179,6 +179,8 @@ public:
+     HRESULT ApplyPdbDeltaAndLineUpdates(Modules *pModules, ICorDebugModule *pModule, bool needJMC, const std::string &deltaPDB,
+                                         const std::string &lineUpdates, std::unordered_set<mdMethodDef> &methodTokens);
+ 
++    HRESULT ApplyLineUpdates(Modules *pModules, ICorDebugModule *pModule, const std::string &lineUpdates);
++
+     void FindFileNames(Utility::string_view pattern, unsigned limit, std::function<void(const char *)> cb);
+ 
+ private:
+diff --git a/src/protocols/vscodeprotocol.cpp b/src/protocols/vscodeprotocol.cpp
+index 7712318..f5b381d 100644
+--- a/src/protocols/vscodeprotocol.cpp
++++ b/src/protocols/vscodeprotocol.cpp
+@@ -433,6 +433,7 @@ static void AddCapabilitiesTo(json &capabilities)
+     }
+     capabilities["exceptionBreakpointFilters"] = excFilters;
+     capabilities["supportsExceptionOptions"] = false; // TODO add implementation
++    capabilities["supportsMinkHotReload"] = true;
+ }
+ 
+ void VSCodeProtocol::EmitCapabilitiesEvent()
+@@ -600,6 +601,13 @@ static HRESULT HandleCommand(std::shared_ptr<IDebugger> &sharedDebugger, std::st
+         sharedDebugger->SetJustMyCode(arguments.value("justMyCode", true)); // MS vsdbg have "justMyCode" enabled by default.
+         sharedDebugger->SetStepFiltering(arguments.value("enableStepFiltering", true)); // MS vsdbg have "enableStepFiltering" enabled by default.
+ 
++        // Must be set before launch: the runtime reads it from the environment and modules are compiled for it on load.
++        if (arguments.value("minkHotReload", false))
++        {
++            HRESULT Status;
++            IfFailRet(sharedDebugger->SetHotReload(true));
++        }
++
+         if (!fileExec.empty())
+             return sharedDebugger->Launch(fileExec, execArgs, env, cwd, arguments.value("stopAtEntry", false));
+ 
+@@ -618,6 +626,26 @@ static HRESULT HandleCommand(std::shared_ptr<IDebugger> &sharedDebugger, std::st
+             return sharedDebugger->Launch(program, args, env, cwd, arguments.value("stopAtEntry", false));
+         }
+     } },
++    { "minkApplyDeltas", [&](const json &arguments, json &body){
++        HRESULT Status;
++        const MinkDeltaRequest request{
++            arguments.at("modulePath").get<std::string>(),
++            arguments.at("metadataPath").get<std::string>(),
++            arguments.at("ilPath").get<std::string>(),
++            arguments.at("pdbPath").get<std::string>(),
++            arguments.at("lineUpdatesPath").get<std::string>()};
++        MinkDeltaResult result;
++        IfFailRet(sharedDebugger->MinkApplyDeltas(request, result));
++
++        body["codeApplied"] = result.codeApplied;
++        body["symbolsApplied"] = result.symbolsApplied;
++        body["handlersRun"] = result.handlersRun;
++        body["resumed"] = result.resumed;
++        if (!result.message.empty())
++            body["message"] = result.message;
++
++        return S_OK;
++    } },
+     { "threads", [&](const json &arguments, json &body){
+         HRESULT Status;
+         std::vector<Thread> threads;

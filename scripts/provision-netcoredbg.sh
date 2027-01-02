@@ -6,14 +6,19 @@
 # By default provisioning is offline/cache-only: the cached tool directory is
 # copied from $NETCOREDBG_DIR (default $HOME/.mink/tools/netcoredbg). Pass
 # --fetch (or NETCOREDBG_FETCH=1) to download a missing tool strictly verified
-# against tools/bundled-tools.lock.json into $NETCOREDBG_DIR. Pass --from-path
+# against tools/bundled-tools.lock.json into $NETCOREDBG_DIR. A fetched copy
+# records its asset's SHA-256 and is refused (or fetched again) once the lockfile
+# pins a different one, so an old cache never replaces the pinned build (#837).
+# A hand-made directory given with --source is trusted as it is. Pass --from-path
 # (or NETCOREDBG_FROM_PATH=1) to fall back to a netcoredbg executable on PATH.
 
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 LOCKFILE="${NETCOREDBG_LOCKFILE:-$ROOT/tools/bundled-tools.lock.json}"
-SRC_ROOT="${NETCOREDBG_DIR:-$HOME/.mink/tools/netcoredbg}"
+DEFAULT_ROOT="$HOME/.mink/tools/netcoredbg"
+SRC_ROOT="${NETCOREDBG_DIR:-$DEFAULT_ROOT}"
+MARKER=".mink-asset-sha256"
 DST_ROOT="${NETCOREDBG_DEST_DIR:-$ROOT/src/desktop/features/Resources/netcoredbg}"
 
 FROM_PATH=0
@@ -220,6 +225,8 @@ try:
         if item == exe_name or item.endswith((".dylib", ".so")):
             os.chmod(path, 0o755)
     fetch_licenses(bundle_dir)
+    with open(os.path.join(bundle_dir, ".mink-asset-sha256"), "w", encoding="utf-8") as marker:
+        marker.write(asset["sha256"] + "\n")
 
     if os.path.isdir(src_root):
         shutil.rmtree(src_root)
@@ -230,6 +237,38 @@ except Exception as exc:
 finally:
     shutil.rmtree(stage_dir, ignore_errors=True)
 PY
+}
+
+# SHA-256 the lockfile pins for this platform; empty when it pins none.
+pinned_sha256() {
+    [ -f "$LOCKFILE" ] || return 0
+    python3 - "$LOCKFILE" "$(uname -s)" "$(uname -m)" <<'PY'
+import json
+import sys
+
+lock_path, system, machine = sys.argv[1:4]
+system = {"darwin": "macos", "linux": "linux"}.get(system.lower(), "windows")
+arch = "arm64" if machine.lower() in ("arm64", "aarch64") else "x64"
+with open(lock_path, "r", encoding="utf-8") as handle:
+    tools = json.load(handle).get("tools", [])
+for tool in tools:
+    if tool.get("name") == "netcoredbg":
+        print(tool.get("assets", {}).get(f"{system}-{arch}", {}).get("sha256", ""))
+PY
+}
+
+# True when a cached directory is not the build the lockfile pins.
+is_stale() {
+    pinned="$(pinned_sha256)"
+    [ -n "$pinned" ] || return 1
+    if [ -f "$1/$MARKER" ]; then
+        [ "$(cat "$1/$MARKER")" != "$pinned" ]
+    else
+        case "$1" in
+            "$DEFAULT_ROOT"|"$DEFAULT_ROOT"/*) return 0 ;;
+            *) return 1 ;;
+        esac
+    fi
 }
 
 validate_macos_bundle() {
@@ -268,6 +307,17 @@ validate_macos_bundle() {
 }
 
 found="$(find_tool || true)"
+case "$found" in
+    dir:*)
+        if is_stale "${found#dir:}"; then
+            if [ "$FETCH" != "1" ]; then
+                echo "error: cached netcoredbg in ${found#dir:} is not the build pinned in $LOCKFILE (rerun with --fetch)" >&2
+                exit 1
+            fi
+            found=""
+        fi
+        ;;
+esac
 if [ -z "$found" ] && [ "$FETCH" = "1" ]; then
     if fetch_tool; then
         found="$(find_tool || true)"
@@ -283,7 +333,7 @@ kind="${found%%:*}"
 source_path="${found#*:}"
 mkdir -p "$DST_ROOT"
 if [ "$kind" = "dir" ]; then
-    rsync -a --delete --exclude '.gitkeep' "$source_path/" "$DST_ROOT/"
+    rsync -a --delete --exclude '.gitkeep' --exclude "$MARKER" "$source_path/" "$DST_ROOT/"
 else
     cp -f "$source_path" "$DST_ROOT/netcoredbg"
 fi
