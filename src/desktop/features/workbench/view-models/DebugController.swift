@@ -677,7 +677,8 @@ public final class DebugController {
         var clearedConsoleSeq: UInt64 = 0
         var timeline: [DiagnosticTimelineEvent] = []
         var telemetry: [DiagnosticTelemetrySample] = []
-        var isRecordingTelemetry = false
+        // Rust samples a new session until it is paused (#1009).
+        var isRecordingTelemetry = true
         var isRecordingCPU = false
         var hotReload: HotReloadApplyResult?
         var memoryFailure: MemorySnapshotFailure?
@@ -1419,7 +1420,7 @@ public final class DebugController {
             clearRunningAppRequirement(for: sessionID)
             clearRunningRequiredResult(for: sessionID)
         }
-        isTelemetryRecording = (sessionCaches[sessionID]?.isRecordingTelemetry ?? false)
+        isTelemetryRecording = (sessionCaches[sessionID]?.isRecordingTelemetry ?? true)
         isCPUProfilingRecording = (sessionCaches[sessionID]?.isRecordingCPU ?? false)
         memoryComparison = nil
         suppressMemoryRecompare = true
@@ -3743,6 +3744,20 @@ public final class DebugController {
         guard sessions.first(where: { $0.sessionId == event.sessionId })?.stage == .paused else { return true }
         let events = sessionCaches[event.sessionId]?.timeline ?? timelineEvents
         return events.last(where: Self.isStopEvent)?.id != event.id
+    }
+
+    /// Why a stop has no snapshot (#490). Snapshots dropped for the history
+    /// limit are the oldest ones, so a stop that old gets no reason.
+    public func missingSnapshotNotice(for event: DiagnosticTimelineEvent) -> String? {
+        guard isMissingHistoricalSnapshot(event) else { return nil }
+        if event.sessionId == activeSessionID, (historicalNavigationState?.evictedCount ?? 0) > 0 {
+            let events = sessionCaches[event.sessionId]?.timeline ?? timelineEvents
+            let oldestSaved = events.first { $0.snapshotId != nil && Self.isStopEvent($0) }
+            if oldestSaved.map({ event.relativeMs < $0.relativeMs }) ?? true {
+                return "No snapshot available"
+            }
+        }
+        return "No snapshot: execution resumed first"
     }
 
     /// The timeline rows Rust records for a debugger stop.

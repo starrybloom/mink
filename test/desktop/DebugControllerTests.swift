@@ -5015,11 +5015,11 @@ struct DebugControllerAdvancedTests {
 
         controller.toggleTelemetryRecording()
         #expect(backend.telemetryRecordingCalls.last?.0 == 1)
-        #expect(backend.telemetryRecordingCalls.last?.1 == true)
-        #expect(controller.isTelemetryRecording)
-        controller.toggleTelemetryRecording()
         #expect(backend.telemetryRecordingCalls.last?.1 == false)
         #expect(!controller.isTelemetryRecording)
+        controller.toggleTelemetryRecording()
+        #expect(backend.telemetryRecordingCalls.last?.1 == true)
+        #expect(controller.isTelemetryRecording)
 
         controller.refreshTelemetry()
         #expect(controller.telemetrySamples.map(\.relativeMs) == [50, 150])
@@ -6525,6 +6525,51 @@ struct DebugSessionCacheTests {
         backend.emit(.sessionUpdated(makeSnapshot(sessionID: 1, stage: .running)))
         await settle()
         #expect(controller.isMissingHistoricalSnapshot(latest))
+    }
+
+    @Test("A new session reads as recording and one press pauses it (#1009)")
+    func newSessionIsRecording() async {
+        let backend = MockDebugBackend()
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.emit(.sessionUpdated(makeSnapshot(sessionID: 1, stage: .running)))
+        await settle()
+        #expect(controller.isTelemetryRecording)
+
+        controller.toggleTelemetryRecording()
+        for _ in 0..<200 where controller.isTelemetryRecording { await Task.yield() }
+        #expect(!controller.isTelemetryRecording)
+        #expect(backend.telemetryRecordingCalls.map(\.1) == [false])
+    }
+
+    @Test("A stop without a snapshot says execution resumed first, unless history was trimmed (#490)")
+    func missingSnapshotSaysWhy() async {
+        let backend = MockDebugBackend()
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.emit(.sessionUpdated(makeSnapshot(sessionID: 1, stage: .running)))
+        let older = makeTimelineEvent(id: 1, relativeMs: 10, category: .breakpoint, title: "Breakpoint hit")
+        var saved = makeTimelineEvent(id: 2, relativeMs: 20, category: .step, title: "Step completed")
+        saved.snapshotId = 2
+        let newer = makeTimelineEvent(id: 3, relativeMs: 30, category: .step, title: "Step completed")
+        for event in [older, saved, newer] {
+            backend.emit(.timelineEventAppended(event))
+        }
+        await settle()
+        let resumed = "No snapshot: execution resumed first"
+        #expect(controller.missingSnapshotNotice(for: older) == resumed)
+        #expect(controller.missingSnapshotNotice(for: saved) == nil)
+        #expect(controller.missingSnapshotNotice(for: newer) == resumed)
+
+        backend.emit(.historicalSnapshotRecorded(
+            sessionID: 1,
+            snapshotID: 2,
+            timelineEventID: 2,
+            navigation: HistoricalNavigationState(totalSnapshots: 1, evictedCount: 4)
+        ))
+        await settle()
+        #expect(controller.missingSnapshotNotice(for: older) == "No snapshot available")
+        #expect(controller.missingSnapshotNotice(for: newer) == resumed)
     }
 
     @Test("A saved snapshot links its timeline event and updates history navigation")

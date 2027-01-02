@@ -1337,6 +1337,74 @@ struct DebugToolWindowsTests {
         #expect(controller.immediateInput == "")
     }
 
+    @Test("The console follows new output until the reader scrolls up (#986)")
+    func consoleFollowsNewestEntry() async throws {
+        let (controller, backend) = attachPausedController()
+        var next: UInt64 = 1
+        func append(_ count: UInt64) {
+            backend.emit(.consoleBatchAppended(sessionID: 1, entries: (next..<(next + count)).map { seq in
+                DebugConsoleEntry(
+                    sessionId: 1, seq: seq, timestampMs: seq, category: .stdout, message: "line \(seq)",
+                    variablesReference: 0, hasChildren: false, typeName: nil
+                )
+            }, evictedCount: 0))
+            next += count
+        }
+        let hosting = NSHostingView(rootView: DebugConsoleImmediateView(controller: controller))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 600, height: 420),
+            styleMask: [.titled], backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = hosting
+        window.makeKeyAndOrderFront(nil)
+        defer { window.close() }
+
+        func follower(in view: NSView) -> ConsoleTailFollowingView? {
+            if let found = view as? ConsoleTailFollowingView { return found }
+            return view.subviews.lazy.compactMap { follower(in: $0) }.first
+        }
+        func settle(_ condition: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(60)
+            while !condition(), ContinuousClock.now < deadline {
+                hosting.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        /// Distance left below the viewport.
+        func hidden() -> CGFloat {
+            guard let scroll = follower(in: hosting)?.enclosingScrollView,
+                  let content = scroll.documentView else { return .infinity }
+            return content.frame.maxY - scroll.contentView.bounds.maxY
+        }
+
+        append(200)
+        try await settle { hidden() <= 1 }
+        #expect(hidden() <= 1)
+        append(20)
+        try await settle { controller.consoleEntries.count == 220 }
+        try await Task.sleep(for: .milliseconds(200))
+        try await settle { hidden() <= 1 }
+        #expect(hidden() <= 1)
+
+        let scroll = try #require(follower(in: hosting)?.enclosingScrollView)
+        scroll.contentView.scroll(to: .zero)
+        scroll.reflectScrolledClipView(scroll.contentView)
+        append(20)
+        try await settle { controller.consoleEntries.count == 240 }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(scroll.contentView.bounds.minY <= 1)
+        #expect(hidden() > 100)
+    }
+
+    @Test("A ten-digit thread ID and its marker fit the ID column (#966)")
+    func threadIDColumnFitsLongIDs() {
+        let font = NSFont.monospacedSystemFont(ofSize: 12, weight: .semibold)
+        let width = ("9999999999" as NSString).size(withAttributes: [.font: font]).width
+        // 14 pt marker, 6 pt spacing and 8 pt padding on each side.
+        #expect(width + 36 <= DebugThreadsView.threadIDColumnWidth)
+    }
+
     @Test("Console timestamps fit one 88 pt line and child expansion errors render inline (#863)")
     func consoleTimestampAndChildErrorLayout() async throws {
         let (controller, backend) = attachPausedController()

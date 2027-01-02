@@ -299,6 +299,7 @@ public struct DebugConsoleImmediateView: View {
                     }
                 }
                 .padding(.vertical, 4)
+                .background(ConsoleTailFollower())
             }
             .accessibilityIdentifier("debug.console.stream")
         } else if controller.filteredConsoleEntries.isEmpty {
@@ -322,6 +323,7 @@ public struct DebugConsoleImmediateView: View {
                     }
                 }
                 .padding(.vertical, 4)
+                .background(ConsoleTailFollower())
             }
             .accessibilityIdentifier("debug.console.stream")
         }
