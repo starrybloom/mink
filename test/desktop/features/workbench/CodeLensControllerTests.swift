@@ -267,9 +267,62 @@ struct CodeLensDeclarationBuilderTests {
 
 // MARK: - Controller
 
+private struct CodeLensOverlayHost: View {
+    let model: WorkbenchViewModel
+    let id: String
+
+    var body: some View {
+        if let document = model.documents[id] {
+            CodeLensOverlayView(model: model, document: document)
+        }
+    }
+}
+
 @Suite("CodeLens controller (#78)")
 @MainActor
 struct CodeLensControllerTests {
+    @Test("A reload from disk gives the new editor its CodeLens rows (#1010)")
+    func reloadedEditorKeepsLensSpacing() async throws {
+        let (model, document) = try makeRepositoryModel()
+        model.codeLensController.installBackend(ControllableCodeLensBackend(
+            provider: confirmedCodeLensProvider { _ in (.confirmed(1), .confirmed(0)) }
+        ))
+        let hosting = NSHostingView(rootView: CodeLensOverlayHost(model: model, id: document.id))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 600, height: 400),
+            styleMask: [.titled], backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = hosting
+        window.makeKeyAndOrderFront(nil)
+        defer { window.close() }
+
+        func spacing(_ session: DocumentEditorSession) -> Set<Int> {
+            (session.textView.layoutManager as? DocumentEditorLayoutManager)?.lensStarts ?? []
+        }
+        func settle(_ condition: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(60)
+            while !condition(), ContinuousClock.now < deadline {
+                hosting.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+
+        let first = model.editorSession(for: document.id)
+        try await settle { !spacing(first).isEmpty }
+        let before = spacing(first)
+        #expect(!before.isEmpty)
+
+        // Added after the last declaration, so none of them moves.
+        var changed = document
+        changed.editableText = (document.editableText ?? repositorySource) + "\n// edited outside\n"
+        model.updateFile(changed, reloaded: true)
+        let reloaded = model.editorSession(for: document.id)
+        #expect(reloaded !== first)
+        try await settle { spacing(reloaded) == before }
+        #expect(spacing(reloaded) == before)
+    }
+
     @Test func annotationReservesSpaceWithoutEditingText() {
         let storage = NSTextStorage(string: "first\nsecond")
         let manager = DocumentEditorLayoutManager()
@@ -959,5 +1012,43 @@ struct CodeLensAnnotationViewTests {
         // Geometry reads the mounted text view; the document text is untouched.
         #expect(session.textView.string == source)
         #expect(DocumentEditorText.lineStarts(in: session.textView.string) == starts)
+    }
+}
+
+@Suite("Execution line drawing (#1024)")
+@MainActor
+struct ExecutionLineDrawingTests {
+    @Test("A partial repaint does not add a second accent bar")
+    func partialRepaintKeepsOneBar() throws {
+        let session = DocumentEditorSession()
+        let textView = session.textView
+        textView.frame = NSRect(x: 0, y: 0, width: 400, height: 100)
+        textView.string = "first\nreturn name;\nlast"
+        textView.debugHighlights = [2: .nextStatement]
+        let manager = try #require(textView.layoutManager)
+        manager.ensureLayout(for: try #require(textView.textContainer))
+        let line = manager.lineFragmentRect(forGlyphAt: 6, effectiveRange: nil)
+        // A repaint that starts mid-line, past the text.
+        let dirty = NSRect(x: 200, y: line.minY + textView.textContainerOrigin.y, width: 100, height: line.height)
+
+        // `drawBackground` is called directly so it gets exactly this rect.
+        let image = try #require(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 400, pixelsHigh: 100, bitsPerSample: 8,
+            samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+            bytesPerRow: 0, bitsPerPixel: 0
+        ))
+        let bitmap = try #require(NSGraphicsContext(bitmapImageRep: image))
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        bitmap.cgContext.translateBy(x: 0, y: 100)
+        bitmap.cgContext.scaleBy(x: 1, y: -1)
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: bitmap.cgContext, flipped: true)
+        textView.drawBackground(in: dirty)
+        NSGraphicsContext.current?.flushGraphics()
+
+        let row = Int(dirty.midY)
+        let edge = try #require(image.colorAt(x: Int(dirty.minX) + 1, y: row))
+        let wash = try #require(image.colorAt(x: Int(dirty.minX) + 40, y: row))
+        #expect(edge == wash)
     }
 }

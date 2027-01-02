@@ -11,6 +11,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::thread;
+use std::time::Duration;
 
 use crate::tools::Inner;
 
@@ -39,12 +40,14 @@ pub use app_input::{ApplicationInputResult, ApplicationInputState, ApplicationIn
 pub use model::*;
 
 use breakpoints::{ExceptionSettingsStore, canonicalize_or_normalize};
-use dap::{DapExceptionInfo, DapModuleEvent, DapOutputEvent, DapStackFrame};
+use dap::{DapError, DapExceptionInfo, DapModuleEvent, DapOutputEvent, DapStackFrame};
 use diagnostics_ipc::TelemetryCollector;
 use events_timeline::EventsTimelineStore;
 use history::{HistoricalSnapshotStore, PerfTipTracker, now_ms};
 use hot_reload::{
-    HotReloadSession, HotReloadSourceFile, not_prepared_result, running_required_result,
+    HotReloadApplyFiles, HotReloadApplyResponse, HotReloadSession, HotReloadSourceFile,
+    HotReloadTransportError, LineUpdateSource, not_prepared_result, running_required_result,
+    unsupported_result,
 };
 use inspection::{
     DebugConsoleStore, DapInspector, PinnedDataTipStore, RawDapEvaluateResult, RawDapExceptionInfo,
@@ -548,13 +551,123 @@ impl DebugState {
         }
     }
 
+    fn hot_reload_transport_error(error: DapError) -> HotReloadTransportError {
+        const ADAPTER_TIMEOUT: &str = "Command execution timed out.";
+        match error {
+            DapError::RequestFailed { message, .. } if message.contains(ADAPTER_TIMEOUT) => {
+                // netcoredbg replies after 15 s while the command keeps running and
+                // may still change the code, so this is not a rejection.
+                HotReloadTransportError::Unknown(format!(
+                    "the debug adapter timed out while applying the Hot Reload delta; the update may still complete ({message})"
+                ))
+            }
+            DapError::RequestFailed { message, .. } => HotReloadTransportError::Rejected(message),
+            error => HotReloadTransportError::Unknown(error.to_string()),
+        }
+    }
+
+    fn parse_hot_reload_apply_response(
+        body: &serde_json::Value,
+    ) -> Result<HotReloadApplyResponse, HotReloadTransportError> {
+        let bool_field = |name: &str| {
+            body.get(name)
+                .and_then(serde_json::Value::as_bool)
+                .ok_or_else(|| {
+                    HotReloadTransportError::Unknown(format!(
+                        "the minkApplyDeltas response is missing {name}"
+                    ))
+                })
+        };
+        let code_applied = bool_field("codeApplied")?;
+        let symbols_applied = bool_field("symbolsApplied")?;
+        let handlers_run = bool_field("handlersRun")?;
+        let resumed = match body.get("resumed") {
+            None => true,
+            Some(serde_json::Value::Bool(value)) => *value,
+            Some(_) => {
+                return Err(HotReloadTransportError::Unknown(
+                    "the minkApplyDeltas response has invalid resumed".to_string(),
+                ));
+            }
+        };
+        let message = body
+            .get("message")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|message| !message.is_empty())
+            .map(str::to_string);
+        if !code_applied {
+            let message = message
+                .unwrap_or_else(|| "the debug adapter did not apply the code delta".to_string());
+            return Err(HotReloadTransportError::Rejected(message));
+        }
+        Ok(HotReloadApplyResponse {
+            symbols_applied,
+            handlers_run,
+            resumed,
+            message,
+        })
+    }
+
+    fn refresh_paused_stop_after_hot_reload(
+        &self,
+        session_id: u64,
+    ) -> Option<DebugSessionSnapshot> {
+        let session = self.sessions.get_session(session_id)?;
+        if session.snapshot().stage != DebugSessionStage::Paused {
+            return None;
+        }
+        // Handlers may have resumed the process briefly and invalidated every
+        // frame/variable reference; reload them under a fresh stop generation so
+        // the UI refreshes its stack and variables too.
+        self.stop_cache.invalidate_session(session_id);
+        self.virtual_variables.clear_session(session_id);
+        let snapshot = session.refresh_stop_after_hot_reload()?;
+        let inspector = SessionDapInspector::new(Arc::clone(&session));
+        if let Some(thread_id) = snapshot.active_thread_id {
+            let _ = self.stop_cache.fetch_call_stack(
+                session_id,
+                snapshot.stop_generation,
+                thread_id,
+                Path::new(&self.workspace_path),
+                false,
+                false,
+                &inspector,
+            );
+            if let Some(frame_id) = snapshot.active_frame_id {
+                let _ = self.stop_cache.load_variables(
+                    session_id,
+                    snapshot.stop_generation,
+                    thread_id,
+                    frame_id,
+                    snapshot.current_file.as_deref(),
+                    snapshot.current_line.unwrap_or(0),
+                    None,
+                    &self.change_tracker,
+                    &inspector,
+                );
+            }
+        }
+        crate::events::dispatch(snapshot.clone());
+        Some(snapshot)
+    }
+
     pub(crate) fn apply_hot_reload(
         &self,
         session_id: u64,
         updated_files: Vec<DebugEnvVar>,
     ) -> HotReloadApplyResult {
-        let result = self.apply_hot_reload_checked(session_id, updated_files);
+        let was_paused = self
+            .sessions
+            .get_session(session_id)
+            .is_some_and(|session| session.snapshot().stage == DebugSessionStage::Paused);
+        let (result, updates) = self.apply_hot_reload_checked(session_id, updated_files);
+        let applied_any = result
+            .modules
+            .iter()
+            .any(|module| module.status == HotReloadModuleStatus::Acknowledged);
         if result.applied
+            || applied_any
             || matches!(
                 result.outcome,
                 HotReloadApplyOutcome::Uncertain | HotReloadApplyOutcome::PartiallyApplied
@@ -562,6 +675,14 @@ impl DebugState {
         {
             // Hot Reload can change live values; drop cached stop reads.
             self.stop_cache.invalidate_session(session_id);
+        }
+        // Shift breakpoints for every module that applied with symbols, even
+        // when a later module made the batch partial or uncertain.
+        // An apply can also commit files without moving any line.
+        self.sessions
+            .shift_source_breakpoints_after_hot_reload(&updates, &self.hot_reload, session_id);
+        if result.applied || applied_any {
+            let _ = self.refresh_paused_stop_after_hot_reload(session_id);
         }
         crate::events::dispatch(result.clone());
         let sink = self.sink();
@@ -573,7 +694,12 @@ impl DebugState {
         for module in &result.modules {
             let (name, reason) = (&module.assembly_name, module.reason.as_deref().unwrap_or(""));
             let line = match module.status {
-                HotReloadModuleStatus::Acknowledged if result.applied => continue,
+                HotReloadModuleStatus::Acknowledged if result.applied && module.reason.is_none() => {
+                    continue;
+                }
+                HotReloadModuleStatus::Acknowledged if module.reason.is_some() => {
+                    format!("{name}: updated ({reason})")
+                }
                 HotReloadModuleStatus::Acknowledged => format!("{name}: updated"),
                 HotReloadModuleStatus::Failed => format!("{name}: failed. {reason}"),
                 HotReloadModuleStatus::Unknown => format!("{name}: update not confirmed. {reason}"),
@@ -583,6 +709,16 @@ impl DebugState {
                 session_id,
                 DebugConsoleCategory::HotReload,
                 format!("Hot Reload {line}"),
+                0,
+                false,
+                None,
+            );
+        }
+        if was_paused && result.applied {
+            sink.append_console(
+                session_id,
+                DebugConsoleCategory::HotReload,
+                "Code changes applied while paused. The call already running finishes the old code. The next call runs the new code.".to_string(),
                 0,
                 false,
                 None,
@@ -620,29 +756,68 @@ impl DebugState {
         &self,
         session_id: u64,
         updated_files: Vec<DebugEnvVar>,
-    ) -> HotReloadApplyResult {
+    ) -> (HotReloadApplyResult, Vec<LineUpdateSource>) {
         let Some(session) = self.sessions.get_session(session_id) else {
-            return not_prepared_result(session_id);
+            return (not_prepared_result(session_id), Vec::new());
         };
         let snapshot = session.snapshot();
         let process_closed = session.client().is_closed();
-        if snapshot.stage != DebugSessionStage::Running || process_closed {
-            return running_required_result(session_id, Some(snapshot.stage), process_closed);
+        let session_active = matches!(
+            snapshot.stage,
+            DebugSessionStage::Running | DebugSessionStage::Paused
+        ) && !process_closed;
+        if !session_active {
+            return (
+                running_required_result(session_id, Some(snapshot.stage), process_closed),
+                Vec::new(),
+            );
         }
-        // Only touch updated file paths after the running-state gate.
+        if session
+            .known_capabilities()
+            .is_some_and(|capabilities| !capabilities.supports_mink_hot_reload)
+        {
+            return (unsupported_result(session_id), Vec::new());
+        }
+        // Only touch updated file paths after the active-session gate.
         let updated_sources: Vec<HotReloadSourceFile> = updated_files
             .into_iter()
             .map(|file| HotReloadSourceFile::new(canonicalize_updated_path(&file.key), file.value))
             .collect();
         let sessions = Arc::clone(&self.sessions);
-        let is_running = move || {
+        let is_active = move || {
             sessions.get_session(session_id).is_some_and(|session| {
-                session.snapshot().stage == DebugSessionStage::Running
-                    && !session.client().is_closed()
+                matches!(
+                    session.snapshot().stage,
+                    DebugSessionStage::Running | DebugSessionStage::Paused
+                ) && !session.client().is_closed()
             })
         };
+        let client = session.client();
+        let apply_deltas = move |files: &HotReloadApplyFiles, remaining: Duration| {
+            let arguments = serde_json::json!({
+                "modulePath": files.module_path.to_string_lossy(),
+                "metadataPath": files.metadata_path.to_string_lossy(),
+                "ilPath": files.il_path.to_string_lossy(),
+                "pdbPath": files.pdb_path.to_string_lossy(),
+                "lineUpdatesPath": files.line_updates_path.to_string_lossy(),
+            });
+            let timeout = remaining
+                .min(client.request_timeout())
+                .max(Duration::from_millis(1));
+            let body = match client.request_with_timeout("minkApplyDeltas", Some(arguments), timeout) {
+                Ok(body) => body,
+                Err(error) => return Err(Self::hot_reload_transport_error(error)),
+            };
+            Self::parse_hot_reload_apply_response(&body)
+        };
         self.hot_reload
-            .apply_code_changes_checked(session_id, updated_sources, None, &is_running)
+            .apply_code_changes_checked_with_line_updates(
+                session_id,
+                updated_sources,
+                None,
+                &is_active,
+                &apply_deltas,
+            )
     }
 
     pub(crate) fn take_memory_snapshot(&self, session_id: u64) -> MemorySnapshotSummary {
@@ -824,16 +999,18 @@ fn prepare_hot_reload_launch(
     hot_reload: &HotReloadSession,
     request: &DebugLaunchRequest,
     session_id: u64,
-) -> Option<Vec<DebugEnvVar>> {
+) -> bool {
     if !request.hot_reload_enabled {
-        return None;
+        return false;
     }
-    let dir = resolver::resolve_hot_reload_dir(
+    let Some(dir) = resolver::resolve_hot_reload_dir(
         request.bundled_hot_reload_dir.as_deref().map(Path::new),
-    )?;
+    ) else {
+        return false;
+    };
     let assembly = Path::new(&request.program_path);
     if !assembly.is_file() {
-        return None;
+        return false;
     }
     // Taken now, before the user can edit anything, in case the project cannot
     // be evaluated.
@@ -860,10 +1037,10 @@ fn prepare_hot_reload_launch(
         }])
     };
     match hot_reload.prepare_launch_modules(session_id, &dir, load) {
-        Ok(env) => Some(env),
+        Ok(()) => true,
         Err(_) => {
             hot_reload.cleanup_session(session_id);
-            None
+            false
         }
     }
 }
@@ -1009,9 +1186,13 @@ impl DebugEventSink {
         }
         let session_id = snapshot.session_id;
         let stop_generation = snapshot.stop_generation;
-        let now = now_ms();
-        let perf_elapsed = lock(&self.perftip_tracker).on_stopped(session_id, now);
-        let elapsed_ms = perf_elapsed.or(snapshot.elapsed_since_resume_ms);
+        let elapsed_ms = snapshot.elapsed_since_resume_ms;
+        if let Some(elapsed) = elapsed_ms {
+            let _ = lock(&self.perftip_tracker)
+                .on_stopped_with_elapsed(session_id, elapsed);
+        } else {
+            let _ = lock(&self.perftip_tracker).on_stopped(session_id, now_ms());
+        }
         self.telemetry.set_paused(session_id, true);
 
         let reason = snapshot.stop_reason.unwrap_or(DebugStopReason::Other);
@@ -1303,6 +1484,7 @@ impl DebugEventSink {
 
     fn on_module(&self, session: &DebugSession, event: DapModuleEvent) {
         let session_id = session.session_id();
+        self.hot_reload.record_module_event(session_id, &event);
         let message = match &event.module {
             Some(module) => {
                 let path = module
@@ -1436,6 +1618,7 @@ impl DebugEventSink {
         self.virtual_variables.clear_session(session_id);
         self.change_tracker.end_session(session_id);
         self.stop_cache.end_session(session_id);
+        self.hot_reload.cleanup_session(session_id);
         lock(&self.telemetry_pids).remove(&session_id);
     }
 
@@ -1629,6 +1812,7 @@ mod stop_inspection_tests {
         frame_id: i64,
         x_value: String,
         hold_variables: bool,
+        supports_mink_hot_reload: bool,
     }
 
     struct MockDapServer {
@@ -1650,6 +1834,7 @@ mod stop_inspection_tests {
                 frame_id: 100,
                 x_value: "100".to_string(),
                 hold_variables: false,
+                supports_mink_hot_reload: false,
             }));
             let requests = Arc::new(Mutex::new(Vec::new()));
             let pending_variables = Arc::new(Mutex::new(None));
@@ -1669,6 +1854,10 @@ mod stop_inspection_tests {
                     let command = request["command"].as_str().unwrap_or("");
                     match command {
                         "initialize" => {
+                            let supports_mink_hot_reload = model_thread
+                                .lock()
+                                .unwrap()
+                                .supports_mink_hot_reload;
                             let caps = json!({
                                 "supportsConfigurationDoneRequest": true,
                                 "supportsFunctionBreakpoints": true,
@@ -1676,6 +1865,7 @@ mod stop_inspection_tests {
                                 "supportsExceptionInfoRequest": true,
                                 "supportsSetVariable": true,
                                 "supportsEvaluateForHovers": true,
+                                "supportsMinkHotReload": supports_mink_hot_reload,
                             });
                             write_frame(&writer_thread, &response(&request, json!({"capabilities": caps})));
                             write_frame(
@@ -1911,6 +2101,59 @@ mod stop_inspection_tests {
             thread::sleep(Duration::from_millis(5));
         }
         assert!(predicate(), "timed out waiting for condition");
+    }
+
+    #[test]
+    fn timeline_stop_elapsed_matches_session_snapshot_duration() {
+        let _guard = test_lock();
+        let (server, client) = MockDapServer::spawn("");
+        let (state, session_id) = start_state(&server, client);
+        let session = state.sessions.get_session(session_id).unwrap();
+        // Force the tracker's separate wall clock far out of sync with the
+        // session's monotonic elapsed clock; the timeline must still use the
+        // duration reported by the session snapshot.
+        lock(&state.perftip_tracker).on_resumed(
+            session_id,
+            crate::debug::history::now_ms().saturating_sub(60_000),
+        );
+        server.emit_stopped(1);
+        let snapshot = session
+            .wait_for_snapshot(
+                |snapshot| snapshot.stage == DebugSessionStage::Paused,
+                Duration::from_secs(3),
+            )
+            .expect("session did not pause");
+        wait_until(Duration::from_secs(3), || {
+            lock(&state.timeline_store)
+                .query(session_id, None, None, None)
+                .events
+                .iter()
+                .any(|event| event.stop_generation == Some(snapshot.stop_generation))
+        });
+        let timeline = lock(&state.timeline_store).query(session_id, None, None, None);
+        let stop_event = timeline
+            .events
+            .iter()
+            .find(|event| event.stop_generation == Some(snapshot.stop_generation))
+            .expect("stop timeline event");
+        assert_eq!(
+            stop_event.elapsed_ms, snapshot.elapsed_since_resume_ms,
+            "timeline duration must match the session snapshot/PerfTip"
+        );
+        assert_eq!(
+            lock(&state.perftip_tracker).last_elapsed_ms(session_id),
+            snapshot.elapsed_since_resume_ms,
+            "PerfTip tracker duration must match the session snapshot"
+        );
+        wait_until(Duration::from_secs(3), || {
+            !lock(&state.history_store).list_snapshots(session_id).is_empty()
+        });
+        let snapshots = lock(&state.history_store).list_snapshots(session_id);
+        assert_eq!(
+            snapshots[0].elapsed_ms, snapshot.elapsed_since_resume_ms,
+            "historical stop duration must match the session snapshot"
+        );
+        drop(state);
     }
 
     #[test]
@@ -2364,28 +2607,194 @@ mod stop_inspection_tests {
         );
     }
     #[test]
-    fn hot_reload_refuses_paused_session_before_hook_io() {
+    fn hot_reload_adapter_command_timeout_maps_to_unknown() {
+        let timeout = DebugState::hot_reload_transport_error(DapError::RequestFailed {
+            command: "minkApplyDeltas".to_string(),
+            message: "Command execution timed out.".to_string(),
+        });
+        assert!(
+            matches!(timeout, HotReloadTransportError::Unknown(ref detail) if detail.contains("Command execution timed out.")),
+            "{timeout:?}"
+        );
+        let rejected = DebugState::hot_reload_transport_error(DapError::RequestFailed {
+            command: "minkApplyDeltas".to_string(),
+            message: "bad arguments".to_string(),
+        });
+        assert_eq!(
+            rejected,
+            HotReloadTransportError::Rejected("bad arguments".to_string())
+        );
+    }
+
+    #[test]
+    fn hot_reload_apply_response_parses_resumed_and_message() {
+        let missing = json!({
+            "codeApplied": true,
+            "symbolsApplied": true,
+            "handlersRun": true,
+        });
+        let parsed = DebugState::parse_hot_reload_apply_response(&missing).unwrap();
+        assert!(parsed.resumed);
+        assert!(parsed.message.is_none());
+
+        let stopped = json!({
+            "codeApplied": true,
+            "symbolsApplied": true,
+            "handlersRun": true,
+            "resumed": false,
+            "message": "the application could not be resumed (0x80004005)",
+        });
+        let parsed = DebugState::parse_hot_reload_apply_response(&stopped).unwrap();
+        assert!(!parsed.resumed);
+        assert_eq!(
+            parsed.message.as_deref(),
+            Some("the application could not be resumed (0x80004005)")
+        );
+
+        let invalid = json!({
+            "codeApplied": true,
+            "symbolsApplied": true,
+            "handlersRun": true,
+            "resumed": "no",
+        });
+        assert!(matches!(
+            DebugState::parse_hot_reload_apply_response(&invalid),
+            Err(HotReloadTransportError::Unknown(_))
+        ));
+
+        let rejected = json!({
+            "codeApplied": false,
+            "symbolsApplied": false,
+            "handlersRun": false,
+            "message": "the module is not loaded with symbols",
+        });
+        assert_eq!(
+            DebugState::parse_hot_reload_apply_response(&rejected).unwrap_err(),
+            HotReloadTransportError::Rejected("the module is not loaded with symbols".to_string())
+        );
+    }
+
+    #[test]
+    fn hot_reload_paused_refresh_refetches_stack_and_variables_and_emits_session_update() {
         let _guard = test_lock();
         let (server, client) = MockDapServer::spawn("");
+        let (state, session_id) = start_state(&server, client);
+        server.emit_stopped(1);
+        let session = state.sessions.get_session(session_id).unwrap();
+        assert!(
+            session
+                .wait_for_snapshot(
+                    |snapshot| snapshot.stage == DebugSessionStage::Paused,
+                    Duration::from_secs(3)
+                )
+                .is_some(),
+            "session did not pause"
+        );
+        wait_until(Duration::from_secs(3), || {
+            lock(&state.history_store).list_snapshots(session_id).len() == 1
+        });
+        let baseline_full_stacks = server.full_stack_trace_count();
+        let baseline_variables = server.count("variables");
+        let paused = session.snapshot();
+        let old_stop_generation = paused.stop_generation;
+        let thread_id = paused.active_thread_id.expect("active thread");
+        assert_eq!(paused.active_frame_id, Some(100));
+
+        {
+            let mut model = server.model.lock().unwrap();
+            model.x_value = "200".to_string();
+            model.frame_id = 200;
+        }
+        let updates = Arc::new(Mutex::new(Vec::<DebugSessionSnapshot>::new()));
+        let capture = Arc::clone(&updates);
+        let subscription = subscribe(move |event| {
+            if let Event::DebugSessionUpdated(snapshot) = event
+                && snapshot.session_id == session_id
+            {
+                capture.lock().unwrap().push(snapshot.clone());
+            }
+        });
+
+        let refreshed = state
+            .refresh_paused_stop_after_hot_reload(session_id)
+            .expect("paused session should refresh");
+        assert_eq!(refreshed.stage, DebugSessionStage::Paused);
+        assert_eq!(refreshed.stop_generation, old_stop_generation + 1);
+        assert_eq!(refreshed.active_thread_id, Some(thread_id));
+        assert_eq!(refreshed.active_frame_id, Some(200));
+        wait_until(Duration::from_secs(2), || {
+            updates
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|snapshot| snapshot.stop_generation == old_stop_generation + 1)
+        });
+        assert_eq!(server.full_stack_trace_count(), baseline_full_stacks + 1);
+        assert_eq!(server.count("variables"), baseline_variables + 1);
+
+        // The UI's post-refresh reads reuse the freshly fetched raw stack and
+        // variables for the new stop generation without another adapter request.
+        let inspector = SessionDapInspector::new(Arc::clone(&session));
+        let frames = state
+            .stop_cache
+            .fetch_call_stack(
+                session_id,
+                refreshed.stop_generation,
+                thread_id,
+                Path::new(&state.workspace_path),
+                true,
+                false,
+                &inspector,
+            )
+            .expect("fresh call stack");
+        assert_eq!(frames[0].frame_id, 200);
+        let variables = state
+            .stop_cache
+            .load_variables(
+                session_id,
+                refreshed.stop_generation,
+                thread_id,
+                200,
+                refreshed.current_file.as_deref(),
+                refreshed.current_line.unwrap_or(0),
+                None,
+                &state.change_tracker,
+                &inspector,
+            )
+            .expect("fresh variables");
+        assert_eq!(variables.locals[0].value, "200");
+        assert_eq!(server.full_stack_trace_count(), baseline_full_stacks + 1);
+        assert_eq!(server.count("variables"), baseline_variables + 1);
+        unsubscribe(subscription);
+        drop(state);
+    }
+
+    #[test]
+    fn hot_reload_paused_session_reaches_apply_validation_without_resume() {
+        let _guard = test_lock();
+        let (server, client) = MockDapServer::spawn("");
+        server.model.lock().unwrap().supports_mink_hot_reload = true;
         let (state, session_id) = start_state(&server, client);
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|duration| duration.as_nanos())
             .unwrap_or(0);
         let root = std::env::temp_dir().join(format!(
-            "mink-hr-paused-{}-{nanos}",
+            "mink-hr-paused-apply-{}-{nanos}",
             std::process::id()
         ));
         let hot_reload_dir = root.join("hot-reload");
         fs::create_dir_all(&hot_reload_dir).unwrap();
-        fs::write(hot_reload_dir.join("MinkHotReloadHook.dll"), b"hook").unwrap();
         fs::write(hot_reload_dir.join("MinkHotReloadDelta.dll"), b"delta").unwrap();
         let baseline = root.join("App.dll");
-        fs::write(&baseline, b"dll").unwrap();
+        fs::write(&baseline, b"not a managed assembly").unwrap();
         let source = root.join("Program.cs");
-        fs::write(&source, "class Program {}\n").unwrap();
-        let source_string = source.to_string_lossy().into_owned();
-        let env = state
+        fs::write(&source, "class Program { static void Main() {} }\n").unwrap();
+        let source_string = fs::canonicalize(&source)
+            .unwrap_or(source)
+            .to_string_lossy()
+            .into_owned();
+        state
             .hot_reload
             .prepare_launch_environment(
                 session_id,
@@ -2393,17 +2802,44 @@ mod stop_inspection_tests {
                 &baseline,
                 vec![HotReloadSourceFile::new(
                     source_string.clone(),
-                    "class Program {}\n",
+                    "class Program { static void Main() {} }\n",
                 )],
             )
             .expect("prepare hot reload session");
-        let socket_path = PathBuf::from(
-            env.iter()
-                .find(|variable| variable.key == "MINK_HOT_RELOAD_SOCKET")
-                .expect("hot reload socket env")
-                .value
-                .clone(),
+        server.emit_stopped(1);
+        let session = state.sessions.get_session(session_id).unwrap();
+        assert!(
+            session
+                .wait_for_snapshot(
+                    |snapshot| snapshot.stage == DebugSessionStage::Paused,
+                    Duration::from_secs(3)
+                )
+                .is_some(),
+            "session did not pause"
         );
+        let result = state.apply_hot_reload(
+            session_id,
+            vec![DebugEnvVar {
+                key: source_string,
+                value: "class Program { static void Main() { } }\n".to_string(),
+            }],
+        );
+        assert_eq!(result.outcome, HotReloadApplyOutcome::Rejected);
+        assert_ne!(result.outcome, HotReloadApplyOutcome::RunningRequired);
+        assert!(result
+            .summary
+            .to_lowercase()
+            .contains("module version id"), "{}", result.summary);
+        state.hot_reload.cleanup_session(session_id);
+        drop(state);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn hot_reload_paused_session_reports_unsupported_adapter_without_io() {
+        let _guard = test_lock();
+        let (server, client) = MockDapServer::spawn("");
+        let (state, session_id) = start_state(&server, client);
         let events = Arc::new(Mutex::new(Vec::<Event>::new()));
         let captured = Arc::clone(&events);
         let subscription = subscribe(move |event| {
@@ -2416,7 +2852,6 @@ mod stop_inspection_tests {
                     .push(event.clone());
             }
         });
-
         server.emit_stopped(1);
         let session = state.sessions.get_session(session_id).unwrap();
         assert!(
@@ -2428,31 +2863,28 @@ mod stop_inspection_tests {
                 .is_some(),
             "session did not pause"
         );
+        assert!(!session.snapshot().hot_reload_supported);
         for _ in 0..3 {
             let started = Instant::now();
             let result = state.apply_hot_reload(
                 session_id,
                 vec![DebugEnvVar {
-                    key: source_string.clone(),
+                    key: "/tmp/Program.cs".to_string(),
                     value: "class Program { static void Main() {} }\n".to_string(),
                 }],
             );
             assert!(
                 started.elapsed() < Duration::from_millis(100),
-                "paused Hot Reload waited for hook IO: {:?}",
+                "paused Hot Reload waited for IO: {:?}",
                 started.elapsed()
             );
-            assert_eq!(result.outcome, HotReloadApplyOutcome::RunningRequired);
+            assert_eq!(result.outcome, HotReloadApplyOutcome::Rejected);
             assert!(!result.applied);
-            assert_eq!(result.applied_file_count, 0);
-            assert!(!result.requires_rebuild_and_restart);
-            assert!(result.error_message.is_none());
-            assert!(result.summary.to_lowercase().contains("paused"));
-            assert!(result.summary.contains("resume"));
+            assert!(result.requires_rebuild_and_restart);
             assert!(result
-                .summary
-                .to_lowercase()
-                .contains("no update was applied or queued"));
+                .error_message
+                .as_deref()
+                .is_some_and(|message| message.contains("supportsMinkHotReload")));
         }
         wait_until(Duration::from_secs(2), || {
             events.lock().unwrap().len() >= 3
@@ -2467,55 +2899,9 @@ mod stop_inspection_tests {
         assert!(timeline
             .events
             .iter()
-            .all(|event| event.title == "Hot Reload requires running"));
-
-        // Explicit retry after resume passes the running gate; with the
-        // prepared entry removed, it reports not-prepared rather than blocked.
-        assert!(state.sessions.continue_session(session_id).unwrap());
-        assert!(
-            session
-                .wait_for_snapshot(
-                    |snapshot| snapshot.stage == DebugSessionStage::Running,
-                    Duration::from_secs(2)
-                )
-                .is_some(),
-            "session did not resume"
-        );
-        state.hot_reload.cleanup_session(session_id);
-        let retry = state.apply_hot_reload(
-            session_id,
-            vec![DebugEnvVar {
-                key: source_string.clone(),
-                value: "class Program { static void Main() {} }\n".to_string(),
-            }],
-        );
-        assert_eq!(retry.outcome, HotReloadApplyOutcome::Rejected);
-        assert_ne!(retry.outcome, HotReloadApplyOutcome::RunningRequired);
-
-        // Re-pause refuses again with the running-required outcome.
-        server.emit_stopped(1);
-        assert!(
-            session
-                .wait_for_snapshot(
-                    |snapshot| snapshot.stage == DebugSessionStage::Paused,
-                    Duration::from_secs(3)
-                )
-                .is_some(),
-            "session did not re-pause"
-        );
-        let re_paused = state.apply_hot_reload(
-            session_id,
-            vec![DebugEnvVar {
-                key: source_string,
-                value: "class Program { static void Main() {} }\n".to_string(),
-            }],
-        );
-        assert_eq!(re_paused.outcome, HotReloadApplyOutcome::RunningRequired);
-        assert!(!re_paused.applied);
+            .all(|event| event.title == "Hot Reload requires rebuild"));
         unsubscribe(subscription);
-        let _ = socket_path;
         drop(state);
-        let _ = fs::remove_dir_all(&root);
     }
 
     struct TestWebHost {

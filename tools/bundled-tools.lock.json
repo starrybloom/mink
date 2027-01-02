@@ -153,8 +153,9 @@
       "archive_layout": "directory-bundle",
       "assets": {
         "macos-arm64": {
-          "url": "https://github.com/Samsung/netcoredbg/releases/download/3.2.0-1092/netcoredbg-osx-arm64.zip",
-          "sha256": "f4fa33b3ff874910cc184b4bb3b9c56d0abdf5c6521cee0b144d7c6e4a6e59ea"
+          "url": "https://github.com/starrybloom/mink/releases/download/netcoredbg-3.2.0-1092-mink.2/netcoredbg-osx-arm64.zip",
+          "sha256": "6526d07063faaf6fcb37dbe67902945a02ce1f42229b12db58afd763d373aff8",
+          "patch": "mink.2"
         },
         "linux-arm64": {
           "url": "https://github.com/Samsung/netcoredbg/releases/download/3.2.0-1092/netcoredbg-linux-arm64.tar.gz",

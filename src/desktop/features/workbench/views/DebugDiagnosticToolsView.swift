@@ -624,16 +624,19 @@ public struct DebugDiagnosticToolsView: View {
                 .foregroundStyle(MinkPalette.ink.color)
                 .fixedSize()
 
+            // An ended session has no samples to record.
+            let isRecording = controller.isTelemetryRecording
+                && controller.activeSession?.stage.isTerminal != true
             Button {
                 controller.toggleTelemetryRecording()
             } label: {
                 HStack(spacing: 4) {
                     MinkIcon(
-                        controller.isTelemetryRecording ? .pause : .play,
+                        isRecording ? .pause : .play,
                         size: 11,
-                        tint: controller.isTelemetryRecording ? MinkPalette.warn.color : MinkPalette.pass.color
+                        tint: isRecording ? MinkPalette.warn.color : MinkPalette.pass.color
                     )
-                    Text(controller.isTelemetryRecording ? "Pause Recording" : "Resume Recording")
+                    Text(isRecording ? "Pause Recording" : "Resume Recording")
                         .font(MinkTypography.font(for: .badge))
                         .foregroundStyle(MinkPalette.ink.color)
                 }
@@ -658,7 +661,7 @@ public struct DebugDiagnosticToolsView: View {
             if let range = controller.selectedTimeRangeMs {
                 HStack(spacing: 6) {
                     Text(
-                        "\(DiagnosticFormatting.formatTimelineTime(range.lowerBound))–\(DiagnosticFormatting.formatTimelineTime(range.upperBound)) · \(range.upperBound - range.lowerBound) ms"
+                        verbatim: "\(DiagnosticFormatting.formatTimelineTime(range.lowerBound))–\(DiagnosticFormatting.formatTimelineTime(range.upperBound)) · \(range.upperBound - range.lowerBound) ms"
                     )
                     .font(MinkTypography.font(size: 11, weight: .medium, family: .monospaced))
                     .foregroundStyle(DiagnosticContrastStyle.chipText(isSelected: true))
@@ -1080,7 +1083,7 @@ public struct DebugDiagnosticToolsView: View {
                 // A narrow panel keeps the interval and shortens the sentence (#996).
                 ViewThatFits(in: .horizontal) {
                     Text(full).fixedSize()
-                    Text("Scoped to \(range.upperBound - range.lowerBound) ms")
+                    Text(verbatim: "Scoped to \(range.upperBound - range.lowerBound) ms")
                 }
                     .help(full)
                     .accessibilityLabel(full)
@@ -1322,7 +1325,7 @@ public struct DebugDiagnosticToolsView: View {
                         "\(DiagnosticFormatting.formatTimelineTime(event.relativeMs)) (\(DiagnosticFormatting.formatWallClock(event.timestampMs)))"
                     )
                     if let elapsed = event.elapsedMs {
-                        selectedEventField("Elapsed", "≤ \(elapsed) ms wall-clock")
+                        selectedEventField("Elapsed", "\(DebugGutterOverlayHelpers.perfTipBoundText(elapsed)) wall-clock")
                     }
                     selectedEventField("Category", event.category.displayName)
                     if let thread = controller.selectedTimelineEventThread {
@@ -1391,7 +1394,7 @@ public struct DebugDiagnosticToolsView: View {
                 .foregroundStyle(isSelected ? DiagnosticContrastStyle.secondaryText(isSelected: true) : MinkPalette.gutter.color)
                 .frame(width: 68, alignment: .leading)
 
-            Text(event.elapsedMs.map { "≤ \($0) ms" } ?? "—")
+            Text(verbatim: event.elapsedMs.map(DebugGutterOverlayHelpers.perfTipBoundText) ?? "—")
                 .font(MinkTypography.font(size: 11, weight: .medium, family: .monospaced))
                 .foregroundStyle(isSelected ? DiagnosticContrastStyle.primaryText(isSelected: true) : MinkPalette.pausedBadge.color)
                 .lineLimit(1)
@@ -1430,16 +1433,18 @@ public struct DebugDiagnosticToolsView: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .help(event.title)
-                let isMissingSnapshot = controller.isMissingHistoricalSnapshot(event)
-                if !event.detail.isEmpty || isMissingSnapshot {
+                let snapshotNotice = controller.missingSnapshotNotice(for: event)
+                if !event.detail.isEmpty || snapshotNotice != nil {
                     HStack(spacing: 0) {
                         Text(event.detail)
                             .lineLimit(1)
                             .truncationMode(.tail)
                         // Keeps its width so the detail truncates first.
-                        if isMissingSnapshot {
-                            Text(event.detail.isEmpty ? "No snapshot available" : " · No snapshot available")
-                                .fixedSize()
+                        if let snapshotNotice {
+                            Text(event.detail.isEmpty ? snapshotNotice : " · \(snapshotNotice)")
+                                .lineLimit(1)
+                                .layoutPriority(1)
+                                .help(snapshotNotice)
                         }
                     }
                     .font(MinkTypography.font(size: 11, weight: .regular, family: .monospaced))

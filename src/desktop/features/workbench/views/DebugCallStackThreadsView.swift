@@ -635,7 +635,7 @@ public struct DebugCallStackView: View {
 
         Button("Insert Breakpoint") {
             if let file = frame.sourceFile, let line = frame.sourceLine {
-                controller.toggleSourceBreakpoint(filePath: file, line: line)
+                controller.toggleSourceBreakpoint(filePath: file, line: line, isEditorLine: false)
             }
         }
         // Hints only: the app menu owns F9 and Control-F10.
@@ -795,6 +795,9 @@ public struct DebugThreadsView: View {
         .background(MinkPalette.bar.color)
     }
 
+    /// Holds the marker and a ten-digit thread ID on one line (#966).
+    static let threadIDColumnWidth: CGFloat = 116
+
     private var columnHeader: some View {
         HStack(spacing: 0) {
             Text("ID")
@@ -802,7 +805,7 @@ public struct DebugThreadsView: View {
                 .foregroundStyle(MinkPalette.sub.color)
                 .padding(.leading, 28)
                 .padding(.trailing, 8)
-                .frame(width: 84, alignment: .leading)
+                .frame(width: Self.threadIDColumnWidth, alignment: .leading)
 
             headerDivider
 
@@ -852,7 +855,8 @@ public struct DebugThreadsView: View {
                         .accessibilityHidden(true)
                 }
 
-                Text("\(thread.id)")
+                Text(verbatim: String(thread.id))
+                    .lineLimit(1)
                     .font(MinkTypography.font(
                         size: 12,
                         weight: isActiveThread ? .semibold : .regular,
@@ -861,7 +865,7 @@ public struct DebugThreadsView: View {
                     .foregroundStyle(isSelected ? MinkPalette.onSelected.color : MinkPalette.ink.color)
             }
             .padding(.horizontal, 8)
-            .frame(width: 84, alignment: .leading)
+            .frame(width: Self.threadIDColumnWidth, alignment: .leading)
 
             Text(thread.name.isEmpty ? "Thread \(thread.id)" : thread.name)
                 .font(MinkTypography.font(

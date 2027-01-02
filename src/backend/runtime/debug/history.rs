@@ -73,6 +73,16 @@ impl PerfTipTracker {
         Some(elapsed)
     }
 
+    /// Stops active execution timing using the duration already measured by
+    /// the session snapshot, so the PerfTip/timeline share one clock (#1047).
+    pub fn on_stopped_with_elapsed(&mut self, session_id: u64, elapsed_ms: u64) -> Option<u64> {
+        let clock = self.sessions.get_mut(&session_id)?;
+        clock.running_since_ms.take()?;
+        clock.last_elapsed_ms = Some(elapsed_ms);
+        clock.total_active_ms = clock.total_active_ms.saturating_add(elapsed_ms);
+        Some(elapsed_ms)
+    }
+
     /// Last completed active execution duration, or `None` while running or
     /// before the first stop.
     pub fn last_elapsed_ms(&self, session_id: u64) -> Option<u64> {
