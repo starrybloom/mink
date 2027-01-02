@@ -306,3 +306,15 @@ fn historical_snapshots_carry_collapsed_frame_count() {
     assert_eq!(selected.frames[1].collapsed_frame_count, 4);
     assert!(selected.frames[1].frame_id < 0);
 }
+
+
+#[test]
+fn perf_tip_tracker_can_record_session_measured_elapsed() {
+    let mut tracker = PerfTipTracker::new();
+    tracker.on_resumed(1, 1000);
+    assert_eq!(tracker.on_stopped_with_elapsed(1, 31), Some(31));
+    assert_eq!(tracker.last_elapsed_ms(1), Some(31));
+    assert_eq!(tracker.total_active_ms(1), 31);
+    assert!(!tracker.is_running(1));
+    assert_eq!(tracker.on_stopped_with_elapsed(1, 32), None);
+}
