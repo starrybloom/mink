@@ -62,6 +62,8 @@ public struct DebugPinnedDataTipCardView: View {
     public let viewportSize: CGSize?
     public let baseOrigin: CGPoint?
     public let overlaySize: CGSize
+    /// Where the host drew the card, relative to `baseOrigin`, if it moved it.
+    public let drawnOffset: CGPoint?
 
     @State private var liveDragOffset: CGSize = .zero
     @State private var isChildrenExpanded = false
@@ -76,8 +78,10 @@ public struct DebugPinnedDataTipCardView: View {
         onCopy: ((String) -> Void)? = nil,
         viewportSize: CGSize? = nil,
         baseOrigin: CGPoint? = nil,
-        overlaySize: CGSize? = nil
+        overlaySize: CGSize? = nil,
+        drawnOffset: CGPoint? = nil
     ) {
+        self.drawnOffset = drawnOffset
         self.controller = controller
         self.record = record
         self.onCopy = onCopy
@@ -507,7 +511,7 @@ public struct DebugPinnedDataTipCardView: View {
     }
 
     private var dragStartOffset: CGPoint {
-        clampedOffset(savedOffset) ?? savedOffset
+        drawnOffset ?? clampedOffset(savedOffset) ?? savedOffset
     }
 
     private var dragGesture: some Gesture {

@@ -2358,6 +2358,64 @@ struct DebugPinnedDataTipReloadTests {
         #expect(shownText().contains("first-order"))
     }
 }
+
+@Suite(.serialized)
+@MainActor
+struct DebugPinnedDataTipStackingTests {
+    @Test("Pinned DataTip cards on the same or nearby lines do not cover each other (#1087)",
+          arguments: [(UInt32(8), UInt32(8)), (8, 12), (24, 24)])
+    func pinnedCardsDoNotOverlap(first: UInt32, second: UInt32) throws {
+        _ = NSApplication.shared
+        let file = "/workspace/Program.cs"
+        let backend = MockDebugBackend()
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/workspace")
+        defer { controller.detachBackend() }
+        controller.pinDataTip(filePath: file, line: first, expression: "subtotal")
+        controller.pinDataTip(filePath: file, line: second, expression: "tax")
+        try #require(controller.pinnedDataTips.count == 2)
+
+        // Line 24 sits at the bottom of the viewport, so its cards can only stack upwards.
+        let helper = AccessibilityAuditHelper(
+            rootView: DebugEditorOverlayHostView(
+                controller: controller, filePath: file,
+                lineYPosition: { CGFloat($0 - 1) * 21 }, showModalSheets: false
+            ),
+            size: CGSize(width: 800, height: 520)
+        )
+        defer {
+            helper.window.close()
+            AccessibilityAuditHelper.drainMainRunLoopStop()
+        }
+        for _ in 0..<5 {
+            AccessibilityAuditHelper.drainMainRunLoopStop()
+            helper.hostingView.layoutSubtreeIfNeeded()
+        }
+        let elements = helper.snapshotElements()
+        let frames = try controller.pinnedDataTips.map { tip in
+            try #require(elements.first { $0.identifier == "debug.pinnedTip.card.\(tip.id)" }).frame
+        }
+        #expect(!frames[0].intersects(frames[1]), "\(frames)")
+        let window = helper.window.frame
+        #expect(window.contains(frames[0]) && window.contains(frames[1]), "\(frames) in \(window)")
+    }
+
+    @Test("A dragged card keeps its place and a new pin stacks clear of it (#1087)")
+    func draggedCardIsAnObstacle() {
+        typealias Card = DebugEditorOverlayHostLayout.PinnedDataTipCard
+        let anchor = CGPoint(x: 400, y: 100)
+        let viewport = CGSize(width: 800, height: 600)
+        func origins(_ cards: [Card]) -> [String: CGPoint] {
+            DebugEditorOverlayHostLayout.pinnedDataTipOrigins(cards, width: 292, viewportSize: viewport)
+        }
+        let dragged = Card(id: "a", anchor: anchor, height: 96, savedOffset: CGPoint(x: -10, y: 20))
+        let placed = origins([dragged, Card(id: "b", anchor: anchor, height: 96)])
+        #expect(placed["a"] == CGPoint(x: 390, y: 120))
+        #expect(placed["b"] == CGPoint(x: 400, y: 222))
+        // With nothing in the way a card stays on its line.
+        #expect(origins([Card(id: "b", anchor: anchor, height: 96)])["b"] == anchor)
+    }
+}
 }
 
 @Suite("Debug controller lifecycle, toolbar and sessions (#116, #117, #126)")
