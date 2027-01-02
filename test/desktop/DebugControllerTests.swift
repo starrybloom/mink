@@ -7155,6 +7155,18 @@ struct DebugSessionCacheTests {
         #expect(controller.selectedFrameID == 3)
         #expect(controller.shownCallerFrame?.sourceLine == 15)
         #expect(opened == [15])
+        // The Call Stack folds the library frame as the live stop does (#1130),
+        // and Show External Code still lists it.
+        func rows(showExternalCode: Bool) -> String {
+            DebugCallStackSupport.frameCountSummary(
+                DebugCallStackSupport.buildDisplayItems(
+                    frames: controller.callStack,
+                    activeFrame: controller.callStackMarkedFrame,
+                    selectedCallerFrame: controller.selectedCallerFrame,
+                    showExternalCode: showExternalCode))
+        }
+        #expect(rows(showExternalCode: false) == "1 frame · 1 external hidden")
+        #expect(rows(showExternalCode: true) == "2 frames")
     }
 
     @Test("A new session reads as recording and one press pauses it (#1009)")
