@@ -1,0 +1,15 @@
+diff --git a/src/debugger/managedcallback.cpp b/src/debugger/managedcallback.cpp
+index 04f8393..aa3609a 100644
+--- a/src/debugger/managedcallback.cpp
++++ b/src/debugger/managedcallback.cpp
+@@ -366,7 +366,9 @@ HRESULT STDMETHODCALLTYPE ManagedCallback::LogMessage(ICorDebugAppDomain *pAppDo
+ 
+     DWORD threadId = 0;
+     pThread->GetID(&threadId);
+-    m_debugger.pProtocol->EmitOutputEvent(OutputStdOut, to_utf8(pMessage), src, threadId);
++    // Debugger.Log carries Debug and Trace messages: keep them apart from the
++    // application's standard output (starrybloom/mink#1056).
++    m_debugger.pProtocol->EmitOutputEvent(OutputConsole, to_utf8(pMessage), src, threadId);
+     return m_sharedCallbacksQueue->ContinueAppDomain(pAppDomain);
+ }
+ 
