@@ -478,7 +478,8 @@ public final class DebugController {
         guard let file, !file.isEmpty else { return nil }
         let name = URL(fileURLWithPath: file).lastPathComponent
         guard let line, line > 0 else { return name }
-        return "\(name):\(line)"
+        // The same line as the editor marker (#1112).
+        return "\(name):\(editorLine(line, in: file))"
     }
 
     private var selectedFrame: DebugStackFrame? {

@@ -7081,6 +7081,8 @@ struct DebugSessionCacheTests {
 
         buffer = "\n\n" + buffer
         #expect(controller.shownExecutionFrame?.sourceLine == 30)
+        // The status strip names the marker's line (#1112).
+        #expect(controller.pausedLocation == "OrderService.cs:30")
         // The debugger's own line is untouched: Autos and requests still use it.
         #expect(controller.activeExecutionFrame?.sourceLine == 28)
         opened.removeAll()
