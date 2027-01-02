@@ -1262,6 +1262,31 @@ impl WorkspaceTools {
         }
     }
 
+    /// Resumes the frame's thread until execution returns to the selected caller frame.
+    pub fn debug_run_to_frame(&self, session_id: u64, frame_id: i64) -> DebugStartResult {
+        let state = lock(&self.inner).debug.clone();
+        match state.sessions.run_to_frame(session_id, frame_id) {
+            Ok(true) => DebugStartResult {
+                started: true,
+                session_id: Some(session_id),
+                error_state: None,
+                message: "Running to cursor location.".to_string(),
+            },
+            Ok(false) => DebugStartResult {
+                started: false,
+                session_id: Some(session_id),
+                error_state: Some("not-paused".to_string()),
+                message: "Run to cursor requires a paused debug session.".to_string(),
+            },
+            Err(message) => DebugStartResult {
+                started: false,
+                session_id: Some(session_id),
+                error_state: Some("failed".to_string()),
+                message,
+            },
+        }
+    }
+
     /// Lists all debug sessions owned by this workspace.
     pub fn debug_list_sessions(&self) -> Vec<DebugSessionSnapshot> {
         lock(&self.inner)
