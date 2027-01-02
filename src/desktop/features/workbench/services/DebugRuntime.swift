@@ -56,6 +56,8 @@ public protocol DebugBackend: AnyObject, Sendable {
         justMyCode: Bool,
         showExternalCode: Bool
     ) -> [DebugStackFrame]
+    /// The line of `bufferText` showing `line` of the running code (#1090).
+    func editorLine(sessionID: UInt64, sourceFile: String, line: UInt32, bufferText: String) -> UInt32
     func getVariables(
         sessionID: UInt64,
         stopGeneration: UInt64,
@@ -197,6 +199,10 @@ public protocol DebugBackend: AnyObject, Sendable {
 }
 
 public extension DebugBackend {
+    func editorLine(sessionID: UInt64, sourceFile: String, line: UInt32, bufferText: String) -> UInt32 {
+        line
+    }
+
     var callExecutor: any DebugCallExecutor { InlineDebugCallExecutor() }
 
     /// Queries timeline events together with the retained-window eviction
@@ -509,6 +515,10 @@ public final class LiveDebugBackend: DebugBackend, @unchecked Sendable {
 
     public func upsertSourceBreakpoint(_ spec: SourceBreakpointSpec, bufferText: String?) -> BreakpointUpdateEvent {
         tools.debugUpsertSourceBreakpoint(spec: Self.convert(spec: spec), bufferText: bufferText)
+    }
+
+    public func editorLine(sessionID: UInt64, sourceFile: String, line: UInt32, bufferText: String) -> UInt32 {
+        tools.debugEditorLine(sessionId: sessionID, sourceFile: sourceFile, line: line, bufferText: bufferText)
     }
 
     public func upsertFunctionBreakpoint(_ spec: FunctionBreakpointSpec) -> BreakpointUpdateEvent {

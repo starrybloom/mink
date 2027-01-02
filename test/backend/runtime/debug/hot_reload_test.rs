@@ -1530,7 +1530,7 @@ class Program {
         session_id,
         vec![DebugEnvVar {
             key: source_string.clone(),
-            value: updated,
+            value: updated.clone(),
         }],
     );
     assert!(
@@ -1558,6 +1558,19 @@ class Program {
         stopped.current_line,
         Some(console_line + 1),
         "shifted breakpoint must hit the new line: {stopped:?}"
+    );
+
+    // Unapplied lines above the stop do not move the paused statement (#1090).
+    // The buffer the apply sent is what runs, not the older file on disk.
+    let stop_line = stopped.current_line.expect("stop line");
+    assert_eq!(
+        tools.debug_editor_line(
+            session_id,
+            source_string.clone(),
+            stop_line,
+            format!("\n\n{updated}"),
+        ),
+        stop_line + 2,
     );
     tools.debug_stop(session_id);
 }

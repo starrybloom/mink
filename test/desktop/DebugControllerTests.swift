@@ -65,6 +65,12 @@ private struct UnorderedDebugCallExecutor: DebugCallExecutor {
 }
 
 final class MockDebugBackend: DebugBackend, @unchecked Sendable {
+    /// Lines the buffer has gained above the paused statement (#1090).
+    nonisolated(unsafe) var editorLineOffset: UInt32 = 0
+    func editorLine(sessionID: UInt64, sourceFile: String, line: UInt32, bufferText: String) -> UInt32 {
+        bufferText.hasPrefix("\n") ? line + editorLineOffset : line
+    }
+
     final class Token: @unchecked Sendable {
         let id: UInt64
         init(id: UInt64) { self.id = id }
@@ -6789,6 +6795,30 @@ struct DebugSessionCacheTests {
         backend.emit(.sessionUpdated(makeSnapshot(sessionID: 1, stage: .running)))
         await settle()
         #expect(controller.statusNotice?.contains("Hot Reload applied") != true)
+    }
+
+    @Test("Unapplied lines above the stop move the marker with its statement (#1090)")
+    func executionMarkerFollowsUnsavedLines() async {
+        let backend = MockDebugBackend()
+        backend.editorLineOffset = 2
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        var buffer = "class A {}"
+        controller.sourceTextForFile = { _ in buffer }
+        var opened: [UInt32] = []
+        controller.onOpenLocation = { _, line, _ in opened.append(line) }
+        backend.setCallStack([makeFrame(threadID: 10, frameID: 800, sourceLine: 28)], forThread: 10)
+        backend.emit(.sessionUpdated(makeSnapshot(sessionID: 1, stage: .paused, activeFrameID: 800)))
+        await settle()
+        #expect(controller.shownExecutionFrame?.sourceLine == 28)
+
+        buffer = "\n\n" + buffer
+        #expect(controller.shownExecutionFrame?.sourceLine == 30)
+        // The debugger's own line is untouched: Autos and requests still use it.
+        #expect(controller.activeExecutionFrame?.sourceLine == 28)
+        opened.removeAll()
+        controller.showNextStatement()
+        #expect(opened == [30])
     }
 
     @Test("A new session reads as recording and one press pauses it (#1009)")

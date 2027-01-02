@@ -16,7 +16,7 @@ public enum DebugEditorOverlayHostLayout {
         guard controller.activePerfTipElapsedMs != nil else { return nil }
         let isPausedOrHistorical = controller.isHistoricalMode || controller.activeSession?.stage == .paused
         guard isPausedOrHistorical else { return nil }
-        guard let frame = controller.activeExecutionFrame,
+        guard let frame = controller.shownExecutionFrame,
               let frameFile = frame.sourceFile,
               let frameLine = frame.sourceLine,
               DiagnosticTargetIdentity.pathsMatch(frameFile, filePath) else {
@@ -33,16 +33,16 @@ public enum DebugEditorOverlayHostLayout {
         filePath: String,
         controller: DebugController
     ) -> Bool {
-        if let frame = controller.activeExecutionFrame,
+        if let frame = controller.shownExecutionFrame,
            frame.sourceLine == line,
            let frameFile = frame.sourceFile,
            DiagnosticTargetIdentity.pathsMatch(frameFile, filePath) {
             return true
         }
-        if let helper = controller.activeExceptionHelper,
-           let helperLine = helper.sourceLine ?? controller.activeExecutionFrame?.sourceLine,
+        if let helper = controller.shownExceptionHelper,
+           let helperLine = helper.sourceLine ?? controller.shownExecutionFrame?.sourceLine,
            helperLine == line,
-           let helperFile = helper.sourceFile ?? controller.activeExecutionFrame?.sourceFile,
+           let helperFile = helper.sourceFile ?? controller.shownExecutionFrame?.sourceFile,
            DiagnosticTargetIdentity.pathsMatch(helperFile, filePath) {
             return true
         }
@@ -71,9 +71,9 @@ public enum DebugEditorOverlayHostLayout {
         controller: DebugController,
         filePath: String
     ) -> UInt32? {
-        guard let helper = controller.activeExceptionHelper else { return nil }
-        let exFile = helper.sourceFile ?? controller.activeExecutionFrame?.sourceFile
-        let exLine = helper.sourceLine ?? controller.activeExecutionFrame?.sourceLine
+        guard let helper = controller.shownExceptionHelper else { return nil }
+        let exFile = helper.sourceFile ?? controller.shownExecutionFrame?.sourceFile
+        let exLine = helper.sourceLine ?? controller.shownExecutionFrame?.sourceLine
         guard let exFile, let exLine,
               DiagnosticTargetIdentity.pathsMatch(exFile, filePath) else {
             return nil
@@ -452,7 +452,7 @@ public struct DebugEditorOverlayHostView: View {
     private var activeInlineAnnotations: [UInt32: DebugInlineLineAnnotation] {
         guard !sourceText.isEmpty,
               controller.isHistoricalMode || controller.activeSession?.stage == .paused,
-              let frame = controller.activeExecutionFrame,
+              let frame = controller.shownExecutionFrame,
               let frameFile = frame.sourceFile,
               let frameLine = frame.sourceLine,
               DiagnosticTargetIdentity.pathsMatch(frameFile, filePath) else {
@@ -734,7 +734,7 @@ public struct DebugEditorOverlayHostView: View {
                 }
 
                 // 7. Inline Exception Helper card beside throwing line (#819, #868)
-                if let helper = controller.activeExceptionHelper,
+                if let helper = controller.shownExceptionHelper,
                    let exLine = DebugEditorOverlayHostLayout.exceptionHelperLine(controller: controller, filePath: filePath),
                    let lineY = lineYPosition(exLine) {
                     let overlayPadding: CGFloat = 12

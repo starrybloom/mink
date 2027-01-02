@@ -2675,9 +2675,9 @@ struct DebugEditorRenderSignature: Equatable {
     ) -> DebugEditorRenderSignature {
         let breakpoints = prefilteredBreakpoints ?? (filePath.isEmpty ? [] : controller.breakpointsForFile(filePath))
         let activeSession = controller.activeSession
-        let executionFrame = controller.activeExecutionFrame
-        let callerFrame = controller.selectedCallerFrame
-        let exception = controller.activeExceptionHelper
+        let executionFrame = controller.shownExecutionFrame
+        let callerFrame = controller.shownCallerFrame
+        let exception = controller.shownExceptionHelper
         return DebugEditorRenderSignature(
             filePath: filePath,
             fileBreakpoints: breakpoints,
@@ -3982,9 +3982,9 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
                 for: filePath,
                 line: line,
                 breakpoints: matchingBreakpoint.map { [$0] } ?? [],
-                activeExecutionFrame: isDebugActive ? controller.activeExecutionFrame : nil,
-                selectedCallerFrame: isDebugActive ? controller.selectedCallerFrame : nil,
-                activeException: isDebugActive ? controller.activeExceptionHelper : nil,
+                activeExecutionFrame: isDebugActive ? controller.shownExecutionFrame : nil,
+                selectedCallerFrame: isDebugActive ? controller.shownCallerFrame : nil,
+                activeException: isDebugActive ? controller.shownExceptionHelper : nil,
                 isPaused: isPaused,
                 hoveredLine: self.debugHoveredGutterLine,
                 isSessionActive: isSessionLive
@@ -4282,9 +4282,9 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         controller: DebugController, filePath: String
     ) -> [UInt32: DebugLineHighlightKind] {
         guard !filePath.isEmpty else { return [:] }
-        let frame = controller.activeExecutionFrame
-        let caller = controller.selectedCallerFrame
-        let exception = controller.activeExceptionHelper
+        let frame = controller.shownExecutionFrame
+        let caller = controller.shownCallerFrame
+        let exception = controller.shownExceptionHelper
         var result: [UInt32: DebugLineHighlightKind] = [:]
         for line in [frame?.sourceLine, caller?.sourceLine, exception?.sourceLine].compactMap({ $0 }) {
             let kind = DebugGutterOverlayHelpers.lineHighlight(
