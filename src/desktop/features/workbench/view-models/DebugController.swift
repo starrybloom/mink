@@ -4639,7 +4639,14 @@ public final class DebugController {
             threads = []
             selectedThreadID = snapshot.frames.first?.threadID
         }
-        selectedFrameID = snapshot.frames.first?.frameID
+        // A Break All stop in library code shows the nearest user frame, whose
+        // locals the snapshot holds, as the live stop does (#1126).
+        var shownFrame = snapshot.frames.first
+        if snapshot.reason == .pause, shownFrame?.sourceFile == nil,
+           let userFrame = Self.nearestUserFrame(in: snapshot.frames) {
+            shownFrame = userFrame
+        }
+        selectedFrameID = shownFrame?.frameID
         locals = snapshot.locals
         autos = snapshot.autos
         expandedVariableChildren.removeAll()
@@ -4652,7 +4659,7 @@ public final class DebugController {
         hoverDataTipAnchor = nil
         if isQuickWatchOpen { quickWatchResult = nil }
         activePerfTipElapsedMs = snapshot.elapsedMs
-        if let frame = snapshot.frames.first,
+        if let frame = shownFrame,
            let file = frame.sourceFile,
            let line = frame.sourceLine,
            !file.isEmpty,

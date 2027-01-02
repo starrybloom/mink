@@ -1334,8 +1334,25 @@ impl DebugEventSink {
             Vec::new()
         };
         frames.truncate(32);
-        let frame_id = snapshot
-            .active_frame_id
+        // Break All often stops in library code, which has no line or locals:
+        // keep those of the nearest user frame, as the live stop shows (#1126).
+        let user_frame = (reason == DebugStopReason::Pause && snapshot.current_file.is_none())
+            .then(|| {
+                frames.iter().find(|frame| {
+                    frame.frame_id >= 0
+                        && !frame.is_external_code
+                        && frame.source_file.is_some()
+                        && frame.source_line.is_some()
+                })
+            })
+            .flatten();
+        let (source_file, source_line) = match user_frame {
+            Some(frame) => (frame.source_file.clone(), frame.source_line),
+            None => (snapshot.current_file, snapshot.current_line),
+        };
+        let frame_id = user_frame
+            .map(|frame| frame.frame_id)
+            .or(snapshot.active_frame_id)
             .filter(|frame_id| *frame_id >= 0)
             .or_else(|| {
                 frames
@@ -1350,8 +1367,8 @@ impl DebugEventSink {
                     stop_generation,
                     thread_id.unwrap_or(0),
                     frame_id,
-                    snapshot.current_file.as_deref(),
-                    snapshot.current_line.unwrap_or(0),
+                    source_file.as_deref(),
+                    source_line.unwrap_or(0),
                     None,
                     &self.change_tracker,
                     &inspector,
@@ -1370,8 +1387,8 @@ impl DebugEventSink {
             stop_generation,
             timestamp_ms: now_ms(),
             reason,
-            source_file: snapshot.current_file,
-            source_line: snapshot.current_line,
+            source_file,
+            source_line,
             elapsed_ms,
             active_thread_id: snapshot.active_thread_id,
             frames,
