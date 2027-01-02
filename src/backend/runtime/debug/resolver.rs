@@ -25,6 +25,7 @@ use crate::debug::model::DebugAdapterResolution;
 
 pub const NETCOREDBG_ENV: &str = "NETCOREDBG_PATH";
 pub const HOT_RELOAD_ENV: &str = "MINK_HOT_RELOAD_DIR";
+pub const HOT_RELOAD_HOOK_DLL: &str = "MinkHotReloadHook.dll";
 pub const HOT_RELOAD_DELTA_DLL: &str = "MinkHotReloadDelta.dll";
 
 /// Upper bound for the netcoredbg `--version` probe.
