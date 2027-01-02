@@ -68,8 +68,10 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
     /// Lines the buffer has gained above the paused statement (#1090).
     nonisolated(unsafe) var editorLineOffset: UInt32 = 0
     func editorLine(sessionID: UInt64, sourceFile: String, line: UInt32, bufferText: String) -> UInt32 {
-        bufferText.hasPrefix("\n") ? line + editorLineOffset : line
+        if Thread.isMainThread { locked { editorLineMainThreadCalls += 1 } }
+        return bufferText.hasPrefix("\n") ? line + editorLineOffset : line
     }
+    nonisolated(unsafe) var editorLineMainThreadCalls = 0
 
     final class Token: @unchecked Sendable {
         let id: UInt64
@@ -5521,7 +5523,9 @@ struct DebugControllerAdvancedTests {
         controller.takeMemorySnapshot()
         #expect(controller.memorySnapshots.map(\.snapshotID) == [1, 2, 3])
         #expect(controller.selectedMemorySnapshotID == 3)
-        #expect(controller.memoryComparison == nil)
+        // The card drawn as selected has its heap loaded against the previous one (#1115).
+        #expect(controller.baselineMemorySnapshotID == 2)
+        #expect(controller.memoryComparison?.snapshotID == 3)
         #expect(controller.removedMemorySnapshotID == nil)
 
         // At the cap Rust names the snapshot it dropped; the list and baseline follow.
@@ -5530,7 +5534,7 @@ struct DebugControllerAdvancedTests {
         }
         controller.takeMemorySnapshot()
         #expect(controller.memorySnapshots.map(\.snapshotID) == [2, 3, 4])
-        #expect(controller.baselineMemorySnapshotID == nil)
+        #expect(controller.baselineMemorySnapshotID == 3)
         #expect(controller.removedMemorySnapshotID == 1)
         #expect(
             DiagnosticFormatting.removedSnapshotNotice(1)
@@ -7056,6 +7060,18 @@ struct DebugSessionCacheTests {
         await applied("Running · Hot Reload applied · 2 files")
         #expect(controller.statusNotice == "Running · Hot Reload applied · 2 files")
 
+        // A later Apply that finds nothing says so instead (#1117).
+        backend.setHotReloadHandler { session, _ in
+            HotReloadApplyResult(
+                sessionId: session, applied: false, appliedFileCount: 0, outcome: .noChanges,
+                summary: "No supported code changes were detected.", rudeEdits: [],
+                requiresRebuildAndRestart: false, errorMessage: nil
+            )
+        }
+        controller.applyCodeChanges(updatedFiles: [])
+        await applied("Running · Hot Reload · No code changes found")
+        #expect(controller.statusNotice == "Running · Hot Reload · No code changes found")
+
         backend.emit(.sessionUpdated(makeSnapshot(sessionID: 1, stage: .paused)))
         backend.emit(.sessionUpdated(makeSnapshot(sessionID: 1, stage: .running)))
         await settle()
@@ -7079,11 +7095,37 @@ struct DebugSessionCacheTests {
 
         buffer = "\n\n" + buffer
         #expect(controller.shownExecutionFrame?.sourceLine == 30)
+        // The status strip names the marker's line (#1112).
+        #expect(controller.pausedLocation == "OrderService.cs:30")
         // The debugger's own line is untouched: Autos and requests still use it.
         #expect(controller.activeExecutionFrame?.sourceLine == 28)
         opened.removeAll()
         controller.showNextStatement()
         #expect(opened == [30])
+    }
+
+    @Test("Editor lines are mapped off the main thread, and the stop opens at the mapped line")
+    func editorLinesAreMappedOffTheMainThread() async {
+        let backend = MockDebugBackend()
+        backend.useQueuedCallExecutor()
+        backend.editorLineOffset = 2
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        controller.sourceTextForFile = { _ in "\n\nclass A {}" }
+        var opened: [UInt32] = []
+        controller.onOpenLocation = { _, line, _ in opened.append(line) }
+        backend.setCallStack([makeFrame(threadID: 10, frameID: 800, sourceLine: 28)], forThread: 10)
+        backend.emit(.sessionUpdated(
+            makeSnapshot(sessionID: 1, stage: .paused, activeFrameID: 800, currentLine: 28)))
+        for _ in 0..<2_000 {
+            // Read the marker as a view would; it asks for its line again.
+            if controller.shownExecutionFrame?.sourceLine == 30, opened.last == 30 { break }
+            try? await Task.sleep(for: .milliseconds(1))
+        }
+        #expect(opened.last == 30)
+        #expect(!opened.contains(28))
+        #expect(controller.shownExecutionFrame?.sourceLine == 30)
+        #expect(backend.editorLineMainThreadCalls == 0)
     }
 
     @Test("A new session reads as recording and one press pauses it (#1009)")
