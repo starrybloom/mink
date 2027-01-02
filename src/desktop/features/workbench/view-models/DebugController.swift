@@ -287,7 +287,14 @@ public final class DebugController {
         let query = breakpointsSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return breakpoints }
         return breakpoints.filter { record in
-            (record.canonicalPath ?? "").localizedCaseInsensitiveContains(query)
+            // What the row shows, so its own text finds it (#1099).
+            let shown = [
+                DebugBreakpointsWindowSupport.locationDisplay(for: record),
+                DebugBreakpointsWindowSupport.resolvedLocationDisplay(for: record, isSessionActive: hasLiveSession),
+                DebugBreakpointsWindowSupport.conditionSummary(for: record) ?? "",
+            ]
+            return shown.contains { $0.localizedCaseInsensitiveContains(query) }
+                || (record.canonicalPath ?? "").localizedCaseInsensitiveContains(query)
                 || (record.functionName ?? "").localizedCaseInsensitiveContains(query)
                 || (record.condition ?? "").localizedCaseInsensitiveContains(query)
                 || record.requestedLine.map { String($0).contains(query) } ?? false

@@ -4148,7 +4148,7 @@ struct DebugControllerInspectionTests {
         controller.selectSession(sessionID: 1)
         #expect(controller.breakpoints.first?.resolvedSourcePath == "/work/Calculator.cs")
 
-        // A binding with line 0 or no source stays unresolved.
+        // A binding with line 0 or no source has no location to show or open.
         controller.applyBreakpointUpdate(BreakpointUpdateEvent(
             workspacePath: "/work",
             sessionId: nil,
@@ -4165,7 +4165,9 @@ struct DebugControllerInspectionTests {
             ],
             warningMessage: nil
         ))
-        #expect(DebugBreakpointsWindowSupport.resolvedLocationDisplay(for: controller.breakpoints[0]) == "Not resolved")
+        let unlocated = controller.breakpoints[0]
+        #expect(DebugBreakpointsWindowSupport.resolvedLocationDisplay(for: unlocated) == "Bound")
+        #expect(DebugBreakpointsWindowSupport.resolvedLocationDisplay(for: unlocated, isSessionActive: false) == "Not resolved")
         #expect(!controller.canNavigateToBreakpoint(controller.breakpoints[0]))
     }
 
