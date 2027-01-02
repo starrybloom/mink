@@ -1374,6 +1374,11 @@ public protocol WorkspaceToolsProtocol: AnyObject, Sendable {
     func debugReturnToLive(sessionId: UInt64)  -> HistoricalNavigationState
     
     /**
+     * Resumes the frame's thread until execution returns to the selected caller frame.
+     */
+    func debugRunToFrame(sessionId: UInt64, frameId: Int64)  -> DebugStartResult
+    
+    /**
      * Resumes execution until the specified source location is reached.
      */
     func debugRunToLocation(sessionId: UInt64, canonicalPath: String, line: UInt32)  -> DebugStartResult
@@ -2514,6 +2519,20 @@ open func debugReturnToLive(sessionId: UInt64) -> HistoricalNavigationState  {
     uniffi_mink_runtime_fn_method_workspacetools_debug_return_to_live(
             self.uniffiCloneHandle(),
         FfiConverterUInt64.lower(sessionId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Resumes the frame's thread until execution returns to the selected caller frame.
+     */
+open func debugRunToFrame(sessionId: UInt64, frameId: Int64) -> DebugStartResult  {
+    return try!  FfiConverterTypeDebugStartResult_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_run_to_frame(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(sessionId),
+        FfiConverterInt64.lower(frameId),uniffiCallStatus
     )
 })
 }

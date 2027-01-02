@@ -91,6 +91,13 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 // Session state
 // ---------------------------------------------------------------------------
 
+#[derive(Debug, Clone, Copy)]
+struct RunToFrameTarget {
+    thread_id: i64,
+    /// Number of frames at or below the target frame when stepping out began.
+    target_stack_len: usize,
+}
+
 struct SessionState {
     stage: DebugSessionStage,
     stop_generation: u64,
@@ -105,6 +112,8 @@ struct SessionState {
     /// back anything newer.
     command_token: u64,
     active_step: Option<String>,
+    /// Active Run to Cursor on a caller frame (#1055).
+    run_to_frame: Option<RunToFrameTarget>,
     /// A requested pause has not produced a stop yet.
     pause_pending: bool,
     capabilities: DapCapabilities,
@@ -197,6 +206,7 @@ impl DebugSession {
                 in_flight_command: None,
                 command_token: 0,
                 active_step: None,
+                run_to_frame: None,
                 pause_pending: false,
                 capabilities: DapCapabilities::default(),
                 capabilities_ready: false,
@@ -596,6 +606,7 @@ impl DebugSession {
             state.error_message = error;
             state.in_flight_command = None;
             state.active_step = None;
+            state.run_to_frame = None;
             state.pause_pending = false;
             state.stop_reason = None;
             state.active_thread_id = None;
@@ -672,6 +683,9 @@ impl DebugSession {
                 state.pause_pending = false;
             } else {
                 state.active_step = None;
+                if command == "runToFrame" {
+                    state.run_to_frame = None;
+                }
             }
             state.stage = previous_stage;
             state.error_message = Some(error.to_string());
@@ -1088,6 +1102,52 @@ fn fetch_top_frame(
     (Some(thread_id), frame_id, file, line, column, Some(frame.name))
 }
 
+fn resolve_run_to_frame_target(
+    session: &DebugSession,
+    frame_id: i64,
+) -> Result<RunToFrameTarget, String> {
+    let active_thread_id = lock(&session.state).active_thread_id;
+    let threads = session
+        .client
+        .threads()
+        .map_err(|error| format!("Could not read debug threads for Run to Cursor: {error}"))?;
+    let mut thread_ids = Vec::with_capacity(threads.len() + 1);
+    if let Some(thread_id) = active_thread_id {
+        thread_ids.push(thread_id);
+    }
+    for thread in threads {
+        if !thread_ids.contains(&thread.id) {
+            thread_ids.push(thread.id);
+        }
+    }
+    let mut in_top_frame = false;
+    for thread_id in thread_ids {
+        let Ok(frames) = session.client.stack_trace(thread_id, Some(0), None) else {
+            continue;
+        };
+        if let Some(index) = frames.iter().position(|frame| frame.id == frame_id) {
+            if index == 0 {
+                in_top_frame = true;
+                continue;
+            }
+            return Ok(RunToFrameTarget {
+                thread_id,
+                target_stack_len: frames.len() - index,
+            });
+        }
+    }
+    if in_top_frame {
+        Err(
+            "Run to Cursor on a caller frame requires a frame below the current top frame."
+                .to_string(),
+        )
+    } else {
+        Err(format!(
+            "Frame {frame_id} was not found in the current call stack."
+        ))
+    }
+}
+
 fn map_stop_reason(reason: &str) -> DebugStopReason {
     match reason.trim().to_ascii_lowercase().as_str() {
         "entry" => DebugStopReason::Entry,
@@ -1101,12 +1161,101 @@ fn map_stop_reason(reason: &str) -> DebugStopReason {
     }
 }
 
+enum RunToFrameProgress {
+    Inactive,
+    Reached,
+    Continuing,
+    Ended(Option<String>),
+    Aborted,
+}
+
+/// Drives a pending Run to Cursor on a caller frame (#1055). The target frame's
+/// stack height stays fixed while frames above it return, so recursion counts
+/// depth instead of method names; external frames skipped by Just My Code do
+/// not add extra step-outs.
+fn advance_run_to_frame(
+    session: &DebugSession,
+    stopped: &DapStoppedEvent,
+    mapped_reason: DebugStopReason,
+) -> RunToFrameProgress {
+    let Some(target) = lock(&session.state).run_to_frame else {
+        return RunToFrameProgress::Inactive;
+    };
+    let same_thread = stopped
+        .thread_id
+        .is_none_or(|thread_id| thread_id == target.thread_id);
+    if mapped_reason != DebugStopReason::Step || !same_thread || session.pause_pending() {
+        lock(&session.state).run_to_frame = None;
+        return RunToFrameProgress::Ended(None);
+    }
+    if session.is_stopping_or_terminal() {
+        return RunToFrameProgress::Aborted;
+    }
+    let frames = match session.client.stack_trace(target.thread_id, Some(0), None) {
+        Ok(frames) => frames,
+        Err(error) => {
+            lock(&session.state).run_to_frame = None;
+            return RunToFrameProgress::Ended(Some(format!(
+                "Run to Cursor could not inspect the call stack: {error}"
+            )));
+        }
+    };
+    if frames.len() == target.target_stack_len {
+        lock(&session.state).run_to_frame = None;
+        return RunToFrameProgress::Reached;
+    }
+    if frames.len() < target.target_stack_len {
+        lock(&session.state).run_to_frame = None;
+        return RunToFrameProgress::Ended(None);
+    }
+    if session.is_stopping_or_terminal() {
+        return RunToFrameProgress::Aborted;
+    }
+    let can_step = {
+        let state = lock(&session.state);
+        state.run_to_frame.is_some()
+            && state.stage == Running
+            && !state.stop_requested
+            && !state.pause_pending
+    };
+    if !can_step {
+        lock(&session.state).run_to_frame = None;
+        return RunToFrameProgress::Ended(None);
+    }
+    match session.client.step_out(target.thread_id) {
+        Ok(()) => RunToFrameProgress::Continuing,
+        Err(error) => {
+            lock(&session.state).run_to_frame = None;
+            if matches!(error, DapError::Closed) {
+                session.finalize_terminal(
+                    Failed,
+                    "Debug adapter connection closed.".to_string(),
+                    Some(error.to_string()),
+                    None,
+                );
+                return RunToFrameProgress::Aborted;
+            }
+            RunToFrameProgress::Ended(Some(format!(
+                "Run to Cursor could not step out again: {error}"
+            )))
+        }
+    }
+}
+
 fn handle_stopped(session: &Arc<DebugSession>, stopped: DapStoppedEvent) {
     if session.is_stopping_or_terminal() || session.terminal_claimed.load(Ordering::SeqCst) {
         return;
     }
     let capabilities = session.capabilities();
     let mapped_reason = map_stop_reason(&stopped.reason);
+    let mut run_to_frame_reached = false;
+    let mut run_to_frame_error = None;
+    match advance_run_to_frame(session, &stopped, mapped_reason) {
+        RunToFrameProgress::Inactive | RunToFrameProgress::Ended(None) => {}
+        RunToFrameProgress::Ended(error) => run_to_frame_error = error,
+        RunToFrameProgress::Reached => run_to_frame_reached = true,
+        RunToFrameProgress::Continuing | RunToFrameProgress::Aborted => return,
+    }
     let mut top_frame = None;
 
     // Client-side hit counts stay session-local; only confirmed stops need frame details.
@@ -1244,7 +1393,10 @@ fn handle_stopped(session: &Arc<DebugSession>, stopped: DapStoppedEvent) {
             && current_file.as_deref() == Some(request.canonical_path.as_str())
     });
     let mut reason = mapped_reason;
-    if transient_matches && matches!(reason, DebugStopReason::Breakpoint | DebugStopReason::Other) {
+    if run_to_frame_reached
+        || (transient_matches
+            && matches!(reason, DebugStopReason::Breakpoint | DebugStopReason::Other))
+    {
         reason = DebugStopReason::RunToCursor;
     }
     // Any confirmed stop cleans up an active transient request.
@@ -1338,8 +1490,9 @@ fn handle_stopped(session: &Arc<DebugSession>, stopped: DapStoppedEvent) {
         state.current_column = current_column;
         state.in_flight_command = None;
         state.active_step = None;
+        state.run_to_frame = None;
         state.pause_pending = false;
-        state.error_message = None;
+        state.error_message = run_to_frame_error;
         state.summary_message = summary;
         if is_background && marks_background {
             state.has_unseen_background_stop = true;
@@ -2415,6 +2568,7 @@ impl DebugSessionManager {
             }
             state.stop_requested = true;
             state.active_step = None;
+            state.run_to_frame = None;
             state.pause_pending = false;
             state.stage = Stopping;
             state.in_flight_command = None;
@@ -2471,6 +2625,7 @@ impl DebugSessionManager {
             }
             state.stop_requested = true;
             state.active_step = None;
+            state.run_to_frame = None;
             state.pause_pending = false;
             state.stage = Stopping;
             state.in_flight_command = None;
@@ -2604,6 +2759,32 @@ impl DebugSessionManager {
 
     pub fn step_out(&self, session_id: u64) -> Result<bool, String> {
         self.step_command(session_id, "stepOut", "stepOut")
+    }
+
+    pub fn run_to_frame(&self, session_id: u64, frame_id: i64) -> Result<bool, String> {
+        let session = self.require_session(session_id)?;
+        let (previous_stage, stop_generation) = {
+            let state = lock(&session.state);
+            if state.stage != Paused || state.in_flight_command.is_some() || state.stop_requested {
+                return Ok(false);
+            }
+            (state.stage, state.stop_generation)
+        };
+        let target = resolve_run_to_frame_target(&session, frame_id)?;
+        let Some((thread_id, token)) = begin_run_to_frame(&session, target, stop_generation)?
+        else {
+            return Ok(false);
+        };
+        match session.client.step_out(thread_id) {
+            Ok(()) => {
+                session.on_command_accepted(token);
+                Ok(true)
+            }
+            Err(error) => {
+                session.on_command_error(token, previous_stage, &error);
+                Err(error.to_string())
+            }
+        }
     }
 
     fn step_command(
@@ -2952,6 +3133,32 @@ fn begin_resume(
     session: &DebugSession,
     in_flight: &str,
 ) -> Result<Option<(Option<i64>, u64)>, String> {
+    begin_resume_inner(session, in_flight, None)
+}
+
+fn begin_run_to_frame(
+    session: &DebugSession,
+    target: RunToFrameTarget,
+    expected_stop_generation: u64,
+) -> Result<Option<(i64, u64)>, String> {
+    let Some((thread_id, token)) = begin_resume_inner(
+        session,
+        "runToFrame",
+        Some((target, expected_stop_generation)),
+    )?
+    else {
+        return Ok(None);
+    };
+    let thread_id =
+        thread_id.ok_or_else(|| "The target debug thread is not available.".to_string())?;
+    Ok(Some((thread_id, token)))
+}
+
+fn begin_resume_inner(
+    session: &DebugSession,
+    in_flight: &str,
+    run_to_frame: Option<(RunToFrameTarget, u64)>,
+) -> Result<Option<(Option<i64>, u64)>, String> {
     let mut state = lock(&session.state);
     if state.stage != Paused
         || state.in_flight_command.is_some()
@@ -2960,7 +3167,19 @@ fn begin_resume(
     {
         return Ok(None);
     }
-    let thread_id = state.active_thread_id;
+    if let Some((_, expected_stop_generation)) = run_to_frame
+        && state.stop_generation != expected_stop_generation
+    {
+        return Ok(None);
+    }
+    let thread_id = match run_to_frame {
+        Some((target, _)) => {
+            state.active_thread_id = Some(target.thread_id);
+            Some(target.thread_id)
+        }
+        None => state.active_thread_id,
+    };
+    state.run_to_frame = run_to_frame.map(|(target, _)| target);
     state.in_flight_command = Some(in_flight.to_string());
     state.command_token += 1;
     let token = state.command_token;
@@ -2978,7 +3197,7 @@ fn begin_resume(
     state.error_message = None;
     state.summary_message = match in_flight {
         "continue" => "Resuming execution...".to_string(),
-        "runToLocation" => "Running to cursor location...".to_string(),
+        "runToLocation" | "runToFrame" => "Running to cursor location...".to_string(),
         other => format!("Stepping ({other})..."),
     };
     let snapshot = session.snapshot_from(&state);

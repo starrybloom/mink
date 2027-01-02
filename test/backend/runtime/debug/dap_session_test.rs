@@ -1411,6 +1411,7 @@ struct MockBehavior {
     stack_file: String,
     stack_line: i64,
     stack_frame_id: i64,
+    stack_frames: Option<Vec<Value>>,
     empty_stack: bool,
     emit_initialized: bool,
     ignore_launch: bool,
@@ -1431,6 +1432,7 @@ impl Default for MockBehavior {
             stack_file: "/tmp/Program.cs".to_string(),
             stack_line: 10,
             stack_frame_id: 100,
+            stack_frames: None,
             empty_stack: false,
             emit_initialized: true,
             ignore_launch: false,
@@ -1688,16 +1690,19 @@ fn spawn_mock_bundle() -> (DapClient, MockEndpoint, Arc<Mutex<MockBehavior>>) {
                 json!({"threads": [{"id": 1, "name": "Main Thread"}]}),
             ),
             "stackTrace" => {
-                let (file, line, frame_id, empty_stack) = {
+                let (file, line, frame_id, empty_stack, custom_frames) = {
                     let guard = behavior_handler.lock().unwrap();
                     (
                         guard.stack_file.clone(),
                         guard.stack_line,
                         guard.stack_frame_id,
                         guard.empty_stack,
+                        guard.stack_frames.clone(),
                     )
                 };
-                let stack_frames = if empty_stack {
+                let stack_frames = if let Some(frames) = custom_frames {
+                    frames
+                } else if empty_stack {
                     Vec::new()
                 } else {
                     vec![json!({
@@ -3821,6 +3826,269 @@ impl PausedSession {
         assert!(self.manager.stop_session(self.session_id).unwrap());
         self.endpoint.join();
     }
+}
+
+fn stack_frame_json(id: i64, name: &str, path: &Path, line: i64) -> Value {
+    json!({
+        "id": id,
+        "name": name,
+        "line": line,
+        "column": 1,
+        "source": {
+            "path": path.to_string_lossy(),
+            "name": path.file_name().and_then(|name| name.to_str()).unwrap_or("Program.cs")
+        }
+    })
+}
+
+#[test]
+fn run_to_frame_steps_out_to_caller_with_external_frame_in_between() {
+    let session = PausedSession::new("run-to-frame-external", None);
+    let path = session.source.clone();
+    session.behavior.lock().unwrap().stack_frames = Some(vec![
+        stack_frame_json(100, "Greeter.Greet()", &path, 11),
+        stack_frame_json(101, "System.Linq.Enumerable.MoveNext()", &path, 0),
+        stack_frame_json(102, "Program.Main()", &path, 20),
+    ]);
+    let step_outs = session.endpoint.count("stepOut");
+    let continues = session.endpoint.count("continue");
+    let breakpoints = session.endpoint.count("setBreakpoints");
+
+    assert!(
+        session
+            .manager
+            .run_to_frame(session.session_id, 102)
+            .unwrap()
+    );
+    assert_eq!(session.endpoint.count("stepOut"), step_outs + 1);
+    assert_eq!(session.endpoint.count("continue"), continues);
+    assert_eq!(session.endpoint.count("setBreakpoints"), breakpoints);
+    let running = session.snapshot();
+    assert_eq!(running.stage, DebugSessionStage::Running);
+    assert_eq!(running.in_flight_command, None);
+    assert_eq!(running.active_step.as_deref(), Some("runToFrame"));
+
+    // Just My Code skips the external frame, so the first stepOut lands in the
+    // caller at its original stack height (one remaining frame).
+    session.behavior.lock().unwrap().stack_frames = Some(vec![stack_frame_json(
+        200,
+        "Program.Main()",
+        &path,
+        20,
+    )]);
+    let stopped = session.stop("step", 20);
+    assert_eq!(stopped.stop_reason, Some(DebugStopReason::RunToCursor));
+    assert_eq!(stopped.active_step, None);
+    assert_eq!(stopped.active_frame_id, Some(200));
+    assert_eq!(
+        session.endpoint.count("stepOut"),
+        step_outs + 1,
+        "skipped external frames must not trigger extra stepOuts"
+    );
+    assert_eq!(session.endpoint.count("continue"), continues);
+    assert_eq!(session.endpoint.count("setBreakpoints"), breakpoints);
+    session.finish();
+}
+
+#[test]
+fn run_to_frame_uses_stack_depth_for_recursive_callers() {
+    let session = PausedSession::new("run-to-frame-recursion", None);
+    let path = session.source.clone();
+    session.behavior.lock().unwrap().stack_frames = Some(vec![
+        stack_frame_json(10, "Program.Rec(int)", &path, 30),
+        stack_frame_json(11, "Program.Rec(int)", &path, 20),
+        stack_frame_json(12, "Program.Rec(int)", &path, 20),
+        stack_frame_json(13, "Program.Main()", &path, 10),
+    ]);
+    assert!(
+        session
+            .manager
+            .run_to_frame(session.session_id, 12)
+            .unwrap()
+    );
+    assert_eq!(session.endpoint.count("stepOut"), 1);
+    let running = session.snapshot();
+    assert_eq!(running.stage, DebugSessionStage::Running);
+    assert_eq!(running.active_step.as_deref(), Some("runToFrame"));
+    let generation = running.stop_generation;
+
+    // First stepOut lands in Rec(1), not the selected Rec(2): same method name,
+    // but the stack is still one frame taller than the target.
+    session.behavior.lock().unwrap().stack_frames = Some(vec![
+        stack_frame_json(21, "Program.Rec(int)", &path, 20),
+        stack_frame_json(22, "Program.Rec(int)", &path, 20),
+        stack_frame_json(23, "Program.Main()", &path, 10),
+    ]);
+    session.endpoint.emit(
+        "stopped",
+        json!({"reason": "step", "threadId": 1, "allThreadsStopped": true}),
+    );
+    assert!(wait_until(
+        || session.endpoint.count("stepOut") == 2,
+        Duration::from_secs(3)
+    ));
+    assert!(wait_until(
+        || {
+            let snapshot = session.snapshot();
+            snapshot.stage == DebugSessionStage::Running
+                && snapshot.in_flight_command.is_none()
+        },
+        Duration::from_secs(3)
+    ));
+    let still_running = session.snapshot();
+    assert_eq!(still_running.stage, DebugSessionStage::Running);
+    assert_eq!(still_running.stop_reason, None);
+    assert_eq!(still_running.stop_generation, generation);
+    assert_eq!(still_running.active_step.as_deref(), Some("runToFrame"));
+
+    session.behavior.lock().unwrap().stack_frames = Some(vec![
+        stack_frame_json(32, "Program.Rec(int)", &path, 20),
+        stack_frame_json(33, "Program.Main()", &path, 10),
+    ]);
+    let stopped = session.stop("step", 20);
+    assert_eq!(stopped.stop_reason, Some(DebugStopReason::RunToCursor));
+    assert_eq!(stopped.active_frame_id, Some(32));
+    assert_eq!(session.endpoint.count("stepOut"), 2);
+    session.finish();
+}
+
+#[test]
+fn run_to_frame_rejects_top_and_unknown_frames() {
+    let session = PausedSession::new("run-to-frame-invalid", None);
+    let path = session.source.clone();
+    session.behavior.lock().unwrap().stack_frames = Some(vec![
+        stack_frame_json(100, "Greeter.Greet()", &path, 11),
+        stack_frame_json(101, "Program.Main()", &path, 20),
+    ]);
+    let step_outs = session.endpoint.count("stepOut");
+    let top = session
+        .manager
+        .run_to_frame(session.session_id, 100)
+        .expect_err("top frame must be rejected");
+    assert!(top.to_lowercase().contains("top frame"), "{top}");
+    let missing = session
+        .manager
+        .run_to_frame(session.session_id, 999)
+        .expect_err("unknown frame must be rejected");
+    assert!(missing.contains("999"), "{missing}");
+    let synthetic = session
+        .manager
+        .run_to_frame(session.session_id, -1)
+        .expect_err("synthetic external row must be rejected");
+    assert!(synthetic.contains("-1"), "{synthetic}");
+    assert_eq!(session.endpoint.count("stepOut"), step_outs);
+    let paused = session.snapshot();
+    assert_eq!(paused.stage, DebugSessionStage::Paused);
+    assert_eq!(paused.stop_reason, Some(DebugStopReason::Breakpoint));
+    session.finish();
+}
+
+#[test]
+fn run_to_frame_initial_step_out_rejection_clears_pending() {
+    let session = PausedSession::new("run-to-frame-rejected", None);
+    let path = session.source.clone();
+    session.behavior.lock().unwrap().stack_frames = Some(vec![
+        stack_frame_json(100, "Greeter.Greet()", &path, 11),
+        stack_frame_json(101, "Program.Main()", &path, 20),
+    ]);
+    session.behavior.lock().unwrap().hold = vec!["stepOut"];
+    let manager = session.manager.clone();
+    let session_id = session.session_id;
+    let handle = thread::spawn(move || manager.run_to_frame(session_id, 101));
+    assert!(wait_until(
+        || !session.behavior.lock().unwrap().held.is_empty(),
+        Duration::from_secs(3)
+    ));
+    let request = session.behavior.lock().unwrap().held.pop().unwrap();
+    session.endpoint.release(&request, false);
+    let error = handle
+        .join()
+        .unwrap()
+        .expect_err("rejected stepOut must fail");
+    assert!(error.contains("rejected by test"), "{error}");
+    let paused = session.snapshot();
+    assert_eq!(paused.stage, DebugSessionStage::Paused);
+    assert_eq!(paused.in_flight_command, None);
+    assert_eq!(paused.active_step, None);
+    assert!(paused.error_message.unwrap_or_default().contains("rejected by test"));
+
+    // A later normal step stop must not be reported as Run to Cursor.
+    session.behavior.lock().unwrap().stack_frames = Some(vec![stack_frame_json(
+        200,
+        "Program.Main()",
+        &path,
+        20,
+    )]);
+    assert!(session.manager.step_over(session.session_id).unwrap());
+    let stopped = session.stop("step", 20);
+    assert_eq!(stopped.stop_reason, Some(DebugStopReason::Step));
+    session.finish();
+}
+
+#[test]
+fn run_to_frame_any_other_stop_or_exit_ends_pending_command() {
+    let session = PausedSession::new("run-to-frame-interrupt", None);
+    let path = session.source.clone();
+    for (index, (reason, expected)) in [
+        ("breakpoint", DebugStopReason::Breakpoint),
+        ("exception", DebugStopReason::Exception),
+        ("pause", DebugStopReason::Pause),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let line = 50 + index as i64;
+        session.behavior.lock().unwrap().stack_frames = Some(vec![
+            stack_frame_json(200 + index as i64, "Greeter.Greet()", &path, 10 + line),
+            stack_frame_json(300 + index as i64, "Program.Main()", &path, line),
+        ]);
+        let step_outs = session.endpoint.count("stepOut");
+        assert!(
+            session
+                .manager
+                .run_to_frame(session.session_id, 300 + index as i64)
+                .unwrap(),
+            "{reason}"
+        );
+        assert_eq!(session.endpoint.count("stepOut"), step_outs + 1, "{reason}");
+        session.behavior.lock().unwrap().stack_frames = Some(vec![stack_frame_json(
+            400 + index as i64,
+            "Program.Main()",
+            &path,
+            line,
+        )]);
+        let paused = session.stop(reason, line);
+        assert_eq!(paused.stop_reason, Some(expected), "{reason}");
+        assert_eq!(paused.active_step, None);
+        assert_eq!(
+            session.endpoint.count("stepOut"),
+            step_outs + 1,
+            "{reason} must end run-to-frame without stepping again"
+        );
+    }
+
+    let line = 60;
+    session.behavior.lock().unwrap().stack_frames = Some(vec![
+        stack_frame_json(500, "Greeter.Greet()", &path, 10),
+        stack_frame_json(501, "Program.Main()", &path, line),
+    ]);
+    let step_outs = session.endpoint.count("stepOut");
+    assert!(
+        session
+            .manager
+            .run_to_frame(session.session_id, 501)
+            .unwrap()
+    );
+    assert_eq!(session.endpoint.count("stepOut"), step_outs + 1);
+    session.endpoint.emit("exited", json!({"exitCode": 0}));
+    let exited = session.wait(|snapshot| snapshot.stage == DebugSessionStage::Exited);
+    assert_eq!(exited.active_step, None);
+    assert_eq!(
+        session.endpoint.count("stepOut"),
+        step_outs + 1,
+        "exit must end run-to-frame without stepping again"
+    );
+    session.endpoint.join();
 }
 
 #[test]
