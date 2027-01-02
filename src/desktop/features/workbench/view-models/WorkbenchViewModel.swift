@@ -401,20 +401,18 @@ public final class WorkbenchViewModel {
             return self.documents[id]?.editableText
         }
         debugController.onOpenLocation = { [weak self] path, line, column in
-            guard let self else { return }
-            let url = URL(fileURLWithPath: path)
-            let target = NavigationTarget(
-                uri: url.absoluteString,
-                path: path,
-                fileName: url.lastPathComponent,
-                line: max(0, Int(line) - 1),
-                character: max(0, Int(column ?? 1) - 1),
-                symbol: url.lastPathComponent
-            )
+            let target = Self.debugTarget(path: path, line: line, column: column)
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 _ = await self.openLocation(target, recordingHistory: false)
             }
+        }
+        debugController.onShowLocation = { [weak self] path, line in
+            guard let self else { return }
+            self.focusRegion(.bottomPanel)
+            _ = await self.openLocation(Self.debugTarget(path: path, line: line), recordingHistory: false)
+            // Opening a document focuses the editor; give the panel its focus back.
+            self.focusRegion(.bottomPanel)
         }
         debugController.onRequestDiagnosticTools = { [weak self] _ in
             guard let self else { return }
@@ -3332,6 +3330,18 @@ public final class WorkbenchViewModel {
     public func toggleBuildConfiguration() {
         buildConfiguration = buildConfiguration == .debug ? .release : .debug
         testExplorerController.buildConfiguration = buildConfiguration
+    }
+
+    private static func debugTarget(path: String, line: UInt32, column: UInt32? = nil) -> NavigationTarget {
+        let url = URL(fileURLWithPath: path)
+        return NavigationTarget(
+            uri: url.absoluteString,
+            path: path,
+            fileName: url.lastPathComponent,
+            line: max(0, Int(line) - 1),
+            character: max(0, Int(column ?? 1) - 1),
+            symbol: url.lastPathComponent
+        )
     }
 
     // MARK: - Focus

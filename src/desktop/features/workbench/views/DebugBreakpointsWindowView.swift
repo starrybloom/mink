@@ -1,5 +1,6 @@
 import Foundation
 import MinkDesignSystem
+import AppKit
 import SwiftUI
 
 /// Pure formatting and glyph-state helpers for the Breakpoints tool window (#821, #118–#120).
@@ -137,6 +138,7 @@ public struct DebugBreakpointsWindowView: View {
     @State private var selectedBreakpointID: String?
     @State private var hoveredBreakpointID: String?
     @FocusState private var newFunctionNameFocused: Bool
+    @FocusState private var isListFocused: Bool
 
     public init(controller: DebugController) {
         self.controller = controller
@@ -145,6 +147,30 @@ public struct DebugBreakpointsWindowView: View {
     private var hasSelection: Bool {
         guard let selectedBreakpointID else { return false }
         return controller.breakpoints.contains { $0.id == selectedBreakpointID }
+    }
+
+    private func deleteSelected() -> KeyPress.Result {
+        guard hasSelection, let id = selectedBreakpointID else { return .ignored }
+        controller.deleteBreakpoint(id: id)
+        selectedBreakpointID = nil
+        return .handled
+    }
+
+    /// Selects a row, goes to its line and keeps the keyboard in the list.
+    private func select(_ record: SessionBreakpoint) {
+        selectedBreakpointID = record.id
+        // Take the keyboard from the editor now, not on SwiftUI's next update,
+        // so that no key pressed after the click can edit source text.
+        (NSApp.currentEvent?.window ?? NSApp.keyWindow)?.makeFirstResponder(nil)
+        isListFocused = true
+        Task {
+            await controller.showBreakpoint(record)
+            // The workbench gives the bottom panel focus on its next update;
+            // take the keyboard back from the panel once that has happened.
+            try? await Task.sleep(for: .milliseconds(50))
+            guard selectedBreakpointID == record.id else { return }
+            isListFocused = true
+        }
     }
 
     public var body: some View {
@@ -175,6 +201,11 @@ public struct DebugBreakpointsWindowView: View {
                         }
                     }
                 }
+                .focusable()
+                .focused($isListFocused)
+                .focusEffectDisabled()
+                // The Mac Delete key sends U+007F, which is not `.delete`.
+                .onKeyPress(keys: [.delete, .deleteForward, "\u{7F}"]) { _ in deleteSelected() }
                 .accessibilityIdentifier("debug.breakpoints.list")
             }
         }
@@ -210,10 +241,7 @@ public struct DebugBreakpointsWindowView: View {
                 identifier: "debug.breakpoints.delete",
                 isDisabled: !hasSelection
             ) {
-                if let id = selectedBreakpointID {
-                    controller.deleteBreakpoint(id: id)
-                    selectedBreakpointID = nil
-                }
+                _ = deleteSelected()
             }
 
             toolbarIconButton(
@@ -466,77 +494,90 @@ public struct DebugBreakpointsWindowView: View {
                 .accessibilityLabel("Enable breakpoint \(location)")
                 .accessibilityIdentifier("debug.breakpoints.toggle.\(record.id)")
 
-                DebugBreakpointGlyphView(
-                    kind: glyphKind,
-                    isConditional: DebugBreakpointsWindowSupport.hasConditionOrHitCount(record),
-                    isSessionActive: controller.hasLiveSession,
-                    size: 12
-                )
+                Button { select(record) } label: {
+                    HStack(spacing: 6) {
+                        DebugBreakpointGlyphView(
+                            kind: glyphKind,
+                            isConditional: DebugBreakpointsWindowSupport.hasConditionOrHitCount(record),
+                            isSessionActive: controller.hasLiveSession,
+                            size: 12
+                        )
 
-                VStack(alignment: .leading, spacing: 1) {
-                    HStack(spacing: 5) {
-                        Text(location)
-                            .font(MinkTypography.font(size: 12, weight: .medium, family: .monospaced))
-                            .foregroundStyle(
-                                isSelected
-                                    ? MinkPalette.onSelected.color
-                                    : (record.enabled ? MinkPalette.ink.color : MinkPalette.muted.color)
-                            )
-                            .lineLimit(1)
-                            .truncationMode(.middle)
+                        VStack(alignment: .leading, spacing: 1) {
+                            HStack(spacing: 5) {
+                                Text(location)
+                                    .font(MinkTypography.font(size: 12, weight: .medium, family: .monospaced))
+                                    .foregroundStyle(
+                                        isSelected
+                                            ? MinkPalette.onSelected.color
+                                            : (record.enabled ? MinkPalette.ink.color : MinkPalette.muted.color)
+                                    )
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
 
-                        if record.kind == .function {
-                            Text("Function")
-                                .font(MinkTypography.font(for: .badge))
-                                .foregroundStyle(MinkPalette.sub.color)
-                                .padding(.horizontal, 4)
-                                .padding(.vertical, 1)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 3)
-                                        .fill(MinkPalette.controlInactiveFill.color)
-                                )
+                                if record.kind == .function {
+                                    Text("Function")
+                                        .font(MinkTypography.font(for: .badge))
+                                        .foregroundStyle(MinkPalette.sub.color)
+                                        .padding(.horizontal, 4)
+                                        .padding(.vertical, 1)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 3)
+                                                .fill(MinkPalette.controlInactiveFill.color)
+                                        )
+                                }
+                            }
+
+                            if let warning = record.verificationMessage, !warning.isEmpty {
+                                Text(warning)
+                                    .font(MinkTypography.font(for: .badge))
+                                    .foregroundStyle(
+                                        glyphState == .rejected ? MinkPalette.fail.color : MinkPalette.warn.color
+                                    )
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                            }
+
+                            if record.kind == .function {
+                                let resolved = DebugBreakpointsWindowSupport.resolvedLocationDisplay(for: record)
+                                Text(resolved)
+                                    .font(MinkTypography.font(for: .badge))
+                                    .foregroundStyle(
+                                        isSelected
+                                            ? MinkPalette.onSelectedSecondary.color
+                                            : (resolved == "Not resolved" ? MinkPalette.muted.color : MinkPalette.sub.color)
+                                    )
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                    .accessibilityIdentifier("debug.breakpoints.resolvedLocation.\(record.id)")
+                            }
                         }
                     }
-
-                    if let warning = record.verificationMessage, !warning.isEmpty {
-                        Text(warning)
-                            .font(MinkTypography.font(for: .badge))
-                            .foregroundStyle(
-                                glyphState == .rejected ? MinkPalette.fail.color : MinkPalette.warn.color
-                            )
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
-
-                    if record.kind == .function {
-                        let resolved = DebugBreakpointsWindowSupport.resolvedLocationDisplay(for: record)
-                        Text(resolved)
-                            .font(MinkTypography.font(for: .badge))
-                            .foregroundStyle(
-                                isSelected
-                                    ? MinkPalette.onSelectedSecondary.color
-                                    : (resolved == "Not resolved" ? MinkPalette.muted.color : MinkPalette.sub.color)
-                            )
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .accessibilityIdentifier("debug.breakpoints.resolvedLocation.\(record.id)")
-                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .focusable(false)
             }
             .padding(.horizontal, 8)
             .frame(minWidth: 200, maxWidth: .infinity, alignment: .leading)
 
-            Text(conditionText ?? "—")
-                .font(MinkTypography.font(for: .meta))
-                .foregroundStyle(
-                    isSelected
-                        ? MinkPalette.onSelectedSecondary.color
-                        : (conditionText != nil ? MinkPalette.ink.color : MinkPalette.muted.color)
-                )
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .padding(.horizontal, 8)
-                .frame(minWidth: 160, maxWidth: 260, alignment: .leading)
+            Button { select(record) } label: {
+                Text(conditionText ?? "—")
+                    .font(MinkTypography.font(for: .meta))
+                    .foregroundStyle(
+                        isSelected
+                            ? MinkPalette.onSelectedSecondary.color
+                            : (conditionText != nil ? MinkPalette.ink.color : MinkPalette.muted.color)
+                    )
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .padding(.horizontal, 8)
+                    .frame(minWidth: 160, maxWidth: 260, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .focusable(false)
         }
         .padding(.vertical, 4)
         .frame(minHeight: 26)
@@ -549,14 +590,6 @@ public struct DebugBreakpointsWindowView: View {
         .help(DebugBreakpointsWindowSupport.tooltipText(for: record))
         .onHover { hovering in
             hoveredBreakpointID = hovering ? record.id : (hoveredBreakpointID == record.id ? nil : hoveredBreakpointID)
-        }
-        .onTapGesture {
-            selectedBreakpointID = record.id
-            controller.navigateToBreakpoint(record)
-        }
-        .onTapGesture(count: 2) {
-            selectedBreakpointID = record.id
-            controller.navigateToBreakpoint(record)
         }
         .contextMenu {
             Button("Go to Source Code") {

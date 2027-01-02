@@ -1507,3 +1507,84 @@ struct DebugWorkbenchIntegrationTests {
         #expect(!pausedLegacyIDs.contains("workbench.status.debug"))
     }
 }
+
+extension DesktopAppKitTestSuite {
+    /// Needs the shared run loop to itself: it moves keyboard focus in a window.
+    @MainActor
+    @Suite("Breakpoints list keyboard")
+    struct BreakpointsListKeyboardTests {
+        @Test("Delete with a Breakpoints row selected deletes the breakpoint, not source text (#1081)",
+              arguments: [UInt16(51), UInt16(117)])
+        func deleteKeyInBreakpointsList(keyCode: UInt16) async throws {
+            AccessibilityAuditHelper.installMainRunLoopGuardIfNeeded()
+            let folder = try makeIntegrationFolder()
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let url = folder.appendingPathComponent("Program.cs")
+            let text = (1...20).map { "var line\($0) = \($0);" }.joined(separator: "\n")
+            try text.write(to: url, atomically: true, encoding: .utf8)
+            var document = WorkbenchDocument(id: url.path, fileName: url.lastPathComponent)
+            document.fileURL = url
+            document.editableText = text
+            let model = WorkbenchViewModel()
+            model.configureWorkspace(solutionTree: [], fileTree: [], documents: [url.path: document])
+            model.openDocument(url.path)
+            let record = SessionBreakpoint(
+                id: "bp-1", kind: .source, canonicalPath: url.path,
+                requestedLine: 5, boundLine: nil, functionName: nil, enabled: true,
+                condition: nil, hitCountOperator: nil, hitCountValue: nil,
+                verificationState: .pending, verificationMessage: nil, sessionId: nil
+            )
+            let backend = MockDebugBackend()
+            backend.setBreakpoints([record])
+            model.attachDebugBackend(backend, workspaceRoot: folder.path)
+            defer { model.detachDebugBackend() }
+            model.debugController.selectToolWindowTab(.breakpoints)
+            model.selectBottomPanelTab(.debugTools)
+            model.bottomPanelVisible = true
+
+            let hosting = NSHostingView(rootView: WorkbenchView(viewModel: model, usesLiveResponsiveLayout: true)
+                .frame(width: 1440, height: 900))
+            let window = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 1440, height: 900),
+                styleMask: [.titled], backing: .buffered, defer: false
+            )
+            window.isReleasedWhenClosed = false
+            window.contentView = hosting
+            window.makeKeyAndOrderFront(nil)
+            defer { window.close() }
+            try await Task.sleep(for: .milliseconds(500))
+            // The row's place in the 1440 x 900 workbench, in window coordinates.
+            let point = NSPoint(x: 1038, y: 93)
+
+            // The caret starts in the source file.
+            let textView = model.editorSession(for: url.path).textView
+            model.focusRegion(.editor)
+            window.makeFirstResponder(textView)
+            textView.setSelectedRange(NSRange(location: (text as NSString).range(of: "var line14").location, length: 0))
+
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                window.sendEvent(try #require(NSEvent.mouseEvent(
+                    with: type, location: point, modifierFlags: [], timestamp: 0,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+                )))
+            }
+            try await Task.sleep(for: .milliseconds(800))
+            #expect(model.activeDocument?.cursorLine == 5)
+            #expect(window.firstResponder !== textView)
+
+            let characters = keyCode == 51 ? "\u{7F}" : "\u{F728}"
+            // The list takes focus a moment after the click, later on a busy machine.
+            // A press that arrives before then must not reach the source either.
+            for _ in 0..<40 where backend.deleteBreakpointCalls.isEmpty {
+                window.sendEvent(try #require(NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                    windowNumber: window.windowNumber, context: nil, characters: characters,
+                    charactersIgnoringModifiers: characters, isARepeat: false, keyCode: keyCode
+                )))
+                try await Task.sleep(for: .milliseconds(250))
+            }
+            #expect(backend.deleteBreakpointCalls == ["bp-1"])
+            #expect(textView.string == text)
+        }
+    }
+}

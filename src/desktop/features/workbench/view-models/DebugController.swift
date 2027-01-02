@@ -43,6 +43,8 @@ public final class DebugController {
     // MARK: - Shell callbacks
 
     @ObservationIgnored public var onOpenLocation: ((String, UInt32, UInt32?) -> Void)?
+    /// Like `onOpenLocation`, without moving focus to the editor.
+    @ObservationIgnored public var onShowLocation: (@MainActor (String, UInt32) async -> Void)?
     @ObservationIgnored public var onRequestAgentHandoff: ((DebugAIContextPreview) -> Void)?
     @ObservationIgnored public var onRequestDiagnosticTools: ((UInt64) -> Void)?
     @ObservationIgnored public var onRequestBuildForLaunch: ((String, String, String?, @escaping @MainActor (Bool, String?) -> Void) -> Void)?
@@ -2458,6 +2460,16 @@ public final class DebugController {
     public func navigateToBreakpoint(_ record: SessionBreakpoint) {
         guard let location = breakpointSourceLocation(for: record) else { return }
         onOpenLocation?(location.path, location.line, nil)
+    }
+
+    /// Opens a breakpoint's line for a list that keeps keyboard focus.
+    public func showBreakpoint(_ record: SessionBreakpoint) async {
+        guard let location = breakpointSourceLocation(for: record) else { return }
+        if let onShowLocation {
+            await onShowLocation(location.path, location.line)
+        } else {
+            onOpenLocation?(location.path, location.line, nil)
+        }
     }
 
     // MARK: - Exceptions
