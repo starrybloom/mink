@@ -40,6 +40,9 @@ public enum DebugAIContextPresentation {
             || item.id.hasPrefix("watch:")
     }
 
+    /// The whole notice until there is a provider to set up (#1083).
+    public nonisolated static let notAvailableYet = "AI debugging assistance is not available yet."
+
     /// Non-blocking explanation shown when AI debugging assistance is
     /// unconfigured, disabled, offline, or unavailable.
     public static func unconfiguredExplanation(
@@ -53,7 +56,7 @@ public enum DebugAIContextPresentation {
         case .available:
             return "AI debugging assistance is ready."
         case .notConfigured:
-            return "No AI provider is configured in Settings. You can still inspect this context or configure an AI provider later."
+            return notAvailableYet
         case .disabled:
             return "AI debugging assistance is currently disabled in Settings. Manual debugging remains unaffected."
         case .offline:
@@ -326,9 +329,12 @@ public struct DebugAIContextPreviewView: View {
                 .padding(.top, 1)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("AI Provider: \(controller.aiProviderStatus.displayName)")
-                    .font(MinkTypography.font(size: 12, weight: .semibold, family: .ui))
-                    .foregroundStyle(MinkPalette.ink.color)
+                // "Not configured" would point to a setting that does not exist.
+                if controller.aiProviderStatus != .notConfigured {
+                    Text("AI Provider: \(controller.aiProviderStatus.displayName)")
+                        .font(MinkTypography.font(size: 12, weight: .semibold, family: .ui))
+                        .foregroundStyle(MinkPalette.ink.color)
+                }
                 Text(
                     DebugAIContextPresentation.unconfiguredExplanation(
                         status: controller.aiProviderStatus,
@@ -768,9 +774,12 @@ public struct DebugAgentContextHostView: View {
                 .padding(.top, 1)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("AI Debugging Assistance: \(controller.aiProviderStatus.displayName)")
-                    .font(MinkTypography.font(size: 11.5, weight: .semibold, family: .ui))
-                    .foregroundStyle(MinkPalette.ink.color)
+                // "Not configured" would point to a setting that does not exist.
+                if controller.aiProviderStatus != .notConfigured {
+                    Text("AI Debugging Assistance: \(controller.aiProviderStatus.displayName)")
+                        .font(MinkTypography.font(size: 11.5, weight: .semibold, family: .ui))
+                        .foregroundStyle(MinkPalette.ink.color)
+                }
                 Text(
                     DebugAIContextPresentation.unconfiguredExplanation(
                         status: controller.aiProviderStatus,

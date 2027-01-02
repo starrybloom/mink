@@ -671,7 +671,7 @@ public final class DebugController {
     // MARK: - AI debugging assistance (#142)
 
     public private(set) var aiProviderStatus: DebugAIProviderStatus = .notConfigured
-    public private(set) var aiProviderStatusReason: String? = "No AI provider is configured in Settings."
+    public private(set) var aiProviderStatusReason: String? = DebugAIContextPresentation.notAvailableYet
     public private(set) var activeAIContextPreview: DebugAIContextPreview?
     public private(set) var aiContextItems: [DebugAIContextItem] = []
     public private(set) var isAIContextPreviewStale: Bool = false
@@ -4585,7 +4585,7 @@ public final class DebugController {
             case .available:
                 aiProviderStatusReason = nil
             case .notConfigured:
-                aiProviderStatusReason = "No AI provider is configured in Settings."
+                aiProviderStatusReason = DebugAIContextPresentation.notAvailableYet
             case .disabled:
                 aiProviderStatusReason = "The configured AI provider is disabled."
             case .offline:
@@ -4963,7 +4963,7 @@ public final class DebugController {
         guard aiProviderStatus.isAvailable else {
             switch aiProviderStatus {
             case .notConfigured:
-                aiContextErrorMessage = aiProviderStatusReason ?? "No AI provider is configured in Settings."
+                aiContextErrorMessage = aiProviderStatusReason ?? DebugAIContextPresentation.notAvailableYet
             default:
                 aiContextErrorMessage = aiProviderStatusReason ?? "The AI provider is \(aiProviderStatus.displayName.lowercased())."
             }

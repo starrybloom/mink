@@ -1302,6 +1302,16 @@ struct DebugEditorViewsTests {
         #expect(idleLine.tooltip?.contains("Breakpoint") == true)
     }
 
+    @Test("The unconfigured AI notice names no setting (#1083)")
+    func unconfiguredAINotice() {
+        let controller = DebugController()
+        #expect(DebugAIContextPresentation.unconfiguredExplanation(
+            status: controller.aiProviderStatus, reason: controller.aiProviderStatusReason
+        ) == "AI debugging assistance is not available yet.")
+        #expect(DebugAIContextPresentation.unconfiguredExplanation(status: .notConfigured, reason: nil)
+            == "AI debugging assistance is not available yet.")
+    }
+
     @Test("Breakpoints return to solid red when the session ends (#1080)", arguments: [DebugSessionStage.exited, .failed])
     func breakpointsAreSolidAfterTheSessionEnds(ending: DebugSessionStage) async throws {
         _ = NSApplication.shared

@@ -6059,7 +6059,7 @@ struct DebugControllerAdvancedTests {
         let controller = DebugController()
 
         #expect(controller.aiProviderStatus == .notConfigured)
-        #expect(controller.aiProviderStatusReason == "No AI provider is configured in Settings.")
+        #expect(controller.aiProviderStatusReason == "AI debugging assistance is not available yet.")
         #expect(controller.activeAIContextPreview == nil)
         #expect(controller.handedOffAgentContext == nil)
 
@@ -6141,7 +6141,7 @@ struct DebugControllerAdvancedTests {
         controller.onRequestAgentHandoff = { handedOff.append($0) }
         #expect(!controller.sendReviewedAIContextToAgent())
         #expect(handedOff.isEmpty)
-        #expect(controller.aiContextErrorMessage == "No AI provider is configured in Settings.")
+        #expect(controller.aiContextErrorMessage == "AI debugging assistance is not available yet.")
 
         controller.configureAIProvider(.available)
         #expect(controller.aiProviderStatus == .available)
