@@ -14,15 +14,15 @@ This index groups the [original backlog](https://github.com/starrybloom/mink/iss
 | [Analysis and refactoring](#analysis-and-refactoring) | 13 | 17 | 8 | 73 | 98 |
 | [Projects and builds](#projects-and-builds) | 9 | 10 | 0 | 58 | 68 |
 | [Testing](#testing) | 4 | 2 | 9 | 20 | 31 |
-| [Debugging and profiling](#debugging-and-profiling) | 9 | 5 | 7 | 63 | 75 |
+| [Debugging and profiling](#debugging-and-profiling) | 9 | 4 | 8 | 68 | 80 |
 | [Git and GitHub](#git-and-github) | 8 | 0 | 1 | 56 | 57 |
-| [AI agents](#ai-agents) | 6 | 1 | 8 | 38 | 47 |
+| [AI agents](#ai-agents) | 6 | 1 | 7 | 38 | 46 |
 | [Extensions](#extensions) | 3 | 4 | 0 | 15 | 19 |
 | [Services and databases](#services-and-databases) | 6 | 2 | 0 | 32 | 34 |
 | [Localization](#localization) | 2 | 2 | 0 | 8 | 10 |
 | [Scratch sessions and notebooks](#scratch-sessions-and-notebooks) | 2 | 0 | 1 | 9 | 10 |
 | [Performance and release quality](#performance-and-release-quality) | 7 | 7 | 27 | 13 | 47 |
-| **Total** | 117 | 85 | 213 | 513 | 811 |
+| **Total** | 117 | 84 | 213 | 518 | 815 |
 
 ## Desktop foundation
 
@@ -928,30 +928,46 @@ This index groups the [original backlog](https://github.com/starrybloom/mink/iss
 
 | Issue | Area |
 | --- | --- |
-| [#116](https://github.com/starrybloom/mink/issues/116) Start and end a debugging session | backend · desktop |
+| [#116](https://github.com/starrybloom/mink/issues/116) Start, restart and end a debugging session | backend · desktop |
 | [#117](https://github.com/starrybloom/mink/issues/117) Attach to a running .NET process | backend · desktop |
 | [#118](https://github.com/starrybloom/mink/issues/118) Toggle a source breakpoint in the gutter | backend · desktop |
-| [#119](https://github.com/starrybloom/mink/issues/119) Pause only when a breakpoint condition holds | backend · desktop |
+| [#119](https://github.com/starrybloom/mink/issues/119) Configure conditional and hit-count breakpoints inline | backend · desktop |
 | [#120](https://github.com/starrybloom/mink/issues/120) Break when a named function is entered | backend · desktop |
-| [#121](https://github.com/starrybloom/mink/issues/121) Choose which exceptions interrupt execution | backend · desktop |
+| [#121](https://github.com/starrybloom/mink/issues/121) Configure exception break rules in Exception Settings | backend · desktop |
 | [#122](https://github.com/starrybloom/mink/issues/122) Pause, continue and step through execution | backend · desktop |
-| [#123](https://github.com/starrybloom/mink/issues/123) Select a thread and stack frame | backend · desktop |
-| [#124](https://github.com/starrybloom/mink/issues/124) Expand local variables on demand | backend · desktop |
-| [#125](https://github.com/starrybloom/mink/issues/125) Evaluate and refresh watch expressions | backend · desktop |
+| [#123](https://github.com/starrybloom/mink/issues/123) Inspect threads and navigate the Call Stack | backend · desktop |
+| [#124](https://github.com/starrybloom/mink/issues/124) Inspect variables in the Autos and Locals windows | backend · desktop |
+| [#125](https://github.com/starrybloom/mink/issues/125) Monitor expressions in the Watch and QuickWatch windows | backend · desktop |
 | [#126](https://github.com/starrybloom/mink/issues/126) Keep simultaneous debugging sessions separate | backend · desktop |
+| [#142](https://github.com/starrybloom/mink/issues/142) Analyze exceptions and paused frames with AI debugging assistance | desktop |
+| [#242](https://github.com/starrybloom/mink/issues/242) Pin DataTips beside source across stops | backend · desktop |
+| [#248](https://github.com/starrybloom/mink/issues/248) Browse debugger stops and events in the Diagnostic Tools Events timeline | backend · desktop |
+| [#250](https://github.com/starrybloom/mink/issues/250) Monitor live CPU and memory in the Diagnostic Tools window | backend · desktop |
+| [#251](https://github.com/starrybloom/mink/issues/251) Inspect sampled CPU hot paths in the CPU Usage tool | backend · desktop |
+| [#252](https://github.com/starrybloom/mink/issues/252) Capture and compare managed memory snapshots in the Memory Usage tool | backend · desktop |
+| [#253](https://github.com/starrybloom/mink/issues/253) Display PerfTips elapsed time between debugger stops | backend · desktop |
+| [#259](https://github.com/starrybloom/mink/issues/259) Live code editing with Hot Reload (Apply Code Changes) | backend · desktop |
+| [#490](https://github.com/starrybloom/mink/issues/490) Navigate historical stop snapshots with Step Backward and Step Forward | backend · desktop |
+| [#542](https://github.com/starrybloom/mink/issues/542) Send standard input to a running debug target | backend · desktop |
+| [#819](https://github.com/starrybloom/mink/issues/819) Inspect thrown exceptions with the inline Exception Helper | backend · desktop |
+| [#821](https://github.com/starrybloom/mink/issues/821) Manage source and function breakpoints in the Breakpoints window | backend · desktop |
+| [#822](https://github.com/starrybloom/mink/issues/822) Navigate directly to a line with Run to Click and Run to Cursor | backend · desktop |
+| [#823](https://github.com/starrybloom/mink/issues/823) Inspect paused variables with editor DataTips | backend · desktop |
+| [#824](https://github.com/starrybloom/mink/issues/824) View debug output and evaluate expressions in the Debug Console and Immediate window | backend · desktop |
+| [#825](https://github.com/starrybloom/mink/issues/825) Launch browser and validate HTTPS dev-cert for ASP.NET Core F5 debugging | backend · desktop |
+| [#826](https://github.com/starrybloom/mink/issues/826) Support Visual Studio format specifiers and Make Object ID in Watch, Locals, and Immediate | backend · desktop |
 
 ### [Debugger execution controls](https://github.com/starrybloom/mink/milestone/32)
 
 | Issue | Area |
 | --- | --- |
 | [#229](https://github.com/starrybloom/mink/issues/229) Check launch prerequisites before debugging | backend · desktop |
-| [#230](https://github.com/starrybloom/mink/issues/230) Restart the selected debug launch | backend · desktop |
+| [#230](https://github.com/starrybloom/mink/issues/230) Offer a fresh launch when restart fails | backend · desktop |
 | [#231](https://github.com/starrybloom/mink/issues/231) Find and reattach to recent debug targets | backend · desktop |
-| [#232](https://github.com/starrybloom/mink/issues/232) Run to the selected source line | backend · desktop |
 | [#233](https://github.com/starrybloom/mink/issues/233) Choose which call to step into | backend · desktop |
 | [#234](https://github.com/starrybloom/mink/issues/234) Review a proposed next statement | backend · desktop |
 | [#235](https://github.com/starrybloom/mink/issues/235) Organize breakpoints into named groups | desktop |
-| [#236](https://github.com/starrybloom/mink/issues/236) Stop on a chosen breakpoint hit count | backend · desktop |
+| [#236](https://github.com/starrybloom/mink/issues/236) Stop a function breakpoint on a chosen hit count | backend · desktop |
 | [#237](https://github.com/starrybloom/mink/issues/237) Log a tracepoint without pausing | backend · desktop |
 | [#238](https://github.com/starrybloom/mink/issues/238) Pause when a selected value changes | backend · desktop |
 | [#239](https://github.com/starrybloom/mink/issues/239) Activate a breakpoint after another stop | backend · desktop |
@@ -962,29 +978,20 @@ This index groups the [original backlog](https://github.com/starrybloom/mink/iss
 | Issue | Area |
 | --- | --- |
 | [#241](https://github.com/starrybloom/mink/issues/241) Control implicit debugger evaluation | backend · desktop |
-| [#242](https://github.com/starrybloom/mink/issues/242) Inspect and pin a value beside source | backend · desktop |
-| [#243](https://github.com/starrybloom/mink/issues/243) Evaluate an expression in the selected frame | backend · desktop |
 | [#244](https://github.com/starrybloom/mink/issues/244) Page through large collections and structured values | backend · desktop |
 | [#245](https://github.com/starrybloom/mink/issues/245) Compare captured values across stops | backend · desktop |
 | [#246](https://github.com/starrybloom/mink/issues/246) Confirm debugger value changes | backend · desktop |
-| [#247](https://github.com/starrybloom/mink/issues/247) Inspect nested exception details | backend · desktop |
-| [#248](https://github.com/starrybloom/mink/issues/248) Browse a bounded timeline of debug events | backend · desktop |
 | [#249](https://github.com/starrybloom/mink/issues/249) Export selected debugger evidence | backend · desktop |
 
 ### [Runtime profiling and crash investigation](https://github.com/starrybloom/mink/milestone/34)
 
 | Issue | Area |
 | --- | --- |
-| [#250](https://github.com/starrybloom/mink/issues/250) Record CPU and memory counters for one process | backend · desktop |
-| [#251](https://github.com/starrybloom/mink/issues/251) Inspect sampled CPU hot paths | backend · desktop |
-| [#252](https://github.com/starrybloom/mink/issues/252) Compare two managed memory snapshots | backend · desktop |
-| [#253](https://github.com/starrybloom/mink/issues/253) Display elapsed time between debugger stops | backend · desktop |
 | [#254](https://github.com/starrybloom/mink/issues/254) Compare profiled build configurations | backend · desktop |
 | [#255](https://github.com/starrybloom/mink/issues/255) Open a crash dump for read-only inspection | backend · desktop |
 | [#256](https://github.com/starrybloom/mink/issues/256) Inspect logical async call chains | backend · desktop |
 | [#257](https://github.com/starrybloom/mink/issues/257) Inspect reported lock contention | backend · desktop |
 | [#258](https://github.com/starrybloom/mink/issues/258) Correlate debugger stops with service traces | backend · desktop |
-| [#259](https://github.com/starrybloom/mink/issues/259) Review and apply supported Hot Reload edits | backend · desktop |
 
 ### [Compiled instructions and stack traces](https://github.com/starrybloom/mink/milestone/53)
 
@@ -1001,12 +1008,11 @@ This index groups the [original backlog](https://github.com/starrybloom/mink/iss
 
 | Issue | Area |
 | --- | --- |
-| [#485](https://github.com/starrybloom/mink/issues/485) Show all debug sessions and their ownership | backend · desktop |
+| [#485](https://github.com/starrybloom/mink/issues/485) Show each debug session's launch profile | backend · desktop |
 | [#486](https://github.com/starrybloom/mink/issues/486) Skip external frames when supported | backend · desktop |
 | [#487](https://github.com/starrybloom/mink/issues/487) Reorder watches and choose display formats | desktop |
 | [#488](https://github.com/starrybloom/mink/issues/488) Review custom debugger visualizers before use | backend · desktop |
 | [#489](https://github.com/starrybloom/mink/issues/489) Suspend and resume a selected thread when supported | backend · desktop |
-| [#490](https://github.com/starrybloom/mink/issues/490) Verify reverse execution separately from event history | backend |
 | [#491](https://github.com/starrybloom/mink/issues/491) Inspect a bounded region of paused process memory | backend · desktop |
 
 ### [Breakpoint precision and fast iteration](https://github.com/starrybloom/mink/milestone/73)
@@ -1037,12 +1043,11 @@ This index groups the [original backlog](https://github.com/starrybloom/mink/iss
 
 | Issue | Area |
 | --- | --- |
-| [#537](https://github.com/starrybloom/mink/issues/537) Add a watch from a selected source expression | backend · desktop |
+| [#537](https://github.com/starrybloom/mink/issues/537) Add a watch from a multi-line selection without duplicates | backend · desktop |
 | [#538](https://github.com/starrybloom/mink/issues/538) Keep watch lists separate by launch target | desktop |
 | [#539](https://github.com/starrybloom/mink/issues/539) Inspect a collection of records as a searchable table | backend · desktop |
 | [#540](https://github.com/starrybloom/mink/issues/540) Explore a captured JSON value as a tree | desktop |
 | [#541](https://github.com/starrybloom/mink/issues/541) Recall prior debugger expressions without executing them | desktop |
-| [#542](https://github.com/starrybloom/mink/issues/542) Send standard input to a running debug target | backend · desktop |
 
 ## Git and GitHub
 
@@ -1165,7 +1170,6 @@ This index groups the [original backlog](https://github.com/starrybloom/mink/iss
 | --- | --- |
 | [#140](https://github.com/starrybloom/mink/issues/140) Prepare a question about a build error | desktop |
 | [#141](https://github.com/starrybloom/mink/issues/141) Ask about a single Git change | desktop |
-| [#142](https://github.com/starrybloom/mink/issues/142) Ask about the selected paused frame | desktop |
 | [#143](https://github.com/starrybloom/mink/issues/143) Limit an assistant edit to one selection | backend · desktop |
 | [#144](https://github.com/starrybloom/mink/issues/144) Propose a C# test in an existing test document | backend · desktop |
 | [#145](https://github.com/starrybloom/mink/issues/145) Offer local line suggestions on demand | backend · desktop |
