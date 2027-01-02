@@ -1,0 +1,8 @@
+# What netcoredbg-osx-arm64.zip is built from. Replace it with the zip.
+# inputs-sha256: cat build.sh patches/*.patch | shasum -a 256 (in tools/netcoredbg).
+netcoredbg-commit: 9744e1f051866215611b8440c638042aa2aa2f72
+runtime-commit: 6aa72daa24f66c01c3d7b6a32519e9d21396deec
+mink-commit: fc71236407a7988ca66baecf3de1f1dda8be9f7b
+workflow-run-id: 53275182750
+zip-sha256: 1b8c2c2cf2b917ac7281883b365b7985f1a8e0755d1ce88666fcb15bcf03bb92
+inputs-sha256: 02dd717efc52300fbc1005f90d8fab35c795b726ef573a88d59003b8ed08bbbe

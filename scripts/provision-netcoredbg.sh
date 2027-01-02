@@ -6,7 +6,9 @@
 # By default provisioning is offline/cache-only: the cached tool directory is
 # copied from $NETCOREDBG_DIR (default $HOME/.mink/tools/netcoredbg). Pass
 # --fetch (or NETCOREDBG_FETCH=1) to download a missing tool strictly verified
-# against tools/bundled-tools.lock.json into $NETCOREDBG_DIR. A fetched copy
+# against tools/bundled-tools.lock.json into $NETCOREDBG_DIR. An asset the
+# lockfile names by "path" is checked into the repository: it is verified and
+# unpacked into the default cache without --fetch or a download. A fetched copy
 # records its asset's SHA-256 and is refused (or fetched again) once the lockfile
 # pins a different one, so an old cache never replaces the pinned build (#837).
 # A hand-made directory given with --source is trusted as it is. Pass --from-path
@@ -118,10 +120,11 @@ fetch_tool() {
         echo "error: lockfile not found at $LOCKFILE" >&2
         return 1
     fi
-    python3 - "$LOCKFILE" "$SRC_ROOT" <<'PY'
+    python3 - "$LOCKFILE" "$SRC_ROOT" "$ROOT" <<'PY'
 import hashlib
 import json
 import os
+import pathlib
 import platform
 import shutil
 import sys
@@ -130,7 +133,7 @@ import tempfile
 import urllib.request
 import zipfile
 
-lock_path, src_root = sys.argv[1], sys.argv[2]
+lock_path, src_root, root_dir = sys.argv[1], sys.argv[2], sys.argv[3]
 
 with open(lock_path, "r", encoding="utf-8") as handle:
     lock = json.load(handle)
@@ -193,8 +196,13 @@ os.makedirs(os.path.dirname(src_root) or ".", exist_ok=True)
 stage_dir = tempfile.mkdtemp(prefix="mink-fetch-netcoredbg-")
 try:
     archive = os.path.join(stage_dir, "_download")
-    print(f"downloading netcoredbg {entry.get('version', '')} ({plat})...")
-    download_verified(asset["url"], asset["sha256"], archive)
+    if "path" in asset:
+        print(f"unpacking netcoredbg {entry.get('version', '')} ({plat}) from {asset['path']}...")
+        url = pathlib.Path(root_dir, asset["path"]).resolve().as_uri()
+    else:
+        print(f"downloading netcoredbg {entry.get('version', '')} ({plat})...")
+        url = asset["url"]
+    download_verified(url, asset["sha256"], archive)
 
     extract_dir = os.path.join(stage_dir, "_extract")
     os.makedirs(extract_dir, exist_ok=True)
@@ -239,30 +247,30 @@ finally:
 PY
 }
 
-# SHA-256 the lockfile pins for this platform; empty when it pins none.
-pinned_sha256() {
+# A field of the asset the lockfile pins for this platform; empty when unset.
+pinned() {
     [ -f "$LOCKFILE" ] || return 0
-    python3 - "$LOCKFILE" "$(uname -s)" "$(uname -m)" <<'PY'
+    python3 - "$LOCKFILE" "$(uname -s)" "$(uname -m)" "$1" <<'PY'
 import json
 import sys
 
-lock_path, system, machine = sys.argv[1:4]
+lock_path, system, machine, field = sys.argv[1:5]
 system = {"darwin": "macos", "linux": "linux"}.get(system.lower(), "windows")
 arch = "arm64" if machine.lower() in ("arm64", "aarch64") else "x64"
 with open(lock_path, "r", encoding="utf-8") as handle:
     tools = json.load(handle).get("tools", [])
 for tool in tools:
     if tool.get("name") == "netcoredbg":
-        print(tool.get("assets", {}).get(f"{system}-{arch}", {}).get("sha256", ""))
+        print(tool.get("assets", {}).get(f"{system}-{arch}", {}).get(field, ""))
 PY
 }
 
 # True when a cached directory is not the build the lockfile pins.
 is_stale() {
-    pinned="$(pinned_sha256)"
-    [ -n "$pinned" ] || return 1
+    sha="$(pinned sha256)"
+    [ -n "$sha" ] || return 1
     if [ -f "$1/$MARKER" ]; then
-        [ "$(cat "$1/$MARKER")" != "$pinned" ]
+        [ "$(cat "$1/$MARKER")" != "$sha" ]
     else
         case "$1" in
             "$DEFAULT_ROOT"|"$DEFAULT_ROOT"/*) return 0 ;;
@@ -305,6 +313,12 @@ validate_macos_bundle() {
     done
     return 0
 }
+
+# A checked-in asset needs no download, so it fills the default cache without
+# --fetch. A directory the caller chose is only replaced with --fetch.
+if [ "$SRC_ROOT" = "$DEFAULT_ROOT" ] && [ -n "$(pinned path)" ]; then
+    FETCH=1
+fi
 
 found="$(find_tool || true)"
 case "$found" in

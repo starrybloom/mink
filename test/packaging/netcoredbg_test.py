@@ -96,8 +96,59 @@ class NetcoredbgPackagingTests(unittest.TestCase):
         self.assertEqual(tool["version"], "3.2.0-1092")
         self.assertIn("arm64-only", tool["macos_bundling_policy"])
         self.assertNotIn("macos-x64", tool["assets"])
-        self.assertEqual(tool["assets"]["macos-arm64"]["sha256"],
-                         "6526d07063faaf6fcb37dbe67902945a02ce1f42229b12db58afd763d373aff8")
+        asset = tool["assets"]["macos-arm64"]
+        self.assertNotIn("url", asset)
+        self.assertTrue(all(licence["bundled"] for licence in tool["licenses"]))
+
+    def test_checked_in_package_matches_the_lock_and_its_sources(self):
+        lock = json.loads((ROOT / "tools/bundled-tools.lock.json").read_text())
+        tool = next(tool for tool in lock["tools"] if tool["name"] == "netcoredbg")
+        asset = tool["assets"]["macos-arm64"]
+        package = ROOT / asset["path"]
+        provenance = dict(
+            line.split(": ", 1)
+            for line in (package.parent / "PROVENANCE").read_text().splitlines()
+            if ": " in line and not line.startswith("#"))
+
+        digest = hashlib.sha256(package.read_bytes()).hexdigest()
+        self.assertEqual(digest, asset["sha256"])
+        self.assertEqual(digest, provenance["zip-sha256"])
+
+        tools = ROOT / "tools/netcoredbg"
+        inputs = hashlib.sha256()
+        for source in [tools / "build.sh", *sorted((tools / "patches").glob("*.patch"))]:
+            inputs.update(source.read_bytes())
+        self.assertEqual(inputs.hexdigest(), provenance["inputs-sha256"],
+                         "build.sh or a patch changed: rebuild the package (see PROVENANCE)")
+        build = (tools / "build.sh").read_text()
+        for name, variable in [("netcoredbg-commit", "NETCOREDBG_COMMIT"),
+                               ("runtime-commit", "RUNTIME_COMMIT")]:
+            self.assertIn(f"{variable}={provenance[name]}\n", build)
+
+        with zipfile.ZipFile(package) as bundle:
+            notices = bundle.read("netcoredbg/THIRD-PARTY-NOTICES.txt").decode()
+        self.assertIn("third_party/linenoise-ng/LICENSE", notices)
+        self.assertIn("third_party/json/LICENSE.MIT", notices)
+
+    def test_checked_in_package_is_verified_and_unpacked_without_fetch(self):
+        args = self.fetch_fixture()
+        lock = json.loads((self.root / "lock.json").read_text())
+        asset = lock["tools"][0]["assets"]["macos-arm64"]
+        del asset["url"]
+        asset["path"] = "adapter.zip"
+        self.write("lock.json", json.dumps(lock))
+        self.env["HOME"] = str(self.root / "home")
+        offline = ["--dest", self.root / "dest", "--lockfile", self.root / "lock.json"]
+        self.run_script("provision-netcoredbg.sh", *offline)
+        self.assertTrue((self.root / "dest/netcoredbg").exists())
+        # A directory the caller chose is left alone without --fetch.
+        self.run_script("provision-netcoredbg.sh", *offline, "--source", self.root / "chosen",
+                        succeeds=False)
+        self.assertFalse((self.root / "chosen").exists())
+        asset["sha256"] = "0" * 64
+        self.write("lock.json", json.dumps(lock))
+        self.assertIn("SHA256 mismatch",
+                      self.run_script("provision-netcoredbg.sh", *args[:1], *offline, succeeds=False))
 
     def test_arm64_fetch_verifies_digest_and_rejects_mismatch(self):
         args = self.fetch_fixture(digest="0" * 64)
