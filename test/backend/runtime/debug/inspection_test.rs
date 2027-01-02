@@ -690,6 +690,196 @@ if (total > 0)
 }
 
 #[test]
+fn extract_autos_expressions_reads_interpolation_holes_in_regular_and_verbatim_strings() {
+    let source = r#"
+var total = Sum(orders) + i;
+Console.WriteLine($"{text} total={total:N2} {order.Customer.Name} {{literal}} {{{visible}}} {GetName()} {customer.GetName()} {Format(box.Value)} {amount,alignWidth:N2} {other:fmtText}");
+var path = $@"{root}\{folder.Name}";
+var path2 = @$"{root}\{{escaped}} {items.Count,10:N2}";
+var quoted = $@"He said ""{speaker}"" to {{literal}} {target.Name}";
+var quoted2 = @$"He said ""{speaker}"" and {{{visible2}}}";
+"#;
+    let paused = extract_autos_expressions(source, 3);
+    for expected in [
+        "text",
+        "total",
+        "order",
+        "order.Customer.Name",
+        "visible",
+        "customer",
+        "box",
+        "box.Value",
+        "amount",
+        "other",
+        "orders",
+        "i",
+    ] {
+        assert!(
+            paused.contains(&expected.to_string()),
+            "missing {expected} in {paused:?}"
+        );
+    }
+    for forbidden in [
+        "literal",
+        "N2",
+        "GetName",
+        "customer.GetName",
+        "Format",
+        "alignWidth",
+        "fmtText",
+        "WriteLine",
+        "Sum",
+    ] {
+        assert!(
+            paused.iter().all(|expr| expr != forbidden),
+            "unexpected {forbidden} in {paused:?}"
+        );
+    }
+
+    let verbatim = extract_autos_expressions(source, 4);
+    for expected in ["root", "folder", "folder.Name"] {
+        assert!(
+            verbatim.contains(&expected.to_string()),
+            "missing {expected} in {verbatim:?}"
+        );
+    }
+    let verbatim_reordered = extract_autos_expressions(source, 5);
+    for expected in ["root", "items", "items.Count"] {
+        assert!(
+            verbatim_reordered.contains(&expected.to_string()),
+            "missing {expected} in {verbatim_reordered:?}"
+        );
+    }
+    for forbidden in ["escaped", "10", "N2"] {
+        assert!(
+            verbatim_reordered.iter().all(|expr| expr != forbidden),
+            "unexpected {forbidden} in {verbatim_reordered:?}"
+        );
+    }
+    let quoted = extract_autos_expressions(source, 6);
+    for expected in ["speaker", "target", "target.Name"] {
+        assert!(
+            quoted.contains(&expected.to_string()),
+            "missing {expected} in {quoted:?}"
+        );
+    }
+    assert!(quoted.iter().all(|expr| expr != "literal"), "{quoted:?}");
+    let quoted2 = extract_autos_expressions(source, 7);
+    for expected in ["speaker", "visible2"] {
+        assert!(
+            quoted2.contains(&expected.to_string()),
+            "missing {expected} in {quoted2:?}"
+        );
+    }
+}
+
+#[test]
+fn extract_autos_expressions_reads_interpolation_holes_in_raw_strings() {
+    let source = r#"
+var label = $"Hello {name} {order.Total:N2}";
+var raw = $"""raw {name} {order.Total,10:N2} """;
+var json = $$"""{"customer": "{{customer.Name}}", "total": {{order.Total,8:N2}}, "literal": {notVar}}""";
+var triple = $$$"""literal {{notVar}} {{{{triple.Name}}}} {{{triple.Total,5:N2}}}""";
+var multi = $"""
+    first {alpha}
+    second {beta.Value,12:N2}
+    """;
+"#;
+    let json = extract_autos_expressions(source, 4);
+    for expected in [
+        "customer",
+        "customer.Name",
+        "order",
+        "order.Total",
+        "name",
+    ] {
+        assert!(
+            json.contains(&expected.to_string()),
+            "missing {expected} in {json:?}"
+        );
+    }
+    for forbidden in ["notVar", "literal", "8", "N2", "10", "12"] {
+        assert!(
+            json.iter().all(|expr| expr != forbidden),
+            "unexpected {forbidden} in {json:?}"
+        );
+    }
+
+    let triple = extract_autos_expressions(source, 5);
+    for expected in ["triple", "triple.Name", "triple.Total"] {
+        assert!(
+            triple.contains(&expected.to_string()),
+            "missing {expected} in {triple:?}"
+        );
+    }
+    for forbidden in ["notVar", "5", "N2"] {
+        assert!(
+            triple.iter().all(|expr| expr != forbidden),
+            "unexpected {forbidden} in {triple:?}"
+        );
+    }
+
+    // Holes in a multiline raw string stay on the statement's first sanitized line,
+    // so they are visible whether paused on the start line or inside the string.
+    for paused_line in [6, 7, 8] {
+        let multi = extract_autos_expressions(source, paused_line);
+        for expected in ["alpha", "beta", "beta.Value"] {
+            assert!(
+                multi.contains(&expected.to_string()),
+                "line {paused_line}: missing {expected} in {multi:?}"
+            );
+        }
+        for forbidden in ["first", "second", "12", "N2"] {
+            assert!(
+                multi.iter().all(|expr| expr != forbidden),
+                "line {paused_line}: unexpected {forbidden} in {multi:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn fetch_variables_builds_autos_inside_interpolated_string_holes() {
+    let workspace = temp_dir("vars-interpolation");
+    let source_file = write_file(
+        &workspace,
+        "Program.cs",
+        "var total = Sum(orders) + i;\nConsole.WriteLine($\"{text} total={total}\");\n",
+    );
+    let mock = MockDapInspector::new(2);
+    mock.set_scopes(7, vec![raw_scope("Locals", 100)]);
+    mock.set_variables(
+        100,
+        vec![
+            raw_var("orders", "List (2)", Some("List<int>"), 0),
+            raw_var("i", "3", Some("int"), 0),
+            raw_var("total", "9", Some("int"), 0),
+            raw_var("text", "sum", Some("string"), 0),
+        ],
+    );
+    let tracker = VariableChangeTracker::new();
+    let snapshot = fetch_variables(
+        1,
+        2,
+        7,
+        Some(&source_file),
+        2,
+        None,
+        &tracker,
+        &mock,
+    )
+    .unwrap();
+    let autos: Vec<&str> = snapshot.autos.iter().map(|node| node.name.as_str()).collect();
+    for expected in ["orders", "i", "total", "text"] {
+        assert!(
+            autos.contains(&expected),
+            "missing {expected} in {autos:?}"
+        );
+    }
+    assert!(autos.iter().all(|name| *name != "Sum" && *name != "WriteLine"));
+}
+
+#[test]
 fn fetch_variables_builds_locals_autos_and_tracks_changed_values() {
     let workspace = temp_dir("vars");
     let source_file = write_file(

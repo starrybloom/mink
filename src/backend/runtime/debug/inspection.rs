@@ -615,106 +615,470 @@ fn is_csharp_keyword(ident: &str) -> bool {
     )
 }
 
-/// Strips C# comments and string/char literals while preserving line breaks.
-fn sanitize_csharp_lines(source: &str) -> Vec<String> {
-    let chars: Vec<char> = source.chars().collect();
-    let mut lines = vec![String::new()];
-    let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
-        if c == '\n' {
-            lines.push(String::new());
-            i += 1;
-            continue;
+#[derive(Clone, Copy)]
+struct StringStart {
+    content_start: usize,
+    dollars: usize,
+    verbatim: bool,
+    raw_quotes: Option<usize>,
+}
+
+struct CSharpSanitizer {
+    chars: Vec<char>,
+    lines: Vec<String>,
+}
+
+impl CSharpSanitizer {
+    fn new(source: &str) -> Self {
+        Self {
+            chars: source.chars().collect(),
+            lines: vec![String::new()],
         }
-        if c == '\r' {
-            i += 1;
-            continue;
-        }
-        if c == '/' && chars.get(i + 1) == Some(&'/') {
-            while i < chars.len() && chars[i] != '\n' {
-                i += 1;
-            }
-            continue;
-        }
-        if c == '/' && chars.get(i + 1) == Some(&'*') {
-            i += 2;
-            while i < chars.len() {
-                if chars[i] == '*' && chars.get(i + 1) == Some(&'/') {
-                    i += 2;
-                    break;
-                }
-                if chars[i] == '\n' {
-                    lines.push(String::new());
-                }
-                i += 1;
-            }
-            continue;
-        }
-        let mut j = i;
-        let mut verbatim = false;
-        while j < chars.len() && (chars[j] == '$' || (!verbatim && chars[j] == '@')) {
-            if chars[j] == '@' {
-                verbatim = true;
-            }
-            j += 1;
-        }
-        if j < chars.len() && chars[j] == '"' {
-            i = j + 1;
-            while i < chars.len() {
-                let string_char = chars[i];
-                if !verbatim && string_char == '\\' {
-                    i += 2;
-                    continue;
-                }
-                if string_char == '"' {
-                    if verbatim && chars.get(i + 1) == Some(&'"') {
-                        i += 2;
-                        continue;
-                    }
-                    i += 1;
-                    break;
-                }
-                if string_char == '\n' {
-                    lines.push(String::new());
-                    i += 1;
-                    continue;
-                }
-                i += 1;
-            }
-            if let Some(line) = lines.last_mut() {
-                line.push(' ');
-            }
-            continue;
-        }
-        if c == '\'' {
-            i += 1;
-            while i < chars.len() {
-                let char_literal = chars[i];
-                if char_literal == '\\' {
-                    i += 2;
-                    continue;
-                }
-                if char_literal == '\'' {
-                    i += 1;
-                    break;
-                }
-                if char_literal == '\n' {
-                    break;
-                }
-                i += 1;
-            }
-            if let Some(line) = lines.last_mut() {
-                line.push(' ');
-            }
-            continue;
-        }
-        if let Some(line) = lines.last_mut() {
+    }
+
+    fn push(&mut self, c: char) {
+        if let Some(line) = self.lines.last_mut() {
             line.push(c);
         }
-        i += 1;
     }
-    lines
+
+    fn push_at(&mut self, anchor: usize, c: char) {
+        if let Some(line) = self.lines.get_mut(anchor) {
+            line.push(c);
+        }
+    }
+
+    fn newline(&mut self) {
+        self.lines.push(String::new());
+    }
+
+    fn run_len(&self, start: usize, expected: char) -> usize {
+        let mut end = start;
+        while end < self.chars.len() && self.chars[end] == expected {
+            end += 1;
+        }
+        end - start
+    }
+
+    fn string_start(&self, i: usize) -> Option<StringStart> {
+        let len = self.chars.len();
+        if i >= len {
+            return None;
+        }
+        let c = self.chars[i];
+        if c == '$' {
+            let mut j = i;
+            while j < len && self.chars[j] == '$' {
+                j += 1;
+            }
+            let dollars = j - i;
+            if j < len && self.chars[j] == '"' {
+                let quotes = self.run_len(j, '"');
+                if quotes >= 3 {
+                    return Some(StringStart {
+                        content_start: j + quotes,
+                        dollars,
+                        verbatim: false,
+                        raw_quotes: Some(quotes),
+                    });
+                }
+                if dollars == 1 {
+                    return Some(StringStart {
+                        content_start: j + 1,
+                        dollars: 1,
+                        verbatim: false,
+                        raw_quotes: None,
+                    });
+                }
+                return None;
+            }
+            if dollars == 1 && j + 1 < len && self.chars[j] == '@' && self.chars[j + 1] == '"' {
+                return Some(StringStart {
+                    content_start: j + 2,
+                    dollars: 1,
+                    verbatim: true,
+                    raw_quotes: None,
+                });
+            }
+            return None;
+        }
+        if c == '@' {
+            if i + 1 < len && self.chars[i + 1] == '"' {
+                return Some(StringStart {
+                    content_start: i + 2,
+                    dollars: 0,
+                    verbatim: true,
+                    raw_quotes: None,
+                });
+            }
+            if i + 2 < len && self.chars[i + 1] == '$' && self.chars[i + 2] == '"' {
+                return Some(StringStart {
+                    content_start: i + 3,
+                    dollars: 1,
+                    verbatim: true,
+                    raw_quotes: None,
+                });
+            }
+            return None;
+        }
+        if c == '"' {
+            let quotes = self.run_len(i, '"');
+            if quotes >= 3 {
+                return Some(StringStart {
+                    content_start: i + quotes,
+                    dollars: 0,
+                    verbatim: false,
+                    raw_quotes: Some(quotes),
+                });
+            }
+            return Some(StringStart {
+                content_start: i + 1,
+                dollars: 0,
+                verbatim: false,
+                raw_quotes: None,
+            });
+        }
+        None
+    }
+
+    fn skip_line_comment(&self, mut i: usize) -> usize {
+        while i < self.chars.len() && self.chars[i] != '\n' {
+            i += 1;
+        }
+        i
+    }
+
+    fn skip_block_comment(&mut self, mut i: usize) -> usize {
+        i += 2;
+        while i < self.chars.len() {
+            if self.chars[i] == '*' && self.chars.get(i + 1) == Some(&'/') {
+                return i + 2;
+            }
+            if self.chars[i] == '\n' {
+                self.newline();
+            }
+            i += 1;
+        }
+        self.chars.len()
+    }
+
+    fn skip_char_literal(&self, mut i: usize) -> usize {
+        i += 1;
+        while i < self.chars.len() {
+            let c = self.chars[i];
+            if c == '\\' {
+                i += 2;
+                continue;
+            }
+            if c == '\'' {
+                return i + 1;
+            }
+            if c == '\n' {
+                break;
+            }
+            i += 1;
+        }
+        i
+    }
+
+    fn scan_string(&mut self, start: StringStart, emit: bool, anchor: usize) -> usize {
+        self.push_at(anchor, ' ');
+        let end = match start.raw_quotes {
+            Some(quotes) => {
+                self.scan_raw_string(start.content_start, quotes, start.dollars, emit, anchor)
+            }
+            None => self.scan_quoted_string(
+                start.content_start,
+                start.verbatim,
+                start.dollars > 0,
+                emit,
+                anchor,
+            ),
+        };
+        self.push_at(anchor, ' ');
+        end
+    }
+
+    fn scan_quoted_string(
+        &mut self,
+        mut i: usize,
+        verbatim: bool,
+        interpolated: bool,
+        emit: bool,
+        anchor: usize,
+    ) -> usize {
+        let len = self.chars.len();
+        while i < len {
+            let c = self.chars[i];
+            if c == '\n' {
+                self.newline();
+                i += 1;
+                continue;
+            }
+            if c == '\r' {
+                i += 1;
+                continue;
+            }
+            if !verbatim && c == '\\' {
+                i += 1;
+                if i < len {
+                    if self.chars[i] == '\n' {
+                        self.newline();
+                    }
+                    i += 1;
+                }
+                continue;
+            }
+            if c == '"' {
+                if verbatim && self.chars.get(i + 1) == Some(&'"') {
+                    i += 2;
+                    continue;
+                }
+                return i + 1;
+            }
+            if interpolated && c == '{' {
+                if self.chars.get(i + 1) == Some(&'{') {
+                    i += 2;
+                    continue;
+                }
+                i = self.scan_hole(i + 1, 1, emit, anchor);
+                self.push_at(anchor, ' ');
+                continue;
+            }
+            if interpolated && c == '}' {
+                if self.chars.get(i + 1) == Some(&'}') {
+                    i += 2;
+                    continue;
+                }
+                i += 1;
+                continue;
+            }
+            i += 1;
+        }
+        len
+    }
+
+    fn scan_raw_string(
+        &mut self,
+        mut i: usize,
+        quotes: usize,
+        dollars: usize,
+        emit: bool,
+        anchor: usize,
+    ) -> usize {
+        let len = self.chars.len();
+        while i < len {
+            let c = self.chars[i];
+            if c == '\n' {
+                self.newline();
+                i += 1;
+                continue;
+            }
+            if c == '\r' {
+                i += 1;
+                continue;
+            }
+            if c == '"' {
+                let run = self.run_len(i, '"');
+                if run >= quotes {
+                    return i + quotes;
+                }
+                i += run;
+                continue;
+            }
+            if dollars > 0 && c == '{' {
+                let run = self.run_len(i, '{');
+                i += run;
+                if run >= dollars {
+                    i = self.scan_hole(i, dollars, emit, anchor);
+                    self.push_at(anchor, ' ');
+                }
+                continue;
+            }
+            i += 1;
+        }
+        len
+    }
+
+    fn scan_hole(&mut self, mut i: usize, close_braces: usize, emit: bool, anchor: usize) -> usize {
+        let len = self.chars.len();
+        let mut depth = 0usize;
+        let mut in_alignment = false;
+        let mut in_format = false;
+        while i < len {
+            let c = self.chars[i];
+            if c == '\n' {
+                self.newline();
+                i += 1;
+                continue;
+            }
+            if c == '\r' {
+                i += 1;
+                continue;
+            }
+            if in_format {
+                if c == '}' {
+                    if close_braces == 1 {
+                        return i + 1;
+                    }
+                    let run = self.run_len(i, '}');
+                    if run >= close_braces {
+                        return i + close_braces;
+                    }
+                    i += run;
+                    continue;
+                }
+                i += 1;
+                continue;
+            }
+            if c == '/' && self.chars.get(i + 1) == Some(&'/') {
+                i = self.skip_line_comment(i);
+                if emit && !in_alignment {
+                    self.push_at(anchor, ' ');
+                }
+                continue;
+            }
+            if c == '/' && self.chars.get(i + 1) == Some(&'*') {
+                i = self.skip_block_comment(i);
+                if emit && !in_alignment {
+                    self.push_at(anchor, ' ');
+                }
+                continue;
+            }
+            if c == '\'' {
+                i = self.skip_char_literal(i);
+                if emit && !in_alignment {
+                    self.push_at(anchor, ' ');
+                }
+                continue;
+            }
+            if let Some(start) = self.string_start(i) {
+                i = self.scan_string(start, emit && !in_alignment, anchor);
+                continue;
+            }
+            if c == '{' {
+                depth += 1;
+                if emit && !in_alignment {
+                    self.push_at(anchor, c);
+                }
+                i += 1;
+                continue;
+            }
+            if c == '}' {
+                if depth == 0 {
+                    if close_braces == 1 {
+                        return i + 1;
+                    }
+                    let run = self.run_len(i, '}');
+                    if run >= close_braces {
+                        return i + close_braces;
+                    }
+                    i += run;
+                    continue;
+                }
+                depth -= 1;
+                if emit && !in_alignment {
+                    self.push_at(anchor, c);
+                }
+                i += 1;
+                continue;
+            }
+            if c == '(' || c == '[' {
+                depth += 1;
+                if emit && !in_alignment {
+                    self.push_at(anchor, c);
+                }
+                i += 1;
+                continue;
+            }
+            if c == ')' || c == ']' {
+                depth = depth.saturating_sub(1);
+                if emit && !in_alignment {
+                    self.push_at(anchor, c);
+                }
+                i += 1;
+                continue;
+            }
+            if depth == 0 && !in_alignment && c == ',' {
+                in_alignment = true;
+                if emit {
+                    self.push_at(anchor, ' ');
+                }
+                i += 1;
+                continue;
+            }
+            if depth == 0 && c == ':' {
+                if !in_alignment && self.chars.get(i + 1) == Some(&':') {
+                    if emit {
+                        self.push_at(anchor, ':');
+                        self.push_at(anchor, ':');
+                    }
+                    i += 2;
+                    continue;
+                }
+                in_format = true;
+                if emit {
+                    self.push_at(anchor, ' ');
+                }
+                i += 1;
+                continue;
+            }
+            if in_alignment {
+                i += 1;
+                continue;
+            }
+            if emit {
+                self.push_at(anchor, c);
+            }
+            i += 1;
+        }
+        len
+    }
+
+    fn sanitize(mut self) -> Vec<String> {
+        let mut i = 0;
+        while i < self.chars.len() {
+            let c = self.chars[i];
+            if c == '\n' {
+                self.newline();
+                i += 1;
+                continue;
+            }
+            if c == '\r' {
+                i += 1;
+                continue;
+            }
+            if c == '/' && self.chars.get(i + 1) == Some(&'/') {
+                i = self.skip_line_comment(i);
+                continue;
+            }
+            if c == '/' && self.chars.get(i + 1) == Some(&'*') {
+                i = self.skip_block_comment(i);
+                continue;
+            }
+            if c == '\'' {
+                i = self.skip_char_literal(i);
+                self.push(' ');
+                continue;
+            }
+            if let Some(start) = self.string_start(i) {
+                let anchor = self.lines.len().saturating_sub(1);
+                i = self.scan_string(start, true, anchor);
+                continue;
+            }
+            self.push(c);
+            i += 1;
+        }
+        self.lines
+    }
+}
+
+/// Strips C# comments and string/char literals while preserving line breaks.
+/// Interpolation holes keep their identifiers (anchored on the statement's
+/// starting line); literal text, brace escapes, alignment and format clauses
+/// are omitted.
+fn sanitize_csharp_lines(source: &str) -> Vec<String> {
+    CSharpSanitizer::new(source).sanitize()
 }
 
 fn is_executable_csharp_line(line: &str) -> bool {
