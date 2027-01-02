@@ -1302,6 +1302,47 @@ struct DebugEditorViewsTests {
         #expect(idleLine.tooltip?.contains("Breakpoint") == true)
     }
 
+    @Test("A newly opened document scrolls to the requested line (#1082)")
+    func newlyOpenedDocumentRevealsLine() async throws {
+        _ = NSApplication.shared
+        let controller = DebugController()
+        let hosted = hostEditorForTest(filePath: "/workspace/Other.cs", text: "// other", controller: controller)
+        defer {
+            hosted.coordinator.dismantle(scrollView: hosted.scrollView)
+            hosted.window.close()
+        }
+        try await Task.sleep(for: .milliseconds(200))
+
+        // A stop in a file with no tab: a new session, with the line already selected.
+        let text = (1...200).map { "var line\($0) = \($0);" }.joined(separator: "\n")
+        let selection = NSRange(location: (text as NSString).range(of: "var line150 ").location, length: 0)
+        let session = DocumentEditorSession()
+        hosted.coordinator.update(
+            session: session, documentId: "/workspace/Program.cs", text: text, isEditable: true,
+            lineEnding: "LF", cursorLine: 150, cursorColumn: 1, scrollOffset: 0, zoomPercent: 100,
+            isFocused: true, selection: WorkbenchSelection(selection), issueNavigationRevealToken: 1
+        )
+        try await Task.sleep(for: .milliseconds(300))
+
+        let textView = session.textView
+        let layout = try #require(textView.layoutManager)
+        let container = try #require(textView.textContainer)
+        let glyphs = layout.glyphRange(forCharacterRange: selection, actualCharacterRange: nil)
+        let line = layout.boundingRect(forGlyphRange: glyphs, in: container)
+        #expect(textView.visibleRect.minY <= line.midY && line.midY <= textView.visibleRect.maxY,
+                "line at \(line.midY), visible \(textView.visibleRect)")
+    }
+
+    @Test("The unconfigured AI notice names no setting (#1083)")
+    func unconfiguredAINotice() {
+        let controller = DebugController()
+        #expect(DebugAIContextPresentation.unconfiguredExplanation(
+            status: controller.aiProviderStatus, reason: controller.aiProviderStatusReason
+        ) == "AI debugging assistance is not available yet.")
+        #expect(DebugAIContextPresentation.unconfiguredExplanation(status: .notConfigured, reason: nil)
+            == "AI debugging assistance is not available yet.")
+    }
+
     @Test("Breakpoints return to solid red when the session ends (#1080)", arguments: [DebugSessionStage.exited, .failed])
     func breakpointsAreSolidAfterTheSessionEnds(ending: DebugSessionStage) async throws {
         _ = NSApplication.shared

@@ -1184,6 +1184,18 @@ struct DebugToolWindowsTests {
 
     // MARK: - 6. DebugWatchQuickWatchView & Support (#125)
 
+    @Test("A failed Watch row shows the adapter's reason, not the request error (#1088)",
+          arguments: [
+            ("Debug adapter request 'evaluate' failed: error: The name 'orders' does not exist in the current context",
+             "The name 'orders' does not exist in the current context"),
+            ("Debug adapter request 'evaluate' failed: error CS1733: Expected expression\n", "Expected expression"),
+            ("Identifier not found", "Identifier not found"),
+          ])
+    func failedWatchReason(message: String, reason: String) {
+        let entry = DebugWatchEntry(id: "w", expression: "orders", errorMessage: message)
+        #expect(DebugWatchSupport.displayValue(for: entry) == reason)
+    }
+
     @Test("Watch and QuickWatch helpers handle stale values, isolated errors, and promotion")
     func watchAndQuickWatchHelpersAndBindings() {
         let staleEmpty = DebugWatchEntry(id: "w1", expression: "order.Id", value: "", typeName: "", isStale: true)

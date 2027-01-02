@@ -281,7 +281,7 @@ public enum DiagnosticFormatting {
         case (.cpuUsage, .nothingCollectedYet):
             return DiagnosticEmptyStateCopy(
                 title: "No CPU samples collected yet",
-                detail: "CPU profiling is recording. Samples will appear here as they are collected."
+                detail: "CPU profiling is recording. Samples appear after you click Stop CPU Profile."
             )
         case (.cpuUsage, .nothingInInterval):
             return DiagnosticEmptyStateCopy(
@@ -548,6 +548,7 @@ public struct DebugDiagnosticToolsView: View {
     @State private var brushCurrentX: CGFloat?
     @State private var expandedCpuNodeIDs: Set<String> = []
     @State private var expandedMemoryRootTypeNames: Set<String> = []
+    @State private var cpuContentWidth: CGFloat = 0
     @State private var hoveredRowID: String?
     @State private var selectedCpuRowID: String?
     @State private var escapeAfterClick = DiagnosticEscapeMonitor()
@@ -1621,7 +1622,8 @@ public struct DebugDiagnosticToolsView: View {
                                             .foregroundStyle(node.isUnresolved ? MinkPalette.muted.color : MinkPalette.ink.color)
                                             .italic(node.isUnresolved)
                                             .lineLimit(1)
-                                            .truncationMode(.tail)
+                                            .truncationMode(.middle)
+                                            .help(node.functionName)
                                         Spacer(minLength: 4)
                                         Text(String(format: "%.1f%% (%.0f ms)", locale: Locale(identifier: "en_US_POSIX"), node.totalCpuPercent, node.totalCpuMs))
                                             .font(MinkTypography.font(size: 11.5, weight: .semibold, family: .monospaced))
@@ -1650,17 +1652,17 @@ public struct DebugDiagnosticToolsView: View {
                                 .font(MinkTypography.font(for: .sectionHeader))
                                 .foregroundStyle(MinkPalette.sub.color)
                                 .padding(.horizontal, 6)
-                                .frame(width: 112, alignment: .trailing)
+                                .frame(width: Self.cpuFigureColumnWidth, alignment: .trailing)
                             Text("Self CPU")
                                 .font(MinkTypography.font(for: .sectionHeader))
                                 .foregroundStyle(MinkPalette.sub.color)
                                 .padding(.horizontal, 6)
-                                .frame(width: 112, alignment: .trailing)
+                                .frame(width: Self.cpuFigureColumnWidth, alignment: .trailing)
                             Text("Module")
                                 .font(MinkTypography.font(for: .sectionHeader))
                                 .foregroundStyle(MinkPalette.sub.color)
                                 .padding(.horizontal, 8)
-                                .frame(width: 130, alignment: .leading)
+                                .frame(width: Self.cpuModuleColumnWidth(contentWidth: cpuContentWidth), alignment: .leading)
                         }
                         .frame(height: 22)
                         .background(MinkPalette.bar.color)
@@ -1673,6 +1675,7 @@ public struct DebugDiagnosticToolsView: View {
                         .accessibilityIdentifier("debug.diagnostics.cpu.callTree")
                     }
                 }
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { cpuContentWidth = $0 }
             } else {
                 let copy = DiagnosticFormatting.emptyStateCopy(
                     tab: .cpuUsage,
@@ -1694,6 +1697,14 @@ public struct DebugDiagnosticToolsView: View {
                 .accessibilityIdentifier("debug.diagnostics.cpu.empty")
             }
         }
+    }
+
+    /// Holds "100.0% · 45000 ms" on one line.
+    static let cpuFigureColumnWidth: CGFloat = 132
+
+    /// Module gives up width before the function names do (#1095).
+    static func cpuModuleColumnWidth(contentWidth: CGFloat) -> CGFloat {
+        min(130, max(70, contentWidth - 2 * cpuFigureColumnWidth - 220))
     }
 
     private func cpuCallTreeRow(_ row: FlattenedCpuProfileRow) -> some View {
@@ -1732,7 +1743,8 @@ public struct DebugDiagnosticToolsView: View {
                             : MinkPalette.ink.color
                     )
                     .lineLimit(1)
-                    .truncationMode(.tail)
+                    .truncationMode(.middle)
+                    .help(row.node.functionName)
 
                 if row.node.isUnresolved {
                     Text("Unresolved")
@@ -1753,14 +1765,16 @@ public struct DebugDiagnosticToolsView: View {
             Text(String(format: "%.1f%% · %.0f ms", locale: Locale(identifier: "en_US_POSIX"), row.node.totalCpuPercent, row.node.totalCpuMs))
                 .font(MinkTypography.font(size: 11.5, weight: .regular, family: .monospaced))
                 .foregroundStyle(MinkPalette.ink.color)
+                .lineLimit(1)
                 .padding(.horizontal, 6)
-                .frame(width: 112, alignment: .trailing)
+                .frame(width: Self.cpuFigureColumnWidth, alignment: .trailing)
 
             Text(String(format: "%.1f%% · %.0f ms", locale: Locale(identifier: "en_US_POSIX"), row.node.selfCpuPercent, row.node.selfCpuMs))
                 .font(MinkTypography.font(size: 11.5, weight: .regular, family: .monospaced))
                 .foregroundStyle(MinkPalette.sub.color)
+                .lineLimit(1)
                 .padding(.horizontal, 6)
-                .frame(width: 112, alignment: .trailing)
+                .frame(width: Self.cpuFigureColumnWidth, alignment: .trailing)
 
             Text(row.node.moduleName)
                 .font(MinkTypography.font(for: .meta))
@@ -1768,7 +1782,8 @@ public struct DebugDiagnosticToolsView: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .padding(.horizontal, 8)
-                .frame(width: 130, alignment: .leading)
+                .frame(width: Self.cpuModuleColumnWidth(contentWidth: cpuContentWidth), alignment: .leading)
+                .help(row.node.moduleName)
         }
         .frame(minHeight: 23)
         .background(
@@ -2238,11 +2253,13 @@ public struct DebugDiagnosticToolsView: View {
                         Color.clear.frame(width: 14, height: 14)
                     }
 
-                    Text(row.typeName)
+                    // Short names as in Watch, on two lines if need be; the tooltip has the full one (#1096).
+                    Text(DebugValueFormatting.conciseTypeName(row.typeName))
                         .font(MinkTypography.font(size: 12, weight: .regular, family: .monospaced))
                         .foregroundStyle(row.isSystemType ? MinkPalette.sub.color : MinkPalette.type.color)
-                        .lineLimit(1)
+                        .lineLimit(2)
                         .truncationMode(.middle)
+                        .fixedSize(horizontal: false, vertical: true)
                         .help(row.typeName)
 
                     if row.isNewType {

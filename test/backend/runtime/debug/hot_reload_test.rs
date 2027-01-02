@@ -1530,7 +1530,7 @@ class Program {
         session_id,
         vec![DebugEnvVar {
             key: source_string.clone(),
-            value: updated,
+            value: updated.clone(),
         }],
     );
     assert!(
@@ -1558,6 +1558,33 @@ class Program {
         stopped.current_line,
         Some(console_line + 1),
         "shifted breakpoint must hit the new line: {stopped:?}"
+    );
+
+    // Another editor saves a file the IDE does not send (#1017).
+    fs::write(&source_path, updated.replace("return 1;", "return 2;")).unwrap();
+    let outside = tools.debug_apply_hot_reload(session_id, Vec::new());
+    assert!(outside.applied, "outside edit must apply: {outside:?}");
+    let again = tools.debug_apply_hot_reload(session_id, Vec::new());
+    assert_eq!(again.outcome, HotReloadApplyOutcome::NoChanges, "{again:?}");
+    let console = tools.debug_query_console(session_id, Vec::new(), None);
+    assert!(
+        console
+            .iter()
+            .any(|entry| entry.message == "No supported code changes were detected."),
+        "an apply that finds nothing must say so: {console:?}"
+    );
+
+    // Unapplied lines above the stop do not move the paused statement (#1090).
+    // The buffer the apply sent is what runs, not the older file on disk.
+    let stop_line = stopped.current_line.expect("stop line");
+    assert_eq!(
+        tools.debug_editor_line(
+            session_id,
+            source_string.clone(),
+            stop_line,
+            format!("\n\n{updated}"),
+        ),
+        stop_line + 2,
     );
     tools.debug_stop(session_id);
 }

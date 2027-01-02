@@ -67,6 +67,17 @@ impl fmt::Display for DapError {
 
 impl std::error::Error for DapError {}
 
+/// netcoredbg sends only `error: 0x<HRESULT>` when the runtime gives no text,
+/// which says nothing to a reader (#1088).
+fn explain_bare_code(message: String) -> String {
+    match message.strip_prefix("error: 0x") {
+        Some(code) if code.len() == 8 && code.bytes().all(|byte| byte.is_ascii_hexdigit()) => {
+            format!("error: The debugger cannot evaluate this here (0x{code}).")
+        }
+        _ => message,
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Protocol payload types
 // ---------------------------------------------------------------------------
@@ -1493,10 +1504,12 @@ impl DapClient {
         } else {
             Err(DapError::RequestFailed {
                 command: command.to_string(),
-                message: response
-                    .message
-                    .or(response.body.as_str().map(str::to_string))
-                    .unwrap_or_else(|| "request rejected by debug adapter".to_string()),
+                message: explain_bare_code(
+                    response
+                        .message
+                        .or(response.body.as_str().map(str::to_string))
+                        .unwrap_or_else(|| "request rejected by debug adapter".to_string()),
+                ),
             })
         }
     }

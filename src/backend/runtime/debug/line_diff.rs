@@ -6,6 +6,23 @@ use crate::debug::hot_reload::LineShiftBlock;
 /// Beyond this many differing lines the files are not worth aligning.
 const MAX_EDITS: usize = 2000;
 
+/// The one-based line of `new` holding the one-based `line` of `old`, or `line`
+/// when the two cannot be aligned.
+pub(crate) fn map_line(old: &str, new: &str, line: u32) -> u32 {
+    if old == new {
+        return line;
+    }
+    let old_line = i64::from(line) - 1;
+    line_blocks(old, new)
+        .iter()
+        .find(|block| {
+            (i64::from(block.old_start)..i64::from(block.old_end_exclusive)).contains(&old_line)
+        })
+        .map_or(line, |block| {
+            (i64::from(block.new_start) + old_line - i64::from(block.old_start) + 1) as u32
+        })
+}
+
 /// One block per old line, in runs of equal offset (zero-based, end exclusive).
 /// An edited line goes to the most similar line that replaced it, a deleted one
 /// to the line now in its place.

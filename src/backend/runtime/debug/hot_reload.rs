@@ -17,7 +17,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
@@ -470,6 +470,9 @@ struct AppliedSources {
     committed: HashMap<u64, Vec<CommittedSource>>,
     /// Breakpoints numbered for unapplied edits, which the next shift skips.
     edited_breakpoints: HashSet<String>,
+    /// Text a session runs for the sources it has stopped in or applied, by
+    /// canonical path (#1090).
+    running: HashMap<(u64, String), Arc<str>>,
 }
 
 /// A source an apply committed, with the text the process ran before it.
@@ -513,6 +516,29 @@ impl HotReloadSession {
         self.applied
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// The source session `session_id` runs for `path`: the last applied text,
+    /// else the file on disk if it was not written since `launched_ms`. The
+    /// first answer is kept, so later edits do not change it.
+    pub(crate) fn running_source(
+        &self,
+        session_id: u64,
+        path: &str,
+        launched_ms: u64,
+    ) -> Option<Arc<str>> {
+        let key = (session_id, canonicalize_or_normalize(path));
+        if let Some(text) = self.applied().running.get(&key) {
+            return Some(Arc::clone(text));
+        }
+        let modified = std::fs::metadata(&key.1).ok()?.modified().ok()?;
+        if modified > UNIX_EPOCH + Duration::from_millis(launched_ms) {
+            return None;
+        }
+        let text: Arc<str> = std::fs::read_to_string(&key.1).ok()?.into();
+        Some(Arc::clone(
+            self.applied().running.entry(key).or_insert(text),
+        ))
     }
 
     /// Records whether breakpoint `id` was placed on a line of edits that are
@@ -581,6 +607,12 @@ impl HotReloadSession {
         let files = applied.committed.remove(&session_id).unwrap_or_default();
         if let Some(Some(sources)) = applied.sessions.get_mut(&session_id) {
             sources.extend(source_hashes(files.iter().map(|source| &source.file)));
+        }
+        for source in files {
+            let path = canonicalize_or_normalize(&source.file.file_path);
+            applied
+                .running
+                .insert((session_id, path), source.file.text.into());
         }
         for id in breakpoint_ids {
             applied.edited_breakpoints.remove(id);
@@ -780,6 +812,7 @@ impl HotReloadSession {
         let mut applied = self.applied();
         applied.sessions.remove(&session_id);
         applied.committed.remove(&session_id);
+        applied.running.retain(|(id, _), _| *id != session_id);
         if applied.sessions.is_empty() {
             applied.edited_breakpoints.clear();
         }

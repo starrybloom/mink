@@ -359,6 +359,48 @@ public final class DebugController {
         return callStack.first
     }
 
+    // MARK: - Editor lines
+
+    /// The editor line showing `line` of the running code. The debugger numbers
+    /// the compiled source, which unapplied edits in the buffer move (#1090).
+    public func editorLine(_ line: UInt32, in file: String) -> UInt32 {
+        guard !isHistoricalMode, let backend, let session = activeSession,
+              let text = sourceTextForFile?(file) else { return line }
+        let key = EditorLineKey(file: file, line: line)
+        let stamp = EditorLineStamp(
+            sessionID: session.sessionId,
+            stopGeneration: session.stopGeneration,
+            batchID: lastHotReloadResult?.batchId,
+            text: text
+        )
+        if let cached = editorLines[key], cached.stamp == stamp { return cached.line }
+        let mapped = backend.editorLine(
+            sessionID: session.sessionId, sourceFile: file, line: line, bufferText: text)
+        editorLines[key] = (stamp, mapped)
+        return mapped
+    }
+
+    private func shown(_ frame: DebugStackFrame) -> DebugStackFrame {
+        guard let file = frame.sourceFile, let line = frame.sourceLine else { return frame }
+        var copy = frame
+        copy.sourceLine = editorLine(line, in: file)
+        return copy
+    }
+
+    /// `activeExecutionFrame` with its line placed in the editor buffer.
+    public var shownExecutionFrame: DebugStackFrame? { activeExecutionFrame.map(shown) }
+
+    public var shownCallerFrame: DebugStackFrame? { selectedCallerFrame.map(shown) }
+
+    public var shownExceptionHelper: ExceptionHelperInfo? {
+        guard var helper = activeExceptionHelper else { return nil }
+        if let line = helper.sourceLine,
+           let file = helper.sourceFile ?? activeExecutionFrame?.sourceFile {
+            helper.sourceLine = editorLine(line, in: file)
+        }
+        return helper
+    }
+
     /// `File.cs:7` for the frame being shown, or nil when it has no source. A
     /// frame never borrows the stopped thread's file or line (#1073).
     public var pausedLocation: String? {
@@ -652,6 +694,18 @@ public final class DebugController {
     private var appliedWhilePausedSessionIDs: Set<UInt64> = []
     /// Files applied to a running app, shown until it next stops (#1066).
     private var appliedWhileRunningFileCounts: [UInt64: UInt32] = [:]
+    private struct EditorLineKey: Hashable {
+        let file: String
+        let line: UInt32
+    }
+    private struct EditorLineStamp: Equatable {
+        let sessionID: UInt64
+        let stopGeneration: UInt64
+        let batchID: UInt64?
+        let text: String
+    }
+    /// Mapped lines, so that redraws do not diff the buffer again.
+    @ObservationIgnored private var editorLines: [EditorLineKey: (stamp: EditorLineStamp, line: UInt32)] = [:]
     private var dismissedAppliedWhilePausedSessionIDs: Set<UInt64> = []
     private var applyingCodeChangesSessionIDs: Set<UInt64> = []
     public var appliedWhilePausedAtCurrentStop: Bool {
@@ -673,7 +727,7 @@ public final class DebugController {
     // MARK: - AI debugging assistance (#142)
 
     public private(set) var aiProviderStatus: DebugAIProviderStatus = .notConfigured
-    public private(set) var aiProviderStatusReason: String? = "No AI provider is configured in Settings."
+    public private(set) var aiProviderStatusReason: String? = DebugAIContextPresentation.notAvailableYet
     public private(set) var activeAIContextPreview: DebugAIContextPreview?
     public private(set) var aiContextItems: [DebugAIContextItem] = []
     public private(set) var isAIContextPreviewStale: Bool = false
@@ -1538,14 +1592,20 @@ public final class DebugController {
            let line = frame.sourceLine,
            !file.isEmpty,
            line > 0 {
-            onOpenLocation?(file, line, frame.sourceColumn)
+            onOpenLocation?(file, editorLine(line, in: file), frame.sourceColumn)
             return
         }
         if let file = snapshot.currentFile,
            let line = snapshot.currentLine,
            !file.isEmpty,
            line > 0 {
-            onOpenLocation?(file, line, snapshot.currentColumn)
+            onOpenLocation?(file, editorLine(line, in: file), snapshot.currentColumn)
+            return
+        }
+        if snapshot.stopReason == .pause,
+           let frame = Self.nearestUserFrame(in: callStack),
+           let file = frame.sourceFile, let line = frame.sourceLine {
+            onOpenLocation?(file, editorLine(line, in: file), frame.sourceColumn)
         }
     }
 
@@ -2090,11 +2150,18 @@ public final class DebugController {
             return
         }
         if let frame = activeExecutionFrame, let file = frame.sourceFile, let line = frame.sourceLine {
-            onOpenLocation?(file, line, frame.sourceColumn)
+            onOpenLocation?(file, editorLine(line, in: file), frame.sourceColumn)
             return
         }
         if let session = activeSession, let file = session.currentFile, let line = session.currentLine {
-            onOpenLocation?(file, line, session.currentColumn)
+            onOpenLocation?(file, editorLine(line, in: file), session.currentColumn)
+            return
+        }
+        // Paused in framework code: the next statement to show is in the caller.
+        if activeSession?.stopReason == .pause,
+           let frame = Self.nearestUserFrame(in: callStack),
+           let file = frame.sourceFile, let line = frame.sourceLine {
+            onOpenLocation?(file, editorLine(line, in: file), frame.sourceColumn)
         }
     }
 
@@ -2727,6 +2794,13 @@ public final class DebugController {
         return session.activeThreadId
     }
 
+    private static func nearestUserFrame(in stack: [DebugStackFrame]) -> DebugStackFrame? {
+        stack.first {
+            $0.frameID >= 0 && !$0.isExternalCode
+                && $0.sourceFile?.isEmpty == false && ($0.sourceLine ?? 0) > 0
+        }
+    }
+
     private func resolveChosenFrameID(
         loadedStack: [DebugStackFrame],
         session: DebugSessionSnapshot,
@@ -2736,6 +2810,12 @@ public final class DebugController {
            let current = selectedFrameID,
            loadedStack.contains(where: { $0.frameID == current }) {
             return current
+        }
+        // Break All often lands inside a framework call, which has no line to
+        // show: select the nearest user-code frame, as Visual Studio does (#1084).
+        if session.stopReason == .pause, session.currentFile == nil,
+           let userFrame = Self.nearestUserFrame(in: loadedStack) {
+            return userFrame.frameID
         }
         // A source-less top frame can be folded into an `[External Code]` row, whose
         // negative ID must never reach the backend, so keep the real frame (#840).
@@ -2997,7 +3077,7 @@ public final class DebugController {
         activeHoverDataTip = nil
         hoverDataTipAnchor = nil
         if navigateToSource, let file = frame.sourceFile, let line = frame.sourceLine {
-            onOpenLocation?(file, line, frame.sourceColumn)
+            onOpenLocation?(file, editorLine(line, in: file), frame.sourceColumn)
         }
         if !isHistoricalMode, let session = activeSession, session.stage == .paused {
             loadFrameScopedInspection(session: session, frameID: frameID)
@@ -4597,7 +4677,7 @@ public final class DebugController {
             case .available:
                 aiProviderStatusReason = nil
             case .notConfigured:
-                aiProviderStatusReason = "No AI provider is configured in Settings."
+                aiProviderStatusReason = DebugAIContextPresentation.notAvailableYet
             case .disabled:
                 aiProviderStatusReason = "The configured AI provider is disabled."
             case .offline:
@@ -4975,7 +5055,7 @@ public final class DebugController {
         guard aiProviderStatus.isAvailable else {
             switch aiProviderStatus {
             case .notConfigured:
-                aiContextErrorMessage = aiProviderStatusReason ?? "No AI provider is configured in Settings."
+                aiContextErrorMessage = aiProviderStatusReason ?? DebugAIContextPresentation.notAvailableYet
             default:
                 aiContextErrorMessage = aiProviderStatusReason ?? "The AI provider is \(aiProviderStatus.displayName.lowercased())."
             }
