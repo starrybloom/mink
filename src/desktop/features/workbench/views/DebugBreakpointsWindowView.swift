@@ -65,11 +65,18 @@ public enum DebugBreakpointsWindowSupport {
     }
 
     /// Resolved source location for a function breakpoint binding (#854).
-    public static func resolvedLocationDisplay(for record: SessionBreakpoint) -> String {
+    public static func resolvedLocationDisplay(for record: SessionBreakpoint, isSessionActive: Bool = true) -> String {
         guard record.kind == .function else { return locationDisplay(for: record) }
         let path = record.resolvedSourcePath?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard !path.isEmpty, let line = record.boundLine, line > 0 else { return "Not resolved" }
-        return "\((path as NSString).lastPathComponent):\(line)"
+        if !path.isEmpty, let line = record.boundLine, line > 0 {
+            return "\((path as NSString).lastPathComponent):\(line)"
+        }
+        // The debugger can accept a function before it knows the source (#1100).
+        switch record.verificationState {
+        case .verified where isSessionActive: return "Bound"
+        case .pending where isSessionActive: return "Pending"
+        default: return "Not resolved"
+        }
     }
 
     public static func conditionSummary(for record: SessionBreakpoint) -> String? {
@@ -90,7 +97,7 @@ public enum DebugBreakpointsWindowSupport {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
-    public static func tooltipText(for record: SessionBreakpoint) -> String {
+    public static func tooltipText(for record: SessionBreakpoint, isSessionActive: Bool = true) -> String {
         var lines: [String] = []
         switch record.kind {
         case .source:
@@ -105,7 +112,7 @@ public enum DebugBreakpointsWindowSupport {
             }
         case .function:
             lines.append("Function: \(record.functionName ?? "")")
-            lines.append("Location: \(resolvedLocationDisplay(for: record))")
+            lines.append("Location: \(resolvedLocationDisplay(for: record, isSessionActive: isSessionActive))")
         }
         lines.append("Status: \(glyphState(for: record).accessibilityLabel)")
         if let cond = conditionSummary(for: record) {
@@ -539,7 +546,9 @@ public struct DebugBreakpointsWindowView: View {
                             }
 
                             if record.kind == .function {
-                                let resolved = DebugBreakpointsWindowSupport.resolvedLocationDisplay(for: record)
+                                let resolved = DebugBreakpointsWindowSupport.resolvedLocationDisplay(
+                                    for: record, isSessionActive: controller.hasLiveSession
+                                )
                                 Text(resolved)
                                     .font(MinkTypography.font(for: .badge))
                                     .foregroundStyle(
@@ -587,7 +596,7 @@ public struct DebugBreakpointsWindowView: View {
                 : (isHovered ? MinkPalette.hoverHighlightFill.color : Color.clear)
         )
         .contentShape(Rectangle())
-        .help(DebugBreakpointsWindowSupport.tooltipText(for: record))
+        .help(DebugBreakpointsWindowSupport.tooltipText(for: record, isSessionActive: controller.hasLiveSession))
         .onHover { hovering in
             hoveredBreakpointID = hovering ? record.id : (hoveredBreakpointID == record.id ? nil : hoveredBreakpointID)
         }

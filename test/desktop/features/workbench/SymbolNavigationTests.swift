@@ -113,6 +113,10 @@ private actor NavigationTestService: LspService {
     }
 }
 
+private func hasSignalled(_ semaphore: DispatchSemaphore) -> Bool {
+    semaphore.wait(timeout: .now()) == .success
+}
+
 private struct Fixture {
     let root: URL
     let a: WorkbenchDocument
@@ -634,6 +638,32 @@ struct SymbolNavigationTests {
         #expect(model.activeDocument?.selection?.range == selection)
         #expect(model.navigationPeek == nil)
         #expect(!model.canGoBack)
+    }
+
+    @Test func serviceStartingWhileTheFileOpensKeepsTheJump() async throws {
+        let fixture = try Fixture.make(service: NavigationTestService())
+        defer { fixture.cleanup() }
+        let url = try #require(fixture.b.fileURL)
+        let model = WorkbenchViewModel(lspService: NavigationTestService())
+        let loading = DispatchSemaphore(value: 0)
+        let mayFinish = DispatchSemaphore(value: 0)
+        model.documentLoaders[url.path] = {
+            loading.signal()
+            mayFinish.wait()
+            return try Fixture.makeDocument(at: url, text: try String(contentsOf: url, encoding: .utf8))
+        }
+
+        let target = NavigationTarget(
+            uri: url.absoluteString, path: url.path, fileName: "B.cs",
+            line: 2, character: 9, symbol: "B.cs"
+        )
+        let jump = Task { await model.openLocation(target, recordingHistory: false) }
+        await waitUntil { hasSignalled(loading) }
+        model.setLspService(NavigationTestService())
+        mayFinish.signal()
+
+        #expect(await jump.value)
+        #expect(model.activeDocument?.cursorLine == 3)
     }
 
     @Test func backThenNewJumpClearsForwardBranch() async throws {
