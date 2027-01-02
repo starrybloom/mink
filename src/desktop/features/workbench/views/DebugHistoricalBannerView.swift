@@ -283,7 +283,7 @@ public struct DebugHistoricalBannerView: View {
             }
 
             if let elapsedMs = snapshot.elapsedMs {
-                Text("\(elapsedMs) ms")
+                Text(verbatim: "\(elapsedMs) ms")
                     .font(MinkTypography.font(size: 11, weight: .regular, family: .monospaced))
                     .foregroundStyle(MinkPalette.sub.color)
                     .monospacedDigit()
