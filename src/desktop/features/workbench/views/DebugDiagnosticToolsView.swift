@@ -2253,11 +2253,13 @@ public struct DebugDiagnosticToolsView: View {
                         Color.clear.frame(width: 14, height: 14)
                     }
 
-                    Text(row.typeName)
+                    // Short names as in Watch, on two lines if need be; the tooltip has the full one (#1096).
+                    Text(DebugValueFormatting.conciseTypeName(row.typeName))
                         .font(MinkTypography.font(size: 12, weight: .regular, family: .monospaced))
                         .foregroundStyle(row.isSystemType ? MinkPalette.sub.color : MinkPalette.type.color)
-                        .lineLimit(1)
+                        .lineLimit(2)
                         .truncationMode(.middle)
+                        .fixedSize(horizontal: false, vertical: true)
                         .help(row.typeName)
 
                     if row.isNewType {

@@ -2456,6 +2456,37 @@ struct DebugDiagnosticColumnTests {
         let name = try #require(elements.first { ($0.value ?? $0.label) == "Program.<Main>$" })
         #expect(name.frame.width >= 90, "\(name.frame.width)")
     }
+
+    @Test("Memory Usage type names stay readable in a narrow panel (#1096)")
+    func memoryTypeNamesAreReadable() async throws {
+        let backend = MockDebugBackend()
+        let paused = makeSnapshot(stage: .paused, stopGeneration: 1)
+        backend.setSession(paused)
+        backend.setMemorySnapshots([makeMemorySnapshot(snapshotID: 1)], for: 1)
+        backend.setCompareMemoryHandler { session, snapshotID, baselineID, _, _ in
+            MemorySnapshotComparison(sessionID: session, snapshotID: snapshotID, baselineSnapshotID: baselineID,
+                rows: ["System.Byte[]", "System.String", "System.Reflection.RuntimeParameterInfo"].map {
+                    MemoryHeapTypeRow(typeName: $0, count: 10, shallowSizeBytes: 1000, isSystemType: true)
+                })
+        }
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        defer { controller.detachBackend() }
+        backend.emit(.sessionUpdated(paused))
+        await settleMainActor()
+        controller.refreshMemorySnapshots()
+        controller.compareMemorySnapshots(snapshotID: 1, baselineID: nil)
+        controller.activeDiagnosticTab = .memoryUsage
+
+        let elements = AccessibilityAuditHelper.audit(
+            DebugDiagnosticToolsView(controller: controller), size: CGSize(width: 470, height: 600)
+        )
+        let shown = elements.compactMap { $0.value ?? $0.label }
+        #expect(shown.contains("byte[]"), "\(shown)")
+        #expect(shown.contains("string"), "\(shown)")
+        let long = try #require(elements.first { ($0.value ?? $0.label) == "RuntimeParameterInfo" }, "\(shown)")
+        #expect(long.frame.height > 20, "a long name wraps instead of being cut: \(long.frame.height)")
+    }
 }
 }
 
