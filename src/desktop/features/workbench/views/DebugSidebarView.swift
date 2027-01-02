@@ -442,7 +442,7 @@ public struct DebugSidebarView: View {
                                         .foregroundStyle(isSelected ? MinkPalette.onSelected.color : MinkPalette.ink.color)
                                         .lineLimit(1)
                                         .truncationMode(.tail)
-                                    if let file = frame.sourceFile, let line = frame.sourceLine {
+                                    if let file = frame.sourceFile, let line = controller.shown(frame).sourceLine {
                                         Text("\((file as NSString).lastPathComponent):\(line)")
                                             .font(MinkTypography.font(size: 10.5, weight: .regular, family: .ui))
                                             .foregroundStyle(isSelected ? MinkPalette.onSelectedSecondary.color : MinkPalette.sub.color)
